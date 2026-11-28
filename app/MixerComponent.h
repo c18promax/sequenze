@@ -47,6 +47,7 @@ public:
     void resized() override;
 
     static constexpr int stripWidth = 78;
+    static constexpr int nameRowsH = 34; // name + second line, same in every strip
 
 private:
     Config cfg;
@@ -85,6 +86,8 @@ private:
     Container container;
     juce::OwnedArray<MixerStrip> stemStrips, loopStrips;
     std::unique_ptr<MixerStrip> clickStrip, guideStrip, padStrip, masterStrip;
+    float masterDb = 0.0f;
+    bool masterMuted = false;
     float clickDb = 0.0f, padDb = 0.0f, guideDb = 0.0f;
     bool guideMuted = false;
     bool clickMuted = false, padMuted = false;

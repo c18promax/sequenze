@@ -93,50 +93,62 @@ void MixerStrip::paint (juce::Graphics& g)
         g.drawText (dbString, box.toNearestInt(), juce::Justification::centred, false);
     }
 
-    auto nameArea = juce::Rectangle<int> (3, getHeight() - (cfg.sub.isEmpty() ? 22 : 32), getWidth() - 6, 14);
+    // name and second line sit on the same rows in every strip
+    auto nameArea = juce::Rectangle<int> (3, getHeight() - nameRowsH + 2, getWidth() - 6, 15);
     g.setColour (cfg.master ? ui::col::text : ui::col::text.withAlpha (0.92f));
     g.setFont (ui::font (11.5f, true));
     g.drawText (cfg.name, nameArea, juce::Justification::centred, true);
-    if (cfg.sub.isNotEmpty())
+    if (cfg.sub.trim().isNotEmpty())
     {
         g.setColour (subColour);
         g.setFont (ui::font (9.5f));
-        g.drawText (cfg.sub, nameArea.translated (0, 13), juce::Justification::centred, true);
+        g.drawText (cfg.sub, nameArea.translated (0, 14), juce::Justification::centred, true);
     }
 }
 
 void MixerStrip::mouseUp (const juce::MouseEvent& e)
 {
-    if (onNameClicked && e.getPosition().y > getHeight() - 36)
+    if (onNameClicked && e.getPosition().y > getHeight() - nameRowsH)
         onNameClicked();
 }
 
 void MixerStrip::resized()
 {
-    // the same rows in every strip (empty when a strip has no such control): all faders line up
+    // the same rows in every strip: value, fader + meter, mute/solo, output, name
     auto r = getLocalBounds().reduced (4, 0);
     if (moreButton != nullptr)
         moreButton->setBounds (getWidth() - 26, 3, 22, 16);
-    r.removeFromTop (24);
-    r.removeFromBottom (34);                         // name + second line
+    r.removeFromTop (26);
+    r.removeFromBottom (nameRowsH);
 
     auto outRow = r.removeFromBottom (22);
-    if (cfg.hasOutput)
-        outputBox.setBounds (outRow.reduced (2, 0));
-    r.removeFromBottom (4);
-
-    auto row = r.removeFromBottom (24);
-    if (cfg.hasMute && cfg.hasSolo)
+    if (cfg.master)
     {
-        muteButton.setBounds (row.removeFromLeft (row.getWidth() / 2).reduced (2, 0));
-        soloButton.setBounds (row.reduced (2, 0));
+        // master: no output, the fader runs down to the mute, which sits right above the name
+        muteButton.setBounds (outRow.reduced (10, 0));
+        r.removeFromBottom (6);
     }
-    else if (cfg.hasMute)
-        muteButton.setBounds (row.reduced (10, 0));
-    r.removeFromBottom (4);
+    else
+    {
+        if (cfg.hasOutput)
+            outputBox.setBounds (outRow.reduced (2, 0));
+        r.removeFromBottom (4);
+        auto row = r.removeFromBottom (24);
+        if (cfg.hasMute && cfg.hasSolo)
+        {
+            muteButton.setBounds (row.removeFromLeft (row.getWidth() / 2).reduced (2, 0));
+            soloButton.setBounds (row.reduced (2, 0));
+        }
+        else if (cfg.hasMute)
+            muteButton.setBounds (row.reduced (10, 0));
+        r.removeFromBottom (6);
+    }
 
-    meter.setBounds (r.removeFromRight (juce::jmin (28, r.getWidth() / 2 - 4)).reduced (0, 2));
+    auto meterCol = r.removeFromRight (14);
+    r.removeFromRight (2);
     fader.setBounds (r);
+    // the meter spans exactly the fader's travel: 0 dB on the meter sits next to the cap's top range
+    meter.setBounds (ui::Fader::travel (r).withX (meterCol.getX()).withWidth (meterCol.getWidth()));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -220,7 +232,6 @@ void MixerComponent::rebuild()
     {
         MixerStrip::Config c;
         c.name = "Click";
-        c.sub = "mono";
         c.hasSolo = false;
         c.outputs = monoNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getClickChannel(), c.outputs.size() - 1);
@@ -267,7 +278,6 @@ void MixerComponent::rebuild()
     {
         MixerStrip::Config c;
         c.name = "Guida";
-        c.sub = "generata";
         c.hasSolo = false;
         c.outputs = monoNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getGuideChannel(), c.outputs.size() - 1);
@@ -299,12 +309,15 @@ void MixerComponent::rebuild()
     {
         MixerStrip::Config c;
         c.name = "Master";
-        c.hasMute = c.hasSolo = c.hasOutput = false;
+        c.hasSolo = c.hasOutput = false;
         c.master = true;
         masterStrip = std::make_unique<MixerStrip> (c);
         addAndMakeVisible (*masterStrip);
-        engine.setMasterGainDb (0.0f);
-        masterStrip->onGain = [this] (float db) { engine.setMasterGainDb (db); };
+        masterDb = 0.0f;
+        engine.setMasterGainDb (masterMuted ? -100.0f : masterDb);
+        masterStrip->setMuted (masterMuted);
+        masterStrip->onGain = [this] (float db) { masterDb = db; if (! masterMuted) engine.setMasterGainDb (db); };
+        masterStrip->onMute = [this] (bool m) { masterMuted = m; engine.setMasterGainDb (m ? -100.0f : masterDb); };
     }
 
     refreshLabels();

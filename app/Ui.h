@@ -196,40 +196,32 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        auto r = getLocalBounds().toFloat();
-        const float barW = 6.0f;
-        auto bar = r.removeFromRight (barW);
-        const float top = bar.getY() + 4.0f, h = bar.getHeight() - 8.0f;
+        // a wide bar, no numbers: easy to read from a distance
+        auto bar = getLocalBounds().toFloat();
+        const float top = bar.getY(), h = bar.getHeight(), bottom = top + h;
         auto yFor = [&] (float db) { return top + h * (1.0f - scalePos (db)); };
 
-        // numbers and ticks
-        g.setFont (mono (8.0f));
-        for (int d : { 0, 3, 6, 9, 12, 15, 18, 21, 24, 30, 35, 40, 45, 50, 60 })
-        {
-            const float y = yFor ((float) -d);
-            g.setColour (col::textDim);
-            g.drawText (juce::String (d), juce::Rectangle<float> (r.getX(), y - 5.0f, r.getWidth() - 4.0f, 10.0f),
-                        juce::Justification::centredRight, false);
-            g.setColour (col::textFaint);
-            g.fillRect (r.getRight() - 3.0f, y - 0.5f, 2.5f, 1.0f);
-        }
-
         g.setColour (juce::Colour (0xff0d0e10));
-        g.fillRoundedRectangle (bar.withTrimmedTop (3.0f).withTrimmedBottom (3.0f), 1.5f);
-        const float yTop = yFor (shown);
-        const float bottom = top + h;
-        if (shown > -60.0f && yTop < bottom)
+        g.fillRoundedRectangle (bar, 2.0f);
+        const auto inner = bar.reduced (1.5f, 1.5f);
+        const float yTop = juce::jmax (inner.getY(), yFor (shown));
+        if (shown > -60.0f && yTop < inner.getBottom())
         {
             juce::ColourGradient grad (col::hot, 0.0f, yFor (0.0f), col::accent, 0.0f, yFor (-18.0f), false);
             grad.addColour (0.25, col::warn);
             g.setGradientFill (grad);
-            g.fillRect (juce::Rectangle<float> (bar.getX() + 1.0f, yTop, barW - 2.0f, bottom - yTop));
+            g.fillRect (juce::Rectangle<float> (inner.getX(), yTop, inner.getWidth(), inner.getBottom() - yTop));
         }
+        // faint reference lines at -6, -18 (LUFS target zone) and -40, no labels
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        for (float d : { -6.0f, -18.0f, -40.0f })
+            g.fillRect (inner.getX(), yFor (d) - 0.5f, inner.getWidth(), 1.0f);
         if (hold > -60.0f)
         {
-            g.setColour (hold > -0.5f ? col::hot : col::text.withAlpha (0.7f));
-            g.fillRect (bar.getX() + 1.0f, yFor (hold) - 0.5f, barW - 2.0f, 1.5f);
+            g.setColour (hold > -0.5f ? col::hot : col::text.withAlpha (0.75f));
+            g.fillRect (inner.getX(), juce::jmax (inner.getY(), yFor (hold) - 1.0f), inner.getWidth(), 2.0f);
         }
+        juce::ignoreUnused (bottom);
     }
 
 private:
@@ -278,48 +270,55 @@ public:
         return minDb + t * (0.0f - minDb);
     }
 
-    static constexpr float capH = 44.0f;
+    static constexpr float capH = 28.0f, capW = 18.0f;
+
+    // the vertical range the cap's centre travels (meters use it to line up with the fader)
+    static juce::Rectangle<int> travel (juce::Rectangle<int> faderBounds)
+    {
+        return faderBounds.withTrimmedTop ((int) (capH * 0.5f)).withTrimmedBottom ((int) (capH * 0.5f));
+    }
 
     void paint (juce::Graphics& g) override
     {
         auto area = getLocalBounds().toFloat();
         const float trackTop = area.getY() + capH * 0.5f;
         const float trackH = area.getHeight() - capH;
-        const float cx = area.getCentreX() + 4.0f;
+        const float cx = area.getCentreX();
         auto yFor = [&] (float d) { return trackTop + trackH * (1.0f - dbToPos (d)); };
 
-        // thin dark track
+        // thin dark slot
         g.setColour (juce::Colour (0xff070809));
-        g.fillRect (cx - 1.5f, trackTop - 4.0f, 3.0f, trackH + 8.0f);
+        g.fillRoundedRectangle (cx - 1.5f, trackTop - 3.0f, 3.0f, trackH + 6.0f, 1.5f);
 
-        // ticks on the left of the track (longer at 0 dB and every 10 dB)
+        // ticks on the left (longer at 0 dB and every 10 dB)
         for (float d : { 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -15.0f, -18.0f, -21.0f, -24.0f, -30.0f,
                          -35.0f, -40.0f, -45.0f, -50.0f, -60.0f })
         {
-            const bool major = std::abs (d) < 0.01f || std::fmod (std::abs (d), 10.0f) < 0.01f || d > 0.0f;
-            g.setColour (std::abs (d) < 0.01f ? col::text.withAlpha (0.8f) : col::textFaint);
-            const float len = major ? 9.0f : 6.0f;
-            g.fillRect (cx - 4.0f - len, yFor (d) - 0.5f, len, 1.0f);
+            const bool unity = std::abs (d) < 0.01f;
+            const bool major = unity || std::fmod (std::abs (d), 10.0f) < 0.01f;
+            g.setColour (unity ? col::text.withAlpha (0.7f) : col::textFaint.withAlpha (0.8f));
+            const float len = major ? 6.0f : 4.0f;
+            g.fillRect (cx - capW * 0.5f - 3.0f - len, yFor (d) - 0.5f, len, 1.0f);
         }
 
-        // cap: tall, rounded, translucent grey with grip lines, a white line across
+        // cap: compact, light grey, three grip lines and a dark index line in the middle
         const float y = yFor (db);
-        const auto cap = juce::Rectangle<float> (cx - 10.0f, y - capH * 0.5f, 20.0f, capH);
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), 4.0f);
-        juce::ColourGradient body (juce::Colour (0xffa9adb3), cap.getX(), cap.getY(), juce::Colour (0xff7d8188), cap.getX(), cap.getBottom(), false);
-        body.addColour (0.5, juce::Colour (0xff92969c));
+        const auto cap = juce::Rectangle<float> (cx - capW * 0.5f, y - capH * 0.5f, capW, capH);
+        g.setColour (juce::Colours::black.withAlpha (0.4f));
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), 3.0f);
+        juce::ColourGradient body (juce::Colour (0xffb4b8be), cap.getX(), cap.getY(), juce::Colour (0xff80848b), cap.getX(), cap.getBottom(), false);
+        body.addColour (0.5, juce::Colour (0xff9a9ea5));
         g.setGradientFill (body);
-        g.fillRoundedRectangle (cap, 4.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.35f));
-        g.drawRoundedRectangle (cap.reduced (0.5f), 4.0f, 1.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.28f));
-        for (float k : { -15.0f, -11.0f, -7.0f, 7.0f, 11.0f, 15.0f })
+        g.fillRoundedRectangle (cap, 3.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.4f));
+        g.drawRoundedRectangle (cap.reduced (0.5f), 3.0f, 1.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.25f));
+        for (float k : { -9.0f, -6.0f, 6.0f, 9.0f })
             g.fillRect (cap.getX() + 4.0f, cap.getCentreY() + k, cap.getWidth() - 8.0f, 1.0f);
-        g.setColour (db <= -59.5f ? juce::Colours::white.withAlpha (0.4f) : juce::Colours::white);
-        g.fillRect (cap.getX() - 13.0f, cap.getCentreY() - 0.75f, cap.getWidth() + 13.0f, 1.5f);
-        g.setColour (accent.withAlpha (0.9f)); // the strip's colour, a hint on the cap's edge
-        g.fillRect (cap.getRight() - 2.5f, cap.getY() + 6.0f, 1.5f, cap.getHeight() - 12.0f);
+        g.setColour (db <= -59.5f ? juce::Colour (0xff3a3d42) : juce::Colour (0xff1c1e22));
+        g.fillRect (cap.getX() + 2.0f, cap.getCentreY() - 0.75f, cap.getWidth() - 4.0f, 1.5f);
+        g.setColour (accent.withAlpha (0.9f)); // the strip's colour on the cap's edge
+        g.fillRect (cap.getRight() - 2.5f, cap.getY() + 5.0f, 1.5f, cap.getHeight() - 10.0f);
     }
 
     void mouseDown (const juce::MouseEvent&) override { startPos = dbToPos (db); }
