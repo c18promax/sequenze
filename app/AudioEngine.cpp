@@ -1,0 +1,1629 @@
+#include "AudioEngine.h"
+#include "ResamplingSource.h"
+#include "Transposer.h"
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+inline void keepMax (std::atomic<float>& target, float value)
+{
+    if (value > target.load (std::memory_order_relaxed))
+        target.store (value, std::memory_order_relaxed);
+}
+
+inline float peakOf (const float* data, int n)
+{
+    const auto r = juce::FloatVectorOperations::findMinAndMax (data, n);
+    return juce::jmax (std::abs (r.getStart()), std::abs (r.getEnd()));
+}
+} // namespace
+
+AudioEngine::AudioEngine (juce::AudioDeviceManager& dm) : deviceManager (dm)
+{
+    for (int i = 0; i < pbc::maxLoopLanes; ++i)
+    {
+        loopGain[i] = 1.0f;
+        loopMuteFlags[i] = false;
+        loopMono[i] = -1;
+        loopPair[i] = 0;
+        loopPeak[i] = 0.0f;
+    }
+    formatManager.registerBasicFormats(); // WAV, AIFF, FLAC, MP3 (CoreAudio on Mac), ...
+    readThread.startThread();
+}
+
+AudioEngine::~AudioEngine()
+{
+    stopTimer();
+    deviceManager.removeAudioCallback (this);
+    stems.clear();
+    readThread.stopThread (2000);
+}
+
+// ---------------------------------------------------------------------------------------
+// Message thread: loading
+// ---------------------------------------------------------------------------------------
+
+AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const juce::File& baseFolder)
+{
+    stopTimer();
+    deviceManager.removeAudioCallback (this);
+    playing = false;
+    jumpState = 0;
+    fadeTarget = 1.0f;
+    stopWhenFaded = false;
+    fadeDone = false;
+    fadeGain = 1.0f;
+    stems.clear();
+    prepared = false;
+    songLoaded = false;
+
+    song = newSong;
+    ltcOffsetSeconds = song.ltcOffsetHours * 3600.0;
+
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+        sampleRate = device->getCurrentSampleRate();
+    rebuildBlocks();
+
+    constexpr int bufferSamples = 96000; // ~2 s per stream (a few MB for 10 stereo stems x 2 banks)
+
+    for (size_t trackIndex = 0; trackIndex < song.tracks.size(); ++trackIndex)
+    {
+        const auto& track = song.tracks[trackIndex];
+        if (! track.active)
+            continue;
+
+        const juce::String path (song.fileForTrack (trackIndex)); // the selected key version
+        const juce::File file = juce::File::isAbsolutePath (path) ? juce::File (path)
+                                                                  : baseFolder.getChildFile (path);
+
+        std::unique_ptr<juce::AudioFormatReader> first (formatManager.createReaderFor (file));
+        std::unique_ptr<juce::AudioFormatReader> second (formatManager.createReaderFor (file));
+        if (first == nullptr || second == nullptr || first->numChannels < 1)
+        {
+            stems.clear();
+            return { false, "Impossibile aprire: " + file.getFileName() };
+        }
+
+        auto stem = std::make_unique<Stem>();
+        stem->name = juce::String (track.name);
+        stem->numChannels = juce::jlimit (1, 2, (int) first->numChannels);
+        stem->outputPair = track.outputPair;
+        stem->monoOutput = track.monoOutput;
+        stem->gain = track.gainDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (track.gainDb);
+        stem->pan = track.pan;
+        stem->fileSampleRate = first->sampleRate;
+        stem->trackIndex = (int) trackIndex;
+        stem->file = file;
+        stem->role = track.role;
+
+        // positions are in device-rate samples: the source converts the file's rate on the fly
+        stem->source[0] = std::make_unique<ResamplingSource> (first.release(), stem->numChannels);
+        stem->source[1] = std::make_unique<ResamplingSource> (second.release(), stem->numChannels);
+        for (int b = 0; b < 2; ++b)
+            stem->stream[b] = std::make_unique<juce::BufferingAudioSource> (stem->source[b].get(), readThread, false,
+                                                                            bufferSamples, stem->numChannels, false);
+        stems.push_back (std::move (stem));
+    }
+
+    applyLeveller();
+    song.syncArrangements();
+    loopFlags.clear();
+    lastAnnounceKey = "-";
+    rebuildBlocks();
+    for (auto& g : loopApplied) g = 0.0f;
+    prepareLoops();
+    arrCursor = 0;
+    positionSamples = arrangementStart();
+    activeBank = 0;
+    xfadeRemaining = 0;
+    anySolo = false;
+    status = {};
+    songLoaded = true; // also true for empty songs (click + pad only)
+
+    deviceManager.addAudioCallback (this); // calls audioDeviceAboutToStart if a device is running
+    return { true, stems.empty() ? juce::String ("canzone vuota (click e pad)")
+                                 : juce::String ((int) stems.size()) + " tracce caricate" };
+}
+
+int AudioEngine::getNumOutputChannels() const
+{
+    if (auto* d = deviceManager.getCurrentAudioDevice())
+        return juce::jmax (2, d->getActiveOutputChannels().getHighestBit() + 1);
+    return 2;
+}
+
+juce::String AudioEngine::deviceDescription() const
+{
+    if (auto* d = deviceManager.getCurrentAudioDevice())
+        return d->getName() + "  -  " + juce::String (d->getActiveOutputChannels().countNumberOfSetBits())
+               + " out  -  " + juce::String (d->getCurrentSampleRate() / 1000.0, 1) + " kHz";
+    return "Nessuna scheda audio";
+}
+
+void AudioEngine::seekAllBanks (int64_t samplePosition)
+{
+    for (auto& s : stems)
+        for (int b = 0; b < 2; ++b)
+            s->stream[b]->setNextReadPosition (samplePosition);
+}
+
+// ---------------------------------------------------------------------------------------
+// Transport
+// ---------------------------------------------------------------------------------------
+
+void AudioEngine::play()
+{
+    if (! songLoaded || playing.load())
+        return;
+
+    fadeTarget = 1.0f;
+    stopWhenFaded = false;
+    fadeGain = 1.0f;
+
+    // let the disk readers fill the first buffers so the start is clean (waits at most 300 ms per stem)
+    if (prepared)
+    {
+        const int bank = activeBank.load();
+        for (auto& s : stems)
+        {
+            juce::AudioBuffer<float> view (probeScratch.getArrayOfWritePointers(), s->numChannels, probeSamples);
+            juce::AudioSourceChannelInfo info (&view, 0, probeSamples);
+            s->stream[bank]->waitForNextAudioBlockReady (info, 300);
+        }
+    }
+
+    ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
+    ltcLocatePending = true;
+    playing = true;
+}
+
+void AudioEngine::pause()
+{
+    playing = false;
+}
+
+void AudioEngine::stop()
+{
+    playing = false;
+    fadeTarget = 1.0f;
+    stopWhenFaded = false;
+    fadeGain = 1.0f;
+    stopTimer();
+    jumpState = 0;
+    xfadeRemaining = 0;
+    arrCursor = 0;
+    resetVoices = true;
+    stopAtSample = -1; // loops stay set (e.g. an intro prepared to vamp before starting)
+    positionSamples = arrangementStart();
+    activeBank = 0;
+    seekAllBanks (positionSamples.load());
+}
+
+void AudioEngine::fadeOutAndStop (double seconds)
+{
+    if (! playing.load() || stopWhenFaded.load())
+        return;
+    fadeStep = (float) (1.0 / juce::jmax (1.0, seconds * sampleRate));
+    stopWhenFaded = true;
+    fadeTarget = 0.0f;
+}
+
+void AudioEngine::fadeOutSequence (double seconds)
+{
+    if (! playing.load() || stopWhenFaded.load())
+        return;
+    fadeStep = (float) (1.0 / juce::jmax (1.0, seconds * sampleRate));
+    fadeTarget = 0.0f;
+}
+
+void AudioEngine::fadeInSequence (double seconds)
+{
+    if (stopWhenFaded.load())
+        return;
+    fadeStep = (float) (1.0 / juce::jmax (1.0, seconds * sampleRate));
+    fadeTarget = 1.0f;
+}
+
+void AudioEngine::locate (int64_t samplePosition)
+{
+    if (playing.load())
+        return;
+
+    jumpState = 0;
+    xfadeRemaining = 0;
+    activeBank = 0;
+    positionSamples = juce::jmax ((int64_t) 0, samplePosition);
+    seekAllBanks (positionSamples.load());
+}
+
+void AudioEngine::notifyStructureChanged()
+{
+    jumpState = 0; // section indexes may have changed: drop any pending jump
+    arrangementChanged (0);
+}
+
+void AudioEngine::locateBlock (int blockIndex)
+{
+    if (playing.load() || blockIndex < 0 || blockIndex >= (int) blocks.size())
+        return;
+    locate (blocks[(size_t) blockIndex].start);
+    arrCursor = blockIndex;
+}
+
+void AudioEngine::rebuildBlocks()
+{
+    blocks = pbc::buildPlayBlocks (song, sampleRate);
+    loopFlags.resize (blocks.size(), 0);
+    rebuildAnnouncements();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Generated guide
+// ---------------------------------------------------------------------------------------------
+
+AudioEngine::LoadResult AudioEngine::loadGuideKit (const juce::File& folder)
+{
+    if (! folder.isDirectory())
+        return { false, "Cartella non trovata" };
+
+    auto kit = std::make_shared<GuideKitData>();
+    kit->rate = sampleRate;
+    auto files = folder.findChildFiles (juce::File::findFiles, false);
+    files.sort();
+    for (const auto& f : files)
+    {
+        const auto info = pbc::parseCueFileName (f.getFileName().toStdString());
+        if (! info.valid())
+            continue;
+        std::unique_ptr<juce::AudioFormatReader> r (formatManager.createReaderFor (f));
+        if (r == nullptr || r->lengthInSamples <= 0 || (double) r->lengthInSamples / r->sampleRate > 10.0)
+            continue;
+
+        const int n = (int) r->lengthInSamples;
+        const int ch = juce::jmin (2, (int) r->numChannels);
+        juce::AudioBuffer<float> tmp (ch, n);
+        r->read (&tmp, 0, n, 0, true, ch > 1);
+        std::vector<float> mono ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            mono[(size_t) i] = ch > 1 ? 0.5f * (tmp.getSample (0, i) + tmp.getSample (1, i)) : tmp.getSample (0, i);
+
+        // to the device rate
+        std::vector<float> out;
+        if (std::abs (r->sampleRate - sampleRate) < 0.5)
+            out = std::move (mono);
+        else
+        {
+            pbc::SincResampler rs (r->sampleRate / sampleRate);
+            out.resize ((size_t) std::floor ((double) n / rs.ratio()));
+            rs.process (mono.data(), 0, n, 0, (int) out.size(), out.data());
+        }
+
+        // leading silence removed (the cue must start on the beat), 3 ms kept
+        {
+            float pk0 = 0.0f;
+            for (float v : out) pk0 = juce::jmax (pk0, std::abs (v));
+            size_t first = 0;
+            while (first < out.size() && std::abs (out[first]) < pk0 * 0.02f) ++first;
+            first = first > (size_t) (0.003 * sampleRate) ? first - (size_t) (0.003 * sampleRate) : 0;
+            out.erase (out.begin(), out.begin() + (long) first);
+        }
+
+        // same level for every cue: RMS of the voiced part to -20 dBFS, peaks under -1 dBFS
+        float peak = 0.0f;
+        double sum = 0.0;
+        int voiced = 0;
+        for (float v : out) peak = juce::jmax (peak, std::abs (v));
+        for (float v : out) if (std::abs (v) > peak * 0.05f) { sum += (double) v * v; ++voiced; }
+        if (peak < 1.0e-4f || voiced == 0)
+            continue;
+        const double rms = std::sqrt (sum / voiced);
+        const float g = (float) juce::jmin (0.1 / rms, 0.891 / peak);
+        for (auto& v : out) v *= g;
+
+        kit->info.push_back (info);
+        kit->audio.push_back (std::move (out));
+        kit->names.add (f.getFileNameWithoutExtension());
+    }
+    if (kit->audio.empty())
+        return { false, "Nessun file riconosciuto (nomi tipo Intro, Strofa, Coro, Bridge, 1, 2, 3, 4)" };
+
+    if (guideKit != nullptr) oldKits.push_back (guideKit);
+    guideKit = kit;
+    guideKitPtr = kit.get();
+    guideKitDir = folder;
+    lastEventKey = "-";
+    updateGuideEvents();
+    updateLoopMap();
+    if (loopAudio != nullptr && ! song.loopLanes.empty() && ! playing.load()
+        && (std::abs (loopAudio->bpm - song.tempo.initialBpm()) > 1e-6 || std::abs (loopAudio->rate - sampleRate) > 0.5))
+        prepareLoops(); // the song tempo or the device rate changed
+    return { true, juce::String ((int) kit->audio.size()) + " annunci caricati" };
+}
+
+juce::StringArray AudioEngine::guideKitCues() const
+{
+    return guideKit != nullptr ? guideKit->names : juce::StringArray();
+}
+
+void AudioEngine::setGeneratedGuide (bool on)
+{
+    song.generatedGuide = on;
+    lastEventKey = "-";
+    updateGuideEvents();
+}
+
+float AudioEngine::takeGuidePeak()
+{
+    return guidePeak.exchange (0.0f);
+}
+
+void AudioEngine::updateGuideEvents()
+{
+    const bool on = generatedGuideActive();
+    if (on != genGuideOn.load())
+    {
+        genGuideOn = on;          // the original guide track is muted while the generated one plays
+        lastAnnounceKey = "-";
+        rebuildAnnouncements();
+    }
+    std::vector<pbc::GuideEvent> all;
+    if (generatedGuideActive() && ! blocks.empty())
+    {
+        auto nextOf = [this] (int b) { return isBlockLooped (b) ? b : (b + 1 < (int) blocks.size() ? b + 1 : -1); };
+        const int k = juce::jlimit (0, (int) blocks.size() - 1, arrCursor.load());
+        const int n = nextOf (k);
+        all = pbc::guideEventsForBlock (song, blocks, k, n, guideKit->info, sampleRate);
+        // also the block after (it may start before this list is refreshed again)
+        if (n >= 0 && blocks[(size_t) n].section != blocks[(size_t) k].section)
+            for (const auto& e : pbc::guideEventsForBlock (song, blocks, n, nextOf (n), guideKit->info, sampleRate))
+                all.push_back (e);
+    }
+
+    juce::String key;
+    for (const auto& e : all) key << (juce::int64) e.sample << ":" << e.cue << ",";
+    if (key == lastEventKey)
+        return;
+    lastEventKey = key;
+
+    const int spare = 1 - activeEvents.load();
+    auto& set = eventSets[spare];
+    set.count = (int) juce::jmin ((size_t) 32, all.size());
+    for (int i = 0; i < set.count; ++i)
+        set.ev[i] = all[(size_t) i];
+    activeEvents = spare;
+}
+
+void AudioEngine::renderGuideVoice (int64_t pos, int chunk, juce::AudioBuffer<float>& mix, int mixChannels)
+{
+    const auto* kit = guideKitPtr.load();
+    if (kit == nullptr || (int) guideScratch.size() < chunk)
+        return;
+    if (resetVoices.exchange (false))
+        for (auto& v : voices) v = Voice();
+
+    // new cues in this chunk
+    const auto& set = eventSets[activeEvents.load()];
+    for (int i = 0; i < set.count; ++i)
+    {
+        const auto& e = set.ev[i];
+        if (e.sample < pos || e.sample >= pos + chunk || e.cue < 0 || e.cue >= (int) kit->audio.size())
+            continue;
+        int slot = 0;
+        for (int v = 0; v < 4; ++v)
+            if (voices[v].data == nullptr) { slot = v; break; }
+        voices[slot] = { kit->audio[(size_t) e.cue].data(), (int) kit->audio[(size_t) e.cue].size(), 0, (int) (e.sample - pos) };
+    }
+
+    bool any = false;
+    for (auto& v : voices) any |= v.data != nullptr;
+    if (! any)
+        return;
+
+    juce::FloatVectorOperations::clear (guideScratch.data(), chunk);
+    for (auto& v : voices)
+    {
+        if (v.data == nullptr) continue;
+        const int n = juce::jmin (chunk - v.delay, v.length - v.pos);
+        if (n > 0)
+            juce::FloatVectorOperations::add (guideScratch.data() + v.delay, v.data + v.pos, n);
+        v.pos += juce::jmax (0, n);
+        v.delay = 0;
+        if (v.pos >= v.length) v = Voice();
+    }
+    if (guideMuted.load())
+        return;
+    juce::FloatVectorOperations::multiply (guideScratch.data(), guideGain.load(), chunk);
+    float pk = 0.0f;
+    for (int i = 0; i < chunk; ++i) pk = juce::jmax (pk, std::abs (guideScratch[(size_t) i]));
+    float old = guidePeak.load();
+    while (pk > old && ! guidePeak.compare_exchange_weak (old, pk)) {}
+    const int ch = guideChannel.load();
+    if (ch >= 0 && ch < mixChannels)
+        juce::FloatVectorOperations::add (mix.getWritePointer (ch), guideScratch.data(), chunk);
+}
+
+int64_t AudioEngine::speechBefore (Stem& stem, int64_t at, int64_t maxLength)
+{
+    // length of the spoken cue that ends at `at` (going back until 0.4 s of silence)
+    const int64_t start = juce::jmax<int64_t> (0, at - maxLength);
+    const int n = (int) (at - start);
+    if (n <= 0)
+        return 0;
+    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (stem.file));
+    if (reader == nullptr)
+        return 0;
+    juce::AudioBuffer<float> buf (stem.numChannels, n);
+    ResamplingSource src (reader.release(), stem.numChannels);
+    src.prepareToPlay (n, sampleRate);
+    src.setNextReadPosition (start);
+    juce::AudioSourceChannelInfo info (&buf, 0, n);
+    src.getNextAudioBlock (info);
+
+    const int frame = juce::jmax (1, (int) (0.02 * sampleRate));
+    const int frames = n / frame;
+    std::vector<float> rms ((size_t) frames, 0.0f);
+    float maxRms = 0.0f;
+    for (int f = 0; f < frames; ++f)
+    {
+        double sum = 0.0;
+        for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+            for (int i = 0; i < frame; ++i) { const float v = buf.getSample (ch, f * frame + i); sum += (double) v * v; }
+        rms[(size_t) f] = (float) std::sqrt (sum / (frame * buf.getNumChannels()));
+        maxRms = juce::jmax (maxRms, rms[(size_t) f]);
+    }
+    if (maxRms < 0.003f)
+        return 0;
+    const float thr = juce::jmax (0.003f, maxRms * 0.08f);
+    const int gapFrames = (int) std::ceil (0.4 / 0.02);
+    int earliestVoiced = -1, silent = 0;
+    for (int f = frames - 1; f >= 0; --f)
+    {
+        if (rms[(size_t) f] >= thr) { earliestVoiced = f; silent = 0; }
+        else if (earliestVoiced >= 0 && ++silent >= gapFrames) break;
+    }
+    return earliestVoiced < 0 ? 0 : (int64_t) (n - earliestVoiced * frame);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loop lanes
+// ---------------------------------------------------------------------------------------------
+
+void AudioEngine::applyLoopSettingsFromSong()
+{
+    for (int i = 0; i < pbc::maxLoopLanes; ++i)
+    {
+        const bool has = i < (int) song.loopLanes.size();
+        const float db = has ? song.loopLanes[(size_t) i].gainDb : 0.0f;
+        loopGain[i] = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
+        loopMono[i] = has ? song.loopLanes[(size_t) i].monoOutput : -1;
+        loopPair[i] = has ? song.loopLanes[(size_t) i].outputPair : 0;
+    }
+}
+
+void AudioEngine::prepareLoops()
+{
+    applyLoopSettingsFromSong();
+    auto la = std::make_shared<LoopAudio>();
+    la->bpm = song.tempo.initialBpm();
+    la->rate = sampleRate;
+    const int beatsPerBar = juce::jmax (1, song.tempo.timeSignature().numerator);
+    const double barSeconds = 60.0 * song.tempo.beatsPerBar() / la->bpm;
+
+    for (auto& lane : song.loopLanes)
+    {
+        juce::AudioBuffer<float> fitted;
+        juce::String info = "file non trovato";
+        const juce::File f (juce::String (lane.file));
+        if (auto* reader = formatManager.createReaderFor (f))
+        {
+            const double seconds = (double) reader->lengthInSamples / reader->sampleRate;
+            int bars = 1;
+            const double srcBpm = lane.sourceBpm > 0.0 ? lane.sourceBpm
+                                                       : pbc::guessLoopBpm (seconds, la->bpm, f.getFileName().toStdString(), beatsPerBar, bars);
+            if (lane.sourceBpm > 0.0)
+                bars = juce::jmax (1, (int) std::lround (seconds * srcBpm / (60.0 * beatsPerBar)));
+
+            // at the device rate, then to exactly `bars` bars of the song
+            const int ch = juce::jmin (2, (int) reader->numChannels);
+            ResamplingSource src (reader, ch);
+            src.prepareToPlay (8192, sampleRate);
+            juce::AudioBuffer<float> raw (ch, (int) src.getTotalLength());
+            juce::AudioSourceChannelInfo ci (&raw, 0, raw.getNumSamples());
+            src.getNextAudioBlock (ci);
+
+            const int outLen = (int) std::lround (bars * barSeconds * sampleRate);
+            if (Transposer::stretchLoop (raw, sampleRate, outLen, fitted))
+                info = juce::String (bars) + (bars == 1 ? " bar at " : " bt a ") + juce::String (srcBpm, 1) + " BPM";
+        }
+        la->lanes.push_back (std::move (fitted));
+        la->info.push_back (info);
+    }
+    if (loopAudio != nullptr) oldLoopAudio.push_back (loopAudio);
+    loopAudio = la;
+    loopAudioPtr = la.get();
+    lastLoopMapKey = "-";
+    updateLoopMap();
+}
+
+AudioEngine::LoadResult AudioEngine::addLoopLane (const juce::File& file)
+{
+    if ((int) song.loopLanes.size() >= pbc::maxLoopLanes)
+        return { false, "Massimo " + juce::String (pbc::maxLoopLanes) + " loop" };
+    std::unique_ptr<juce::AudioFormatReader> r (formatManager.createReaderFor (file));
+    if (r == nullptr)
+        return { false, "Impossibile aprire " + file.getFileName() };
+    if ((double) r->lengthInSamples / r->sampleRate > 60.0)
+        return { false, file.getFileName() + ": troppo lungo per un loop (max 60 s)" };
+    pbc::LoopLane lane;
+    lane.name = file.getFileNameWithoutExtension().toStdString();
+    lane.file = file.getFullPathName().toStdString();
+    lane.monoOutput = -1;
+    song.loopLanes.push_back (lane);
+    prepareLoops();
+    return { true, loopLaneInfo ((int) song.loopLanes.size() - 1) };
+}
+
+void AudioEngine::removeLoopLane (int lane)
+{
+    song.removeLoopLane (lane);
+    prepareLoops();
+}
+
+juce::String AudioEngine::loopLaneName (int lane) const
+{
+    return lane >= 0 && lane < (int) song.loopLanes.size() ? juce::String (song.loopLanes[(size_t) lane].name) : juce::String();
+}
+
+juce::String AudioEngine::loopLaneInfo (int lane) const
+{
+    if (loopAudio == nullptr || lane < 0 || lane >= (int) loopAudio->info.size())
+        return {};
+    return loopAudio->info[(size_t) lane];
+}
+
+void AudioEngine::toggleLoopCell (int sectionIndex, int lane)
+{
+    if (sectionIndex < 0 || sectionIndex >= (int) song.sections.size() || lane < 0 || lane >= pbc::maxLoopLanes)
+        return;
+    song.sections[(size_t) sectionIndex].loopMask ^= (1u << lane);
+    updateLoopMap();
+}
+
+void AudioEngine::setLoopGainDb (int lane, float db)
+{
+    if (lane < 0 || lane >= (int) song.loopLanes.size()) return;
+    song.loopLanes[(size_t) lane].gainDb = db;
+    loopGain[lane] = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
+}
+
+void AudioEngine::setLoopMuted (int lane, bool m)
+{
+    if (lane >= 0 && lane < pbc::maxLoopLanes) loopMuteFlags[lane] = m;
+}
+
+void AudioEngine::setLoopOutput (int lane, int monoChannel, int pair)
+{
+    if (lane < 0 || lane >= (int) song.loopLanes.size()) return;
+    song.loopLanes[(size_t) lane].monoOutput = monoChannel;
+    song.loopLanes[(size_t) lane].outputPair = juce::jmax (0, pair);
+    loopMono[lane] = monoChannel;
+    loopPair[lane] = juce::jmax (0, pair);
+}
+
+float AudioEngine::takeLoopPeak (int lane)
+{
+    return lane >= 0 && lane < pbc::maxLoopLanes ? loopPeak[lane].exchange (0.0f) : 0.0f;
+}
+
+void AudioEngine::updateLoopMap()
+{
+    juce::String key;
+    std::vector<LoopMap::R> rs;
+    for (const auto& sct : song.sections)
+    {
+        if (sct.loopMask == 0) continue;
+        rs.push_back ({ song.tempo.barToSample (sct.startBar, sampleRate), song.tempo.barToSample (sct.endBar(), sampleRate), sct.loopMask });
+        key << (juce::int64) rs.back().start << "-" << (juce::int64) rs.back().end << ":" << (juce::int64) sct.loopMask << ",";
+    }
+    const int64_t bar0 = song.tempo.barToSample (0, sampleRate);
+    key << "b" << (juce::int64) bar0;
+    if (key == lastLoopMapKey)
+        return;
+    lastLoopMapKey = key;
+    const int spare = 1 - activeLoopMap.load();
+    auto& m = loopMaps[spare];
+    m.count = (int) juce::jmin ((size_t) 64, rs.size());
+    for (int i = 0; i < m.count; ++i) m.r[i] = rs[(size_t) i];
+    m.bar0 = bar0;
+    activeLoopMap = spare;
+}
+
+void AudioEngine::renderLoops (int64_t pos, int chunk, juce::AudioBuffer<float>& mix, int mixChannels)
+{
+    const auto* la = loopAudioPtr.load();
+    if (la == nullptr || la->lanes.empty())
+        return;
+    const auto& map = loopMaps[activeLoopMap.load()];
+
+    for (int lane = 0; lane < (int) la->lanes.size() && lane < pbc::maxLoopLanes; ++lane)
+    {
+        const auto& audio = la->lanes[(size_t) lane];
+        const int len = audio.getNumSamples();
+        if (len <= 0) { loopApplied[lane] = 0.0f; continue; }
+        const float base = loopMuteFlags[lane].load() ? 0.0f : loopGain[lane].load();
+        const int mono = loopMono[lane].load();
+        const int left = mono >= 0 ? mono : loopPair[lane].load() * 2;
+        float pk = 0.0f;
+
+        int done = 0;
+        while (done < chunk)
+        {
+            // the section (map entry) at this position decides whether the lane plays
+            const int64_t p = pos + done;
+            int64_t segEnd = pos + chunk;
+            bool on = false;
+            for (int i = 0; i < map.count; ++i)
+            {
+                const auto& r = map.r[i];
+                if (p >= r.start && p < r.end) { on = (r.mask >> lane) & 1u; segEnd = juce::jmin (segEnd, r.end); }
+                else if (r.start > p) segEnd = juce::jmin (segEnd, r.start);
+            }
+            const int n = (int) (segEnd - p);
+            const float target = on ? base : 0.0f;
+            const float g0 = loopApplied[lane];
+            // 5 ms ramps when a section switches the lane on or off
+            const float maxStep = (float) n / (float) (0.005 * sampleRate);
+            const float g1 = std::abs (target - g0) <= maxStep ? target : g0 + (target > g0 ? maxStep : -maxStep) * juce::jmax (target, g0);
+
+            if (g0 > 0.0f || g1 > 0.0f)
+            {
+                int k = 0;
+                while (k < n)
+                {
+                    const int64_t rel = p + k - map.bar0;
+                    const int idx = (int) (((rel % len) + len) % len);
+                    const int m = juce::jmin (n - k, len - idx);
+                    const float ga = g0 + (g1 - g0) * (float) k / (float) n;
+                    const float gb = g0 + (g1 - g0) * (float) (k + m) / (float) n;
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const int srcCh = juce::jmin (c, audio.getNumChannels() - 1);
+                        if (mono >= 0)
+                        {
+                            if (mono < mixChannels)
+                                mix.addFromWithRamp (mono, done + k, audio.getReadPointer (srcCh, idx), m,
+                                                     ga * (audio.getNumChannels() > 1 ? 0.5f : (c == 0 ? 1.0f : 0.0f)),
+                                                     gb * (audio.getNumChannels() > 1 ? 0.5f : (c == 0 ? 1.0f : 0.0f)));
+                        }
+                        else if (left + c < mixChannels)
+                            mix.addFromWithRamp (left + c, done + k, audio.getReadPointer (srcCh, idx), m, ga, gb);
+                    }
+                    for (int i = 0; i < m; ++i) pk = juce::jmax (pk, std::abs (audio.getSample (0, idx + i)) * juce::jmax (ga, gb));
+                    k += m;
+                }
+            }
+            loopApplied[lane] = g1;
+            done += n;
+        }
+        float old = loopPeak[lane].load();
+        while (pk > old && ! loopPeak[lane].compare_exchange_weak (old, pk)) {}
+    }
+}
+
+void AudioEngine::rebuildAnnouncements()
+{
+    // what each block is followed by, where that is not the natural continuation of the file
+    std::vector<std::pair<int, int>> junctions; // block, target block
+    for (int k = 0; k < (int) blocks.size(); ++k)
+    {
+        const bool looped = k < (int) loopFlags.size() && loopFlags[(size_t) k] != 0;
+        const int t = looped ? k : k + 1;
+        if (t < (int) blocks.size() && blocks[(size_t) t].start != blocks[(size_t) k].end)
+            junctions.push_back ({ k, t });
+    }
+
+    std::vector<int> guides;
+    if (! genGuideOn.load())
+        for (int i = 0; i < (int) stems.size(); ++i)
+            if (stems[(size_t) i]->role == (int) pbc::TrackRole::Guide)
+                guides.push_back (i);
+
+    juce::String key;
+    for (auto& j : junctions) key << j.first << ">" << j.second << ",";
+    for (int g : guides) key << "g" << g;
+    if (key == lastAnnounceKey)
+        return;
+    lastAnnounceKey = key;
+
+    auto plan = std::make_unique<AnnouncePlan>();
+    if (! guides.empty() && sampleRate > 0.0)
+    {
+        for (auto [k, t] : junctions)
+        {
+            const auto& from = blocks[(size_t) k];
+            const auto& to = blocks[(size_t) t];
+            const auto& fromSec = song.sections[(size_t) from.section];
+            const auto& toSec = song.sections[(size_t) to.section];
+            // at least the last bar; more if the spoken cue (here or before the target) starts earlier,
+            // up to two bars and never more than the block itself
+            const int64_t oneBar = from.end - song.tempo.barToSample (fromSec.endBar() - 1, sampleRate);
+            const int64_t twoBars = from.end - song.tempo.barToSample (fromSec.endBar() - 2, sampleRate);
+            int64_t want = oneBar;
+            for (int gi : guides)
+            {
+                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], from.end, twoBars)); // the cue we hide
+                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], to.start, twoBars));  // the cue we play
+            }
+            const int length = (int) juce::jmin<int64_t> (juce::jmin (want, twoBars), from.end - from.start);
+            if (length <= 0)
+                continue;
+            juce::ignoreUnused (toSec);
+
+            Announce a;
+            a.block = k;
+            a.start = from.end - length; // aligned to the end: the announcement leads into the target
+            a.length = length;
+            for (int gi : guides)
+            {
+                auto& st = *stems[(size_t) gi];
+                auto audio = std::make_shared<juce::AudioBuffer<float>> (st.numChannels, length);
+                audio->clear();
+                const int64_t srcStart = to.start - length;
+                if (srcStart >= 0) // before the top of the file there is nothing to announce with: silence
+                    if (auto* reader = formatManager.createReaderFor (st.file))
+                    {
+                        ResamplingSource src (reader, st.numChannels);
+                        src.prepareToPlay (length, sampleRate);
+                        src.setNextReadPosition (srcStart);
+                        juce::AudioSourceChannelInfo info (audio.get(), 0, length);
+                        src.getNextAudioBlock (info);
+                    }
+                a.stems.push_back ({ gi, audio });
+            }
+            plan->entries.push_back (std::move (a));
+        }
+    }
+
+    // hand over to the audio thread; the old plan is freed a few seconds later
+    auto* raw = plan.get();
+    announcePlan = raw;
+    if (announceOwned != nullptr)
+        announceGraveyard.push_back ({ juce::Time::getMillisecondCounter(), std::move (announceOwned) });
+    announceOwned = std::move (plan);
+}
+
+int64_t AudioEngine::arrangementStart() const
+{
+    // "Originale" starts at the top of the file (count-in included); an arrangement at its first block
+    if (song.activeArrangement >= 0 && ! blocks.empty())
+        return blocks.front().start;
+    return 0;
+}
+
+void AudioEngine::startJump (int64_t target, int sectionIndex, int arrIndex, int64_t fixedBoundary)
+{
+    if (target < 0)
+        return;
+
+    // Start filling the standby bank at the target right now.
+    const int standby = 1 - activeBank.load();
+    for (auto& s : stems)
+        s->stream[standby]->setNextReadPosition (target);
+
+    jumpSection = sectionIndex;
+    jumpTargetStart = target;
+    jumpArrIndex = arrIndex;
+    jumpFixedBoundary = fixedBoundary;
+    jumpRequestedAtMs = juce::Time::getMillisecondCounter();
+    jumpState = 1;
+    startTimerHz (100);
+}
+
+void AudioEngine::requestJump (int sectionIndex)
+{
+    // a section: the next block that plays it (after the current one), else its first block
+    int best = -1;
+    const int cur = arrCursor.load();
+    for (int k = 0; k < (int) blocks.size(); ++k)
+        if (blocks[(size_t) k].section == sectionIndex)
+        {
+            if (best < 0) best = k;
+            if (k > cur) { best = k; break; }
+        }
+    if (best >= 0)
+        requestBlockJump (best);
+}
+
+void AudioEngine::requestBlockJump (int blockIndex)
+{
+    if (! playing.load() || blockIndex < 0 || blockIndex >= (int) blocks.size())
+        return;
+    if (jumpState.load() != 0)
+    {
+        if (jumpFixedBoundary.load() < 0)
+            return;      // a manual jump is already pending
+        jumpState = 0;   // a manual jump replaces the automatic one
+    }
+    startJump (blocks[(size_t) blockIndex].start, blocks[(size_t) blockIndex].section, blockIndex, -1);
+}
+
+int AudioEngine::pendingJumpBlock() const
+{
+    return jumpState.load() == 0 ? -1 : jumpArrIndex.load();
+}
+
+void AudioEngine::arrangementChanged (int cursorShift)
+{
+    rebuildBlocks();
+    // keep the cursor on the block being played (the same section may appear more than once)
+    const int64_t pos = positionSamples.load();
+    const int wanted = arrCursor.load() + cursorShift;
+    int best = -1;
+    for (int k = 0; k < (int) blocks.size(); ++k)
+        if (pos >= blocks[(size_t) k].start && pos < blocks[(size_t) k].end
+            && (best < 0 || std::abs (k - wanted) < std::abs (best - wanted)))
+            best = k;
+    arrCursor = best >= 0 ? best : juce::jlimit (0, juce::jmax (0, (int) blocks.size() - 1), wanted);
+    if (jumpState.load() != 0 && jumpFixedBoundary.load() >= 0)
+        jumpState = 0; // the automatic jump is planned again by arrangementTick()
+}
+
+double AudioEngine::remainingSeconds() const
+{
+    return pbc::arrangedRemainingSeconds (blocks, arrCursor.load(), positionSamples.load(), sampleRate);
+}
+
+void AudioEngine::toggleBlockLoop (int k)
+{
+    if (k < 0 || k >= (int) blocks.size())
+        return;
+    if (loopFlags.size() < blocks.size())
+        loopFlags.resize (blocks.size(), 0);
+    loopFlags[(size_t) k] = loopFlags[(size_t) k] ? 0 : 1;
+    rebuildAnnouncements();
+    // an automatic jump already planned for this block end is planned again with the new choice
+    if (k == arrCursor.load() && jumpState.load() != 0 && jumpFixedBoundary.load() >= 0)
+        jumpState = 0;
+    arrangementTick();
+}
+
+bool AudioEngine::isBlockLooped (int k) const
+{
+    return k >= 0 && (size_t) k < loopFlags.size() && loopFlags[(size_t) k] != 0;
+}
+
+void AudioEngine::arrangementTick()
+{
+    if (blocks.empty())
+        return;
+
+    // a repeat that has just happened switches itself off (one more pass only)
+    if (swapCounter.load() != seenSwaps)
+    {
+        seenSwaps = swapCounter.load();
+        const int to = swapTo.load();
+        if (to >= 0 && to == swapFrom.load() && to < (int) loopFlags.size() && loopFlags[(size_t) to])
+        {
+            loopFlags[(size_t) to] = 0;
+            rebuildAnnouncements();
+        }
+    }
+    const int64_t pos = positionSamples.load();
+    int k = juce::jlimit (0, (int) blocks.size() - 1, arrCursor.load());
+
+    if (jumpState.load() == 0)
+    {
+        // moved on by itself into the next adjacent block?
+        while (k + 1 < (int) blocks.size() && pos >= blocks[(size_t) k].end && blocks[(size_t) k + 1].start == blocks[(size_t) k].end)
+            ++k;
+        const bool atArrangementEnd = song.activeArrangement >= 0 && k == (int) blocks.size() - 1 && pos >= blocks[(size_t) k].end;
+        if (! atArrangementEnd && (pos < blocks[(size_t) k].start || pos >= blocks[(size_t) k].end))
+        {
+            // somewhere else (locate, scrub): the nearest block containing the position
+            int best = -1;
+            for (int j = 0; j < (int) blocks.size(); ++j)
+                if (pos >= blocks[(size_t) j].start && pos < blocks[(size_t) j].end && (best < 0 || std::abs (j - k) < std::abs (best - k)))
+                    best = j;
+            if (best >= 0) k = best;
+        }
+        arrCursor = k;
+    }
+
+    const bool looped = isBlockLooped (k);
+
+    // last block of an arrangement: stop exactly at its end (unless it is looping)
+    const bool arranged = song.activeArrangement >= 0 || song.isEmpty(); // empty songs end with their last block
+    stopAtSample = (arranged && k == (int) blocks.size() - 1 && ! looped && ! isSequenceFaded()) ? blocks[(size_t) k].end : -1;
+
+    // what comes after this block: itself again (loop) or the next block if it is not adjacent in the file
+    int target = -1;
+    if (looped)
+        target = k;
+    else if (k + 1 < (int) blocks.size() && blocks[(size_t) k + 1].start != blocks[(size_t) k].end)
+        target = k + 1;
+
+    if (target >= 0 && playing.load() && jumpState.load() == 0
+        && pos < blocks[(size_t) k].end && blocks[(size_t) k].end - pos < (int64_t) (3.0 * sampleRate))
+        startJump (blocks[(size_t) target].start, blocks[(size_t) target].section, target, blocks[(size_t) k].end);
+}
+
+void AudioEngine::timerCallback()
+{
+    if (jumpState.load() != 1)
+    {
+        stopTimer();
+        return;
+    }
+
+    if (! playing.load() || juce::Time::getMillisecondCounter() - jumpRequestedAtMs > 3000)
+    {
+        jumpState = 0; // gave up: disk too slow or playback stopped
+        status = "Salto annullato: i dati non erano pronti";
+        stopTimer();
+        return;
+    }
+
+    const int standby = 1 - activeBank.load();
+    for (auto& s : stems)
+    {
+        juce::AudioBuffer<float> view (probeScratch.getArrayOfWritePointers(), s->numChannels, probeSamples);
+        juce::AudioSourceChannelInfo info (&view, 0, probeSamples);
+        if (! s->stream[standby]->waitForNextAudioBlockReady (info, 0))
+            return; // not buffered yet, check again on the next tick
+    }
+
+    // Everything is buffered. Automatic jump: exactly at the end of the block (if there is still time).
+    const int64_t fixed = jumpFixedBoundary.load();
+    if (fixed >= 0 && fixed > positionSamples.load() + safetyMarginSamples)
+    {
+        jumpBoundary = fixed;
+        jumpState = 2;
+        stopTimer();
+        return;
+    }
+    // Manual jump (or a late automatic one): the next bar line, with a small safety margin.
+    auto plan = pbc::planJump (song, jumpSection.load(), positionSamples.load(), sampleRate, safetyMarginSamples);
+    plan.targetStartSample = jumpTargetStart.load();
+    if (! plan.valid)
+    {
+        jumpState = 0;
+        stopTimer();
+        return;
+    }
+
+    jumpBoundary = plan.boundarySample;
+    jumpTargetStart = plan.targetStartSample;
+    jumpState = 2; // armed
+    stopTimer();
+}
+
+double AudioEngine::positionSeconds() const
+{
+    return (double) positionSamples.load() / sampleRate;
+}
+
+int AudioEngine::currentSectionIndex() const
+{
+    return song.sectionIndexAtSample (positionSamples.load(), sampleRate);
+}
+
+int AudioEngine::pendingJumpSection() const
+{
+    return jumpState.load() == 0 ? -1 : jumpSection.load();
+}
+
+double AudioEngine::pendingJumpBeatsRemaining() const
+{
+    if (jumpState.load() != 2)
+        return -1.0;
+
+    const double nowBeat = song.tempo.secondsToBeat ((double) positionSamples.load() / sampleRate);
+    const double atBeat = song.tempo.secondsToBeat ((double) jumpBoundary.load() / sampleRate);
+    return juce::jmax (0.0, atBeat - nowBeat);
+}
+
+void AudioEngine::housekeeping()
+{
+    pad.collectGarbage();
+    const auto now = juce::Time::getMillisecondCounter();
+    announceGraveyard.erase (std::remove_if (announceGraveyard.begin(), announceGraveyard.end(),
+                                             [now] (const auto& e) { return now - e.first > 3000; }),
+                             announceGraveyard.end());
+
+    if (fadeDone.exchange (false))
+        stop(); // the audio thread already paused; rewind and restore the level
+    if (endReached.exchange (false))
+        stop(); // end of the arrangement
+    arrangementTick();
+    if (guideKit != nullptr && std::abs (guideKit->rate - sampleRate) > 0.5 && ! playing.load())
+        loadGuideKit (guideKitDir); // the device rate changed
+    updateGuideEvents();
+}
+
+// ---------------------------------------------------------------------------------------
+// Mixer
+// ---------------------------------------------------------------------------------------
+
+juce::String AudioEngine::stemName (int i) const
+{
+    return (i >= 0 && i < (int) stems.size()) ? stems[(size_t) i]->name : juce::String();
+}
+
+void AudioEngine::setStemGainDb (int i, float db)
+{
+    if (i >= 0 && i < (int) stems.size())
+    {
+        stems[(size_t) i]->gain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
+        song.tracks[(size_t) stems[(size_t) i]->trackIndex].gainDb = db; // kept when switching key version
+    }
+}
+
+void AudioEngine::reapplyMixFromSong()
+{
+    for (auto& st : stems)
+    {
+        const auto& t = song.tracks[(size_t) st->trackIndex];
+        st->gain = t.gainDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (t.gainDb);
+        st->outputPair = juce::jmax (0, t.outputPair);
+        st->monoOutput = t.monoOutput;
+        st->role = t.role;
+    }
+    applyLeveller();
+    applyLoopSettingsFromSong();
+}
+
+float AudioEngine::stemGainDb (int i) const
+{
+    return (i >= 0 && i < (int) stems.size()) ? song.tracks[(size_t) stems[(size_t) i]->trackIndex].gainDb : 0.0f;
+}
+
+int AudioEngine::stemRole (int i) const
+{
+    return (i >= 0 && i < (int) stems.size()) ? stems[(size_t) i]->role : 0;
+}
+
+void AudioEngine::setLeveller (bool on, float targetLufs, float ceilingDbtp)
+{
+    levellerOn = on;
+    levellerTarget = targetLufs;
+    levellerCeiling = ceilingDbtp;
+    applyLeveller();
+}
+
+void AudioEngine::setTrackLoudness (int trackIndex, float lufs, float truePeak)
+{
+    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size())
+        return;
+    song.tracks[(size_t) trackIndex].measuredLufs = lufs;
+    song.tracks[(size_t) trackIndex].measuredTruePeak = truePeak;
+    applyLeveller();
+}
+
+void AudioEngine::setTrackRole (int stemIndex, int role)
+{
+    if (stemIndex < 0 || stemIndex >= (int) stems.size())
+        return;
+    stems[(size_t) stemIndex]->role = role;
+    song.tracks[(size_t) stems[(size_t) stemIndex]->trackIndex].role = role;
+    applyLeveller();
+    rebuildAnnouncements();
+}
+
+float AudioEngine::stemLevellerDb (int i) const
+{
+    return (i >= 0 && i < (int) stems.size()) ? stems[(size_t) i]->levellerDb : 0.0f;
+}
+
+bool AudioEngine::stemLevellerPending (int i) const
+{
+    if (i < 0 || i >= (int) stems.size() || ! levellerOn || ! pbc::roleIsLevelled ((pbc::TrackRole) stems[(size_t) i]->role))
+        return false;
+    return song.tracks[(size_t) stems[(size_t) i]->trackIndex].measuredLufs <= -99.0f;
+}
+
+void AudioEngine::applyLeveller()
+{
+    for (auto& st : stems)
+    {
+        const auto& t = song.tracks[(size_t) st->trackIndex];
+        float db = 0.0f;
+        if (levellerOn && pbc::roleIsLevelled ((pbc::TrackRole) st->role))
+            db = pbc::levellerGainDb (t.measuredLufs, t.measuredTruePeak, levellerTarget, levellerCeiling);
+        st->levellerDb = db;
+        st->trim = juce::Decibels::decibelsToGain (db); // the audio thread ramps to it
+    }
+}
+
+void AudioEngine::setStemMute (int i, bool mute)
+{
+    if (i >= 0 && i < (int) stems.size())
+        stems[(size_t) i]->mute = mute;
+}
+
+void AudioEngine::setStemSolo (int i, bool solo)
+{
+    if (i < 0 || i >= (int) stems.size())
+        return;
+
+    stems[(size_t) i]->solo = solo;
+    bool any = false;
+    for (const auto& s : stems)
+        any = any || s->solo.load();
+    anySolo = any;
+}
+
+void AudioEngine::setStemOutputPair (int i, int pair)
+{
+    if (i >= 0 && i < (int) stems.size())
+        song.tracks[(size_t) stems[(size_t) i]->trackIndex].outputPair = pair;
+    if (i >= 0 && i < (int) stems.size())
+        stems[(size_t) i]->outputPair = juce::jmax (0, pair);
+}
+
+void AudioEngine::setStemMonoOutput (int i, int channel)
+{
+    if (i < 0 || i >= (int) stems.size())
+        return;
+    song.tracks[(size_t) stems[(size_t) i]->trackIndex].monoOutput = channel;
+    stems[(size_t) i]->monoOutput = channel;
+}
+
+int AudioEngine::stemMonoOutput (int i) const
+{
+    return (i >= 0 && i < (int) stems.size()) ? stems[(size_t) i]->monoOutput.load() : -1;
+}
+
+int AudioEngine::stemOutputPair (int i) const
+{
+    return (i >= 0 && i < (int) stems.size()) ? stems[(size_t) i]->outputPair.load() : 0;
+}
+
+float AudioEngine::takeStemPeak (int i)
+{
+    return (i >= 0 && i < (int) stems.size()) ? stems[(size_t) i]->peak.exchange (0.0f) : 0.0f;
+}
+
+bool AudioEngine::isStemMuted (int i) const
+{
+    return i >= 0 && i < (int) stems.size() && stems[(size_t) i]->mute.load();
+}
+
+bool AudioEngine::isStemSolo (int i) const
+{
+    return i >= 0 && i < (int) stems.size() && stems[(size_t) i]->solo.load();
+}
+
+bool AudioEngine::isStemAudible (int i) const
+{
+    if (i < 0 || i >= (int) stems.size())
+        return false;
+    const auto& s = *stems[(size_t) i];
+    return ! s.mute.load() && (! anySolo.load() || s.solo.load());
+}
+
+void AudioEngine::setMasterGainDb (float db)
+{
+    masterGain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
+}
+
+float AudioEngine::takeMasterPeak() { return masterPeak.exchange (0.0f); }
+float AudioEngine::takeClickPeak() { return clickPeak.exchange (0.0f); }
+float AudioEngine::takePadPeak() { return padPeak.exchange (0.0f); }
+
+// ---------------------------------------------------------------------------------------
+// Click, pad, LTC
+// ---------------------------------------------------------------------------------------
+
+void AudioEngine::setClick (bool enabled, float accent, float quarter, float eighth, float sixteenth, int outputChannel)
+{
+    clickAccent = accent;
+    clickQuarter = quarter;
+    clickEighth = eighth;
+    clickSixteenth = sixteenth;
+    clickChannel = juce::jmax (0, outputChannel);
+    clickOn = enabled;
+}
+
+AudioEngine::LoadResult AudioEngine::loadPad (const juce::File& file)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
+    if (reader == nullptr)
+        return { false, "Impossibile aprire il pad: " + file.getFileName() };
+
+    if ((double) reader->lengthInSamples / reader->sampleRate > 180.0 || reader->lengthInSamples < 64)
+        return { false, "Il pad deve durare tra pochi secondi e 3 minuti" };
+
+    const int n = (int) reader->lengthInSamples;
+    const int channels = juce::jmin (2, (int) reader->numChannels);
+    juce::AudioBuffer<float> tmp (channels, n);
+    reader->read (&tmp, 0, n, 0, true, channels > 1);
+
+    const double ratio = reader->sampleRate / sampleRate; // linear resampling, adequate for pads
+    const int outLength = juce::jmax (1, (int) std::floor ((double) n / ratio));
+    auto buffer = std::make_shared<pbc::PadBuffer>();
+    buffer->left.resize ((size_t) outLength);
+    buffer->right.resize ((size_t) outLength);
+
+    const float* l = tmp.getReadPointer (0);
+    const float* r = tmp.getReadPointer (channels > 1 ? 1 : 0);
+    for (int i = 0; i < outLength; ++i)
+    {
+        const double src = (double) i * ratio;
+        const int i0 = juce::jmin (n - 1, (int) src);
+        const int i1 = (i0 + 1 < n) ? i0 + 1 : 0; // wraps: it is a loop
+        const float f = (float) (src - (double) i0);
+        buffer->left[(size_t) i] = l[i0] * (1.0f - f) + l[i1] * f;
+        buffer->right[(size_t) i] = r[i0] * (1.0f - f) + r[i1] * f;
+    }
+
+    padBuffer = buffer;
+    padFile = file;
+    padBufferRate = sampleRate;
+    if (padWanted)
+        pad.play (padBuffer);
+    return { true, "Pad caricato: " + file.getFileName() };
+}
+
+void AudioEngine::setPadPlaying (bool shouldPlay)
+{
+    padWanted = shouldPlay;
+    if (shouldPlay && padBuffer != nullptr)
+        pad.play (padBuffer);
+    else
+        pad.stop();
+}
+
+void AudioEngine::setLtc (int outputChannel, pbc::LtcRate rate, float amplitude)
+{
+    ltc.setAmplitude (amplitude);
+    if (! playing.load() && rate != ltcRate)
+    {
+        ltcRate = rate;
+        if (prepared)
+            ltc.prepare (sampleRate, ltcRate);
+    }
+    if (outputChannel >= 0 && ltcChannel.load() < 0)
+    {
+        // LTC switched on while running: start from the current song position
+        ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
+        ltcLocatePending = true;
+    }
+    ltcChannel = outputChannel;
+}
+
+void AudioEngine::prepareStreams()
+{
+    for (auto& s : stems)
+        for (int b = 0; b < 2; ++b)
+            s->stream[b]->prepareToPlay (blockSize, sampleRate);
+
+    seekAllBanks (positionSamples.load());
+}
+
+void AudioEngine::releaseStreams()
+{
+    for (auto& s : stems)
+        for (int b = 0; b < 2; ++b)
+            s->stream[b]->releaseResources();
+}
+
+// ---------------------------------------------------------------------------------------
+// Device callbacks
+// ---------------------------------------------------------------------------------------
+
+void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
+{
+    sampleRate = device->getCurrentSampleRate();
+    blockSize = juce::jmax (64, device->getCurrentBufferSizeSamples());
+
+    const int numOut = juce::jmax (2, device->getActiveOutputChannels().getHighestBit() + 1);
+    stemScratch.setSize (2, maxBlock);
+    probeScratch.setSize (2, probeSamples);
+    mixA.setSize (numOut, maxBlock);
+    mixB.setSize (numOut, maxBlock);
+    ltcScratch.assign ((size_t) maxBlock, 0.0f);
+    clickScratch.assign ((size_t) maxBlock, 0.0f);
+    guideScratch.assign ((size_t) maxBlock, 0.0f);
+    padL.assign ((size_t) maxBlock, 0.0f);
+    padR.assign ((size_t) maxBlock, 0.0f);
+
+    pad.prepare (sampleRate, 2.0);
+    if (padFile.existsAsFile() && std::abs (padBufferRate - sampleRate) > 1.0)
+        loadPad (padFile); // device rate changed: rebuild the pad at the new rate
+    else if (padWanted && padBuffer != nullptr)
+        pad.play (padBuffer);
+
+    ltc.prepare (sampleRate, ltcRate);
+    prepareStreams();
+    appliedMaster = -1.0f;
+    for (auto& s : stems)
+        s->appliedGain = -1.0f;
+    prepared = true;
+}
+
+void AudioEngine::audioDeviceStopped()
+{
+    playing = false;
+    releaseStreams();
+    prepared = false;
+}
+
+void AudioEngine::mixStem (Stem& stem, const juce::AudioBuffer<float>& src,
+                           juce::AudioBuffer<float>& dest, int n, bool anySoloNow)
+{
+    const bool replacedGuide = genGuideOn.load() && stem.role == (int) pbc::TrackRole::Guide;
+    const bool silent = stem.mute.load() || (anySoloNow && ! stem.solo.load()) || replacedGuide;
+    const float target = silent ? 0.0f : stem.gain.load() * stem.trim.load();
+    const float start = stem.appliedGain < 0.0f ? target : stem.appliedGain;
+    stem.appliedGain = target;
+
+    // post-fader peak for the meter
+    float p = 0.0f;
+    for (int ch = 0; ch < src.getNumChannels(); ++ch)
+        p = juce::jmax (p, peakOf (src.getReadPointer (ch), n));
+    keepMax (stem.peak, p * juce::jmax (start, target));
+
+    const int mono = stem.monoOutput.load();
+    if (mono >= 0)
+    {
+        // mono output: L and R summed (-6 dB each, so a centred stereo stem keeps its level)
+        if (mono >= dest.getNumChannels())
+            return;
+        const float k = stem.numChannels == 1 ? 1.0f : 0.5f;
+        for (int ch = 0; ch < stem.numChannels; ++ch)
+            dest.addFromWithRamp (mono, 0, src.getReadPointer (ch), n, start * k, target * k);
+        return;
+    }
+
+    const int left = stem.outputPair.load() * 2;
+    const int right = left + 1;
+    if (left >= dest.getNumChannels())
+        return;
+
+    float pl, pr;
+    if (stem.numChannels == 1)
+    {
+        const float angle = (stem.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f; // constant power
+        pl = std::cos (angle);
+        pr = std::sin (angle);
+    }
+    else
+    {
+        pl = stem.pan > 0.0f ? 1.0f - stem.pan : 1.0f;
+        pr = stem.pan < 0.0f ? 1.0f + stem.pan : 1.0f;
+    }
+
+    dest.addFromWithRamp (left, 0, src.getReadPointer (0), n, start * pl, target * pl);
+    if (right < dest.getNumChannels())
+        dest.addFromWithRamp (right, 0, src.getReadPointer (stem.numChannels == 1 ? 0 : 1), n, start * pr, target * pr);
+}
+
+void AudioEngine::renderBank (int bank, juce::AudioBuffer<float>& dest, int n, int64_t pos)
+{
+    dest.clear (0, n);
+    const bool soloNow = anySolo.load();
+
+    // a junction announcement for the block being played?
+    const Announce* ann = nullptr;
+    if (pos >= 0)
+        if (auto* plan = announcePlan.load())
+        {
+            const int cursor = arrCursor.load();
+            for (const auto& a : plan->entries)
+                if (a.block == cursor && pos < a.start + a.length && pos + n > a.start)
+                    ann = &a;
+        }
+
+    for (int si = 0; si < (int) stems.size(); ++si)
+    {
+        auto& s = stems[(size_t) si];
+        juce::AudioBuffer<float> view (stemScratch.getArrayOfWritePointers(), s->numChannels, n);
+        juce::AudioSourceChannelInfo info (&view, 0, n);
+        s->stream[bank]->getNextAudioBlock (info);
+
+        if (ann != nullptr)
+            for (const auto& [index, audio] : ann->stems)
+                if (index == si)
+                {
+                    const int from = (int) juce::jmax<int64_t> (0, ann->start - pos);        // inside this chunk
+                    const int to = (int) juce::jmin<int64_t> (n, ann->start + ann->length - pos);
+                    const int srcOffset = (int) (pos + from - ann->start);
+                    for (int ch = 0; ch < s->numChannels; ++ch)
+                        juce::FloatVectorOperations::copy (view.getWritePointer (ch, from),
+                                                           audio->getReadPointer (juce::jmin (ch, audio->getNumChannels() - 1), srcOffset),
+                                                           to - from);
+                }
+        mixStem (*s, view, dest, n, soloNow);
+    }
+}
+
+void AudioEngine::performSwap()
+{
+    const int previous = activeBank.load();
+    oldBank = previous;
+    activeBank = 1 - previous;
+    xfadeRemaining = crossfadeSamples;
+
+    const int64_t target = jumpTargetStart.load();
+    positionSamples = target;
+    if (jumpFixedBoundary.load() < 0 && fadeTarget.load() < 1.0f && ! stopWhenFaded.load())
+    {
+        fadeGain = 1.0f;     // a block chosen while faded: the sequence comes back on the bar line
+        fadeTarget = 1.0f;
+        appliedMaster = -1.0f;
+    }
+    swapFrom = arrCursor.load();
+    if (jumpArrIndex.load() >= 0)
+        arrCursor = jumpArrIndex.load();
+    swapTo = arrCursor.load();
+    ++swapCounter;
+    ltc.locateSeconds (ltcOffsetSeconds + (double) target / sampleRate); // LTC jumps together with the audio
+    jumpState = 0;
+}
+
+void AudioEngine::audioDeviceIOCallbackWithContext (const float* const*, int,
+                                                    float* const* out, int numOut, int numSamples,
+                                                    const juce::AudioIODeviceCallbackContext&)
+{
+    for (int ch = 0; ch < numOut; ++ch)
+        juce::FloatVectorOperations::clear (out[ch], numSamples);
+
+    if (mixA.getNumSamples() < maxBlock)
+        return; // not prepared yet
+
+    renderTransport (out, numOut, numSamples);
+    renderPad (out, numOut, numSamples);
+}
+
+void AudioEngine::renderPad (float* const* out, int numOut, int numSamples)
+{
+    const int left = padPair.load() * 2;
+    const int lc = ltcChannel.load();
+    if (left >= numOut)
+        return;
+
+    int done = 0;
+    while (done < numSamples)
+    {
+        const int chunk = juce::jmin (numSamples - done, maxBlock);
+        juce::FloatVectorOperations::clear (padL.data(), chunk);
+        juce::FloatVectorOperations::clear (padR.data(), chunk);
+        pad.process (padL.data(), padR.data(), chunk);
+        keepMax (padPeak, juce::jmax (peakOf (padL.data(), chunk), peakOf (padR.data(), chunk)));
+
+        if (left != lc)
+            juce::FloatVectorOperations::add (out[left] + done, padL.data(), chunk);
+        if (left + 1 < numOut && left + 1 != lc)
+            juce::FloatVectorOperations::add (out[left + 1] + done, padR.data(), chunk);
+        done += chunk;
+    }
+}
+
+void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples)
+{
+    if (! playing.load() || ! songLoaded)
+        return;
+
+    if (ltcLocatePending.exchange (false))
+        ltc.locateSeconds (ltcLocateSeconds.load());
+
+    const int mixChannels = juce::jmin (numOut, mixA.getNumChannels());
+    int done = 0;
+
+    while (done < numSamples && playing.load())
+    {
+        int chunk = juce::jmin (numSamples - done, maxBlock);
+        const int64_t pos = positionSamples.load();
+
+        const bool armed = jumpState.load() == 2;
+        const int64_t boundary = armed ? jumpBoundary.load() : 0;
+
+        if (armed && boundary <= pos)
+        {
+            performSwap(); // boundary reached (or slightly late): jump now
+            continue;
+        }
+        if (armed)
+            chunk = (int) juce::jmin<int64_t> (chunk, boundary - pos);
+        const int64_t stopAt = armed ? -1 : stopAtSample.load();
+        if (stopAt >= 0)
+        {
+            if (pos >= stopAt)
+            {
+                playing = false;
+                endReached = true;
+                break;
+            }
+            chunk = (int) juce::jmin<int64_t> (chunk, stopAt - pos);
+        }
+
+        // render the active bank (and the outgoing one while cross-fading)
+        renderBank (activeBank.load(), mixA, chunk, pos);
+        if (xfadeRemaining > 0)
+        {
+            renderBank (oldBank, mixB, chunk);
+            const int fadeLen = juce::jmin (xfadeRemaining, chunk);
+            for (int ch = 0; ch < mixChannels; ++ch)
+            {
+                auto* a = mixA.getWritePointer (ch);
+                const auto* b = mixB.getReadPointer (ch);
+                for (int i = 0; i < fadeLen; ++i)
+                {
+                    const float g = (float) (crossfadeSamples - xfadeRemaining + i) / (float) crossfadeSamples;
+                    a[i] = a[i] * g + b[i] * (1.0f - g);
+                }
+            }
+            xfadeRemaining -= fadeLen;
+        }
+
+        // the rest of the sequence: generated guide and loops
+        if (genGuideOn.load())
+            renderGuideVoice (pos, chunk, mixA, mixChannels);
+        renderLoops (pos, chunk, mixA, mixChannels);
+
+        // master fader and fades apply to the sequence only (not to click / pad / LTC)
+        float fadeStart = fadeGain.load(), fadeEnd = fadeStart;
+        const float fadeTo = fadeTarget.load();
+        if (std::abs (fadeStart - fadeTo) > 1.0e-6f)
+        {
+            const float step = fadeStep.load() * (float) chunk;
+            fadeEnd = fadeTo < fadeStart ? juce::jmax (fadeTo, fadeStart - step) : juce::jmin (fadeTo, fadeStart + step);
+            fadeGain = fadeEnd;
+        }
+        const float masterNow = masterGain.load();
+        const float gEnd = masterNow * fadeEnd;
+        const float gStart = appliedMaster < 0.0f ? masterNow * fadeStart : appliedMaster;
+        appliedMaster = gEnd;
+
+        float mp = 0.0f;
+        for (int ch = 0; ch < mixChannels; ++ch)
+        {
+            mixA.applyGainRamp (ch, 0, chunk, gStart, gEnd);
+            mp = juce::jmax (mp, peakOf (mixA.getReadPointer (ch), chunk));
+        }
+        keepMax (masterPeak, mp);
+
+        if (clickOn.load())
+        {
+            pbc::ClickSettings cs;
+            cs.accent = clickAccent.load();
+            cs.quarter = clickQuarter.load();
+            cs.eighth = clickEighth.load();
+            cs.sixteenth = clickSixteenth.load();
+
+            juce::FloatVectorOperations::clear (clickScratch.data(), chunk);
+            pbc::ClickGenerator::render (song.tempo, cs, sampleRate, pos, clickScratch.data(), chunk);
+            juce::FloatVectorOperations::multiply (clickScratch.data(), clickGain.load(), chunk);
+            keepMax (clickPeak, peakOf (clickScratch.data(), chunk));
+
+            const int ch = clickChannel.load(); // mono, one output only
+            if (ch >= 0 && ch < mixChannels)
+                juce::FloatVectorOperations::add (mixA.getWritePointer (ch), clickScratch.data(), chunk);
+        }
+
+        for (int ch = 0; ch < mixChannels; ++ch)
+            juce::FloatVectorOperations::copy (out[ch] + done, mixA.getReadPointer (ch), chunk);
+
+        // LTC replaces whatever is routed to its channel
+        const int lc = ltcChannel.load();
+        if (lc >= 0 && lc < numOut)
+        {
+            ltc.render (ltcScratch.data(), chunk);
+            juce::FloatVectorOperations::copy (out[lc] + done, ltcScratch.data(), chunk);
+        }
+
+        positionSamples = pos + chunk;
+        done += chunk;
+
+        if (armed && positionSamples.load() >= boundary)
+            performSwap();
+
+        if (stopWhenFaded.load() && fadeEnd <= 0.0f)
+        {
+            fadeDone = true; // the message thread rewinds in housekeeping()
+            playing = false;
+        }
+    }
+}

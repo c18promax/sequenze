@@ -1,0 +1,58 @@
+#pragma once
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace pbc
+{
+// A pad is a short seamless loop (already cross-faded), kept in RAM as stereo float.
+struct PadBuffer
+{
+    std::vector<float> left, right; // same length, > 0
+};
+
+// Plays pad loops with fade in / out and cross-fades when the pad changes.
+// play() / stop() / collectGarbage() are for the message thread, process() for the audio thread.
+// The audio thread never blocks and never frees memory.
+class PadMixer
+{
+public:
+    void prepare (double sampleRate, double fadeSeconds = 2.0);
+    void setGain (float linearGain) { gain_.store (linearGain); }
+
+    void play (std::shared_ptr<const PadBuffer> buffer);
+    void stop();
+    void collectGarbage();
+
+    // Adds the pad to left / right.
+    void process (float* left, float* right, int numSamples);
+
+    bool isActive() const { return active_.load(); }
+
+private:
+    struct Voice
+    {
+        std::shared_ptr<const PadBuffer> buffer;
+        size_t pos = 0;
+        float level = 0.0f;
+        float target = 0.0f;
+    };
+
+    enum class Command { None, Play, Stop };
+
+    void applyPending();
+
+    static constexpr int numVoices = 3;
+    Voice voices_[numVoices];
+
+    std::mutex mutex_;                     // guards the pending command only
+    Command pendingCommand_ = Command::None;
+    std::shared_ptr<const PadBuffer> pendingBuffer_;
+    std::vector<std::shared_ptr<const PadBuffer>> keepAlive_; // message thread: last owner of every buffer
+
+    float step_ = 1.0f / 96000.0f;
+    std::atomic<float> gain_ { 0.8f };
+    std::atomic<bool> active_ { false };
+};
+} // namespace pbc

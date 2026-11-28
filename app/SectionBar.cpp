@@ -1,0 +1,515 @@
+#include "SectionBar.h"
+#include "Parts.h"
+
+SectionBar::SectionBar (AudioEngine& e) : engine (e)
+{
+    setOpaque (true);
+    arrangementButton.setFontSize (11.0f);
+    arrangementButton.setToggleable (true);
+    arrangementButton.setOnColour (ui::col::warn);
+    arrangementButton.onClick = [this] { showArrangementMenu(); };
+    addAndMakeVisible (arrangementButton);
+}
+
+void SectionBar::resized()
+{
+    arrangementButton.setBounds (getWidth() - arrW, 8, arrW, getHeight() - 16);
+    clampScroll();
+}
+
+void SectionBar::clampScroll()
+{
+    const int n = (int) engine.playBlocks().size() + 1; // + the "+" chip
+    const float content = (float) (n * (chipW + gap));
+    const float view = (float) (chipsRight() - cardW - 12);
+    scrollX = juce::jlimit (0.0f, juce::jmax (0.0f, content - view), scrollX);
+}
+
+juce::String SectionBar::blockName (int k) const
+{
+    const auto& b = engine.playBlocks();
+    const auto& sections = engine.getSong().sections;
+    if (k < 0 || k >= (int) b.size() || b[(size_t) k].section < 0 || (size_t) b[(size_t) k].section >= sections.size())
+        return {};
+    return juce::String (sections[(size_t) b[(size_t) k].section].name);
+}
+
+bool SectionBar::blinkOn()
+{
+    return (juce::Time::getMillisecondCounter() / 350) % 2 == 0;
+}
+
+juce::Rectangle<float> SectionBar::loopIconBounds (int k) const
+{
+    return { chipX (k) + (float) chipW - 34.0f, 12.0f, 26.0f, 16.0f };
+}
+
+void SectionBar::drawLoopIcon (juce::Graphics& g, juce::Rectangle<float> r, bool on)
+{
+    // the classic loop symbol: a rounded loop with a small arrow head, bright white when on
+    const auto c = r.reduced (2.0f, 2.5f);
+    const float th = on ? 2.4f : 1.4f;
+    const float rad = c.getHeight() * 0.5f;
+    juce::Path p;
+    p.startNewSubPath (c.getCentreX() - 2.0f, c.getBottom());
+    p.lineTo (c.getX() + rad, c.getBottom());
+    p.addArc (c.getX(), c.getY(), rad * 2.0f, c.getHeight(), juce::MathConstants<float>::pi, juce::MathConstants<float>::twoPi);
+    p.lineTo (c.getRight() - rad, c.getY());
+    p.addArc (c.getRight() - rad * 2.0f, c.getY(), rad * 2.0f, c.getHeight(), 0.0f, juce::MathConstants<float>::pi);
+    p.lineTo (c.getCentreX() + 3.0f, c.getBottom());
+    g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.38f));
+    g.strokePath (p, juce::PathStrokeType (th, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    juce::Path head; // arrow pointing left, at the gap
+    const float hx = c.getCentreX() - 2.5f, hy = c.getBottom();
+    const float hs = on ? 4.2f : 3.4f;
+    head.addTriangle (hx - hs, hy, hx + hs * 0.4f, hy - hs, hx + hs * 0.4f, hy + hs);
+    g.fillPath (head);
+}
+
+juce::String SectionBar::cardTitle() const
+{
+    if (engine.isSequenceFaded() && engine.isPlaying())
+        return engine.isManualJumpPending() ? "RIPARTE DA" : "SEQUENZA IN FADE";
+    if (engine.isBlockLooped (engine.currentBlock()))
+        return engine.isPlaying() ? "RIPETE" : "PRONTO - RIPETE";
+    if (engine.pendingJumpBlock() >= 0)
+        return "PROSSIMA";
+    return engine.isPlaying() ? "IN CORSO" : "PRONTO";
+}
+
+juce::String SectionBar::cardMain() const
+{
+    const int pending = engine.pendingJumpBlock();
+    if (pending >= 0 && pending != engine.currentBlock())
+        return blockName (pending);
+    const auto name = blockName (engine.currentBlock());
+    return name.isNotEmpty() ? name : juce::String ("Nessuna sezione");
+}
+
+juce::String SectionBar::cardSub() const
+{
+    if (engine.isSequenceFaded() && engine.isPlaying() && ! engine.isManualJumpPending())
+        return "il click continua: scegli un blocco";
+    if (engine.isBlockLooped (engine.currentBlock()) && engine.pendingJumpBlock() == engine.currentBlock())
+        return "si ripete ancora una volta";
+    if (engine.pendingJumpBlock() >= 0)
+    {
+        const double beats = engine.pendingJumpBeatsRemaining();
+        if (beats < 0.0)
+            return "in preparazione...";
+        const int whole = (int) std::ceil (beats - 0.01);
+        return "tra " + juce::String (whole) + (whole == 1 ? " battito" : " battiti");
+    }
+    const int current = engine.currentBlock();
+    if (engine.isPlaying() && current + 1 < (int) engine.playBlocks().size())
+        return "poi: " + blockName (current + 1);
+    return {};
+}
+
+void SectionBar::tick()
+{
+    const auto& song = engine.getSong();
+    const juce::String arrName = song.activeArrangement >= 0 ? juce::String (song.arrangements[(size_t) song.activeArrangement].name).toUpperCase()
+                                                             : juce::String ("ORIGINALE");
+    juce::String loops;
+    bool anyLoop = false;
+    for (int i = 0; i < (int) engine.playBlocks().size(); ++i)
+    {
+        loops << (engine.isBlockLooped (i) ? "1" : "0");
+        anyLoop |= engine.isBlockLooped (i);
+    }
+    if (anyLoop) // blinking: repaint on every phase change
+        loops << (blinkOn() ? "+" : "-");
+    const auto key = cardTitle() + "|" + cardMain() + "|" + cardSub() + "|" + arrName + "|" + loops;
+    const int current = engine.currentBlock();
+
+    if (engine.isPlaying() && current != lastCurrent && current >= 0)
+    {
+        const float chipLeft = (float) (current * (chipW + gap));
+        const float view = (float) (chipsRight() - cardW - 12);
+        if (chipLeft < scrollX || chipLeft + chipW > scrollX + view)
+        {
+            scrollX = chipLeft - 2.0f * (chipW + gap);
+            clampScroll();
+        }
+        lastKey = {};
+    }
+    lastCurrent = current;
+
+    if (key != lastKey)
+    {
+        lastKey = key;
+        arrangementButton.setText (arrName);
+        arrangementButton.setOn (song.activeArrangement >= 0);
+        repaint();
+    }
+}
+
+int SectionBar::chipIndexAt (int x) const
+{
+    const int local = x - (cardW + 12);
+    if (local < 0 || x >= chipsRight())
+        return -1;
+    const int i = (int) std::floor (((float) local + scrollX) / (float) (chipW + gap));
+    const float within = std::fmod ((float) local + scrollX, (float) (chipW + gap));
+    if (within > (float) chipW)
+        return -1;
+    return (i >= 0 && i <= (int) engine.playBlocks().size()) ? i : -1;
+}
+
+void SectionBar::paint (juce::Graphics& g)
+{
+    g.fillAll (ui::col::bg);
+
+    const auto& sections = engine.getSong().sections;
+    const auto& blocks = engine.playBlocks();
+    const int current = engine.currentBlock();
+    const int pending = engine.pendingJumpBlock();
+    const int h = getHeight();
+
+    g.saveState();
+    g.reduceClipRegion (cardW + 12, 0, chipsRight() - cardW - 12, h);
+    for (int i = 0; i <= (int) blocks.size(); ++i)
+    {
+        const float x = chipX (i);
+        if (x > (float) getWidth() || x + chipW < 0.0f)
+            continue;
+        const auto r = juce::Rectangle<float> (x, 8.0f, (float) chipW, (float) h - 16.0f);
+
+        if (i == (int) blocks.size()) // "+" chip
+        {
+            if (engine.getSong().sections.empty()) break;
+            g.setColour (ui::col::panelHi);
+            g.fillRoundedRectangle (r.withWidth (44.0f), 7.0f);
+            g.setColour (ui::col::line);
+            g.drawRoundedRectangle (r.withWidth (44.0f).reduced (0.5f), 7.0f, 1.0f);
+            g.setColour (ui::col::textDim);
+            g.setFont (ui::heavy (22.0f));
+            g.drawText ("+", r.withWidth (44.0f), juce::Justification::centred);
+            continue;
+        }
+
+        const int sec = blocks[(size_t) i].section;
+        if (sec < 0 || (size_t) sec >= sections.size()) continue;
+        const auto colour = juce::Colour (sections[(size_t) sec].colour);
+        const bool isCurrent = i == current;
+        // a jump (not the natural continuation of the file) before this block
+        const bool joined = i > 0 && blocks[(size_t) i - 1].end != blocks[(size_t) i].start;
+
+        g.setColour (isCurrent ? colour : colour.withAlpha (0.20f));
+        g.fillRoundedRectangle (r, 7.0f);
+        g.setColour (isCurrent ? colour.brighter (0.3f) : colour.withAlpha (0.55f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
+        if (i == pending)
+        {
+            g.setColour (juce::Colours::white);
+            g.drawRoundedRectangle (r.reduced (1.5f), 6.0f, 2.0f);
+        }
+        if (dragging && i == dragFrom)
+        {
+            g.setColour (ui::col::bg.withAlpha (0.55f));
+            g.fillRoundedRectangle (r, 7.0f);
+        }
+        if (joined)
+        {
+            g.setColour (ui::col::warn);
+            g.fillEllipse (r.getX() - (float) gap * 0.5f - 3.0f, r.getCentreY() - 3.0f, 6.0f, 6.0f);
+        }
+
+        g.setColour (juce::Colours::white.withAlpha (isCurrent ? 0.85f : 0.55f));
+        g.setFont (ui::font (10.5f, true));
+        g.drawText (juce::String (i + 1) + "   " + juce::String (sections[(size_t) sec].lengthBars) + (sections[(size_t) sec].lengthBars == 1 ? " bar" : " bt"),
+                    (int) r.getX() + 10, (int) r.getY() + 5, 80, 12, juce::Justification::centredLeft, false);
+        const bool looped = engine.isBlockLooped (i);
+        if (looped && blinkOn()) // repeat on: the whole block blinks, visible at a glance
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.22f));
+            g.fillRoundedRectangle (r, 7.0f);
+            g.setColour (juce::Colours::white);
+            g.drawRoundedRectangle (r.reduced (1.0f), 6.0f, 2.5f);
+        }
+        drawLoopIcon (g, loopIconBounds (i), looped && blinkOn());
+
+        g.setColour (juce::Colours::white.withAlpha (isCurrent ? 1.0f : 0.9f));
+        g.setFont (ui::font (14.5f, true));
+        g.drawText (juce::String (sections[(size_t) sec].name), (int) r.getX() + 10, (int) r.getY() + 17,
+                    (int) r.getWidth() - 16, (int) r.getHeight() - 20, juce::Justification::centredLeft, true);
+    }
+    if (dragging && dropAt >= 0)
+    {
+        g.setColour (ui::col::accent);
+        g.fillRect (chipX (dropAt) - (float) gap * 0.5f - 1.5f, 4.0f, 3.0f, (float) h - 8.0f);
+    }
+    g.restoreState();
+
+    // status card
+    const auto card = juce::Rectangle<float> (0.0f, 8.0f, (float) cardW, (float) h - 16.0f);
+    const bool next = pending >= 0;
+    g.setColour (next ? ui::col::accent.withAlpha (0.16f) : ui::col::panelHi);
+    g.fillRoundedRectangle (card, 7.0f);
+    g.setColour (next ? ui::col::accent : ui::col::line);
+    g.drawRoundedRectangle (card.reduced (0.5f), 7.0f, next ? 1.5f : 1.0f);
+
+    g.setColour (next ? ui::col::accent : ui::col::textDim);
+    g.setFont (ui::font (10.0f, true));
+    g.drawText (cardTitle(), (int) card.getX() + 12, (int) card.getY() + 5, 120, 12, juce::Justification::centredLeft, false);
+
+    g.setColour (ui::col::text);
+    g.setFont (ui::font (16.0f, true));
+    g.drawText (cardMain(), (int) card.getX() + 12, (int) card.getY() + 16, (int) card.getWidth() - 20, 20,
+                juce::Justification::centredLeft, true);
+
+    g.setColour (ui::col::textDim);
+    g.setFont (ui::font (10.5f));
+    g.drawText (cardSub(), (int) card.getX() + 12, (int) card.getBottom() - 15, (int) card.getWidth() - 20, 12,
+                juce::Justification::centredLeft, true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Editing
+// ---------------------------------------------------------------------------------------------
+
+void SectionBar::editBlocks (std::function<int (std::vector<int>&)> edit)
+{
+    auto& song = engine.songForEditing();
+    song.ensureSectionIds();
+    auto& arr = song.editableArrangement();
+    const int shift = edit (arr.blocks);
+    engine.arrangementChanged (shift);
+    lastKey = {};
+    clampScroll();
+    repaint();
+    if (onArrangementEdited) onArrangementEdited();
+}
+
+void SectionBar::addSectionMenu (juce::PopupMenu& m, int baseId) const
+{
+    const auto& sections = engine.getSong().sections;
+    for (size_t i = 0; i < sections.size(); ++i)
+        m.addItem (baseId + (int) i, juce::String (sections[i].name) + "   (" + juce::String (sections[i].lengthBars) + (sections[i].lengthBars == 1 ? " bar)" : " battute)"));
+}
+
+void SectionBar::showBlockMenu (int k)
+{
+    const int n = (int) engine.playBlocks().size();
+    juce::PopupMenu insertAfter, insertBefore;
+    addSectionMenu (insertAfter, 1000);
+    addSectionMenu (insertBefore, 2000);
+
+    juce::PopupMenu m;
+    m.addSectionHeader (juce::String (k + 1) + ". " + blockName (k));
+    m.addItem (5, "Ripeti una volta", true, engine.isBlockLooped (k));
+    m.addItem (1, "Duplica (ripeti subito dopo)");
+    m.addItem (2, "Togli dall'arrangiamento", n > 1);
+    m.addSeparator();
+    m.addSubMenu ("Inserisci dopo", insertAfter);
+    m.addSubMenu ("Inserisci prima", insertBefore);
+    m.addSeparator();
+    m.addItem (3, "Sposta a sinistra", k > 0);
+    m.addItem (4, "Sposta a destra", k + 1 < n);
+
+    juce::Component::SafePointer<SectionBar> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safe, k] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& self = *safe;
+        const int cur = self.engine.currentBlock();
+        const auto& sections = self.engine.getSong().sections;
+        auto idOf = [&] (int sectionIndex) { return sections[(size_t) sectionIndex].id; };
+
+        if (r == 5) { self.engine.toggleBlockLoop (k); self.lastKey = {}; self.repaint(); return; }
+        if (r == 1)
+            self.editBlocks ([k, cur] (std::vector<int>& b) { b.insert (b.begin() + k + 1, b[(size_t) k]); return k + 1 <= cur ? 1 : 0; });
+        else if (r == 2)
+            self.editBlocks ([k, cur] (std::vector<int>& b) { b.erase (b.begin() + k); return k < cur ? -1 : 0; });
+        else if (r == 3)
+            self.editBlocks ([k] (std::vector<int>& b) { std::swap (b[(size_t) k], b[(size_t) k - 1]); return 0; });
+        else if (r == 4)
+            self.editBlocks ([k] (std::vector<int>& b) { std::swap (b[(size_t) k], b[(size_t) k + 1]); return 0; });
+        else if (r >= 1000 && r < 2000)
+        {
+            const int id = idOf (r - 1000);
+            self.editBlocks ([k, cur, id] (std::vector<int>& b) { b.insert (b.begin() + k + 1, id); return k + 1 <= cur ? 1 : 0; });
+        }
+        else if (r >= 2000)
+        {
+            const int id = idOf (r - 2000);
+            self.editBlocks ([k, cur, id] (std::vector<int>& b) { b.insert (b.begin() + k, id); return k <= cur ? 1 : 0; });
+        }
+    });
+}
+
+void SectionBar::askArrangementName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done)
+{
+    auto* w = new juce::AlertWindow (title, {}, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", initial);
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([w, done] (int r)
+    {
+        const auto name = w->getTextEditorContents ("name").trim();
+        if (r == 1 && name.isNotEmpty()) done (name);
+    }), true);
+}
+
+void SectionBar::showArrangementMenu()
+{
+    const auto& song = engine.getSong();
+    juce::PopupMenu m;
+    m.addSectionHeader ("ARRANGIAMENTO");
+    m.addItem (1, "Originale (ordine del file)", true, song.activeArrangement < 0);
+    for (size_t i = 0; i < song.arrangements.size(); ++i)
+        m.addItem (100 + (int) i, juce::String (song.arrangements[i].name)
+                                      + "   (" + juce::String ((int) song.arrangements[i].blocks.size()) + " blocchi)",
+                   true, song.activeArrangement == (int) i);
+    m.addSeparator();
+    m.addItem (2, "Nuovo arrangiamento (copia di questo)...");
+    m.addItem (3, "Rinomina...", song.activeArrangement >= 0);
+    m.addItem (4, "Elimina questo arrangiamento", song.activeArrangement >= 0);
+    m.addSeparator();
+    m.addItem (5, "Modifica: tasto destro su un blocco, trascina per spostare, + per aggiungere", false);
+
+    juce::Component::SafePointer<SectionBar> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (arrangementButton), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& self = *safe;
+        auto& s = self.engine.songForEditing();
+        auto changed = [safe]
+        {
+            safe->engine.arrangementChanged (0);
+            safe->scrollX = 0;
+            safe->lastKey = {};
+            safe->clampScroll();
+            safe->repaint();
+            if (safe->onArrangementEdited) safe->onArrangementEdited();
+        };
+        if (r == 1) { s.activeArrangement = -1; changed(); }
+        else if (r >= 100) { s.activeArrangement = r - 100; changed(); }
+        else if (r == 2)
+            self.askArrangementName ("Nuovo arrangiamento", "Arrangiamento " + juce::String ((int) s.arrangements.size() + 1),
+                                     [safe, changed] (juce::String name)
+            {
+                if (safe == nullptr) return;
+                safe->engine.songForEditing().newArrangementFromCurrent (name.toStdString());
+                changed();
+            });
+        else if (r == 3)
+            self.askArrangementName ("Rinomina arrangiamento", juce::String (s.arrangements[(size_t) s.activeArrangement].name),
+                                     [safe, changed] (juce::String name)
+            {
+                if (safe == nullptr) return;
+                auto& song = safe->engine.songForEditing();
+                if (song.activeArrangement >= 0) song.arrangements[(size_t) song.activeArrangement].name = name.toStdString();
+                changed();
+            });
+        else if (r == 4)
+        {
+            s.arrangements.erase (s.arrangements.begin() + s.activeArrangement);
+            s.activeArrangement = -1;
+            changed();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mouse
+// ---------------------------------------------------------------------------------------------
+
+void SectionBar::mouseDown (const juce::MouseEvent& e)
+{
+    dragging = false;
+    dropAt = -1;
+    dragFrom = chipIndexAt (e.x);
+    const int n = (int) engine.playBlocks().size();
+    if (dragFrom < 0)
+        return;
+
+    if (dragFrom == n) // "+": append a block
+    {
+        dragFrom = -1;
+        if (engine.getSong().sections.empty()) return;
+        juce::PopupMenu m;
+        m.addSectionHeader ("Aggiungi in fondo");
+        addSectionMenu (m, 1000);
+        juce::Component::SafePointer<SectionBar> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safe] (int r)
+        {
+            if (safe == nullptr || r < 1000) return;
+            const int id = safe->engine.getSong().sections[(size_t) (r - 1000)].id;
+            safe->editBlocks ([id] (std::vector<int>& b) { b.push_back (id); return 0; });
+        });
+        return;
+    }
+    if (e.mods.isPopupMenu())
+    {
+        showBlockMenu (dragFrom);
+        dragFrom = -1;
+        return;
+    }
+    if (loopIconBounds (dragFrom).expanded (6.0f, 6.0f).contains (e.position))
+    {
+        engine.toggleBlockLoop (dragFrom);
+        dragFrom = -1;
+        lastKey = {};
+        repaint();
+    }
+}
+
+void SectionBar::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragFrom < 0)
+        return;
+    if (! dragging && e.getDistanceFromDragStart() > 8)
+        dragging = true;
+    if (dragging)
+    {
+        const int n = (int) engine.playBlocks().size();
+        const float local = (float) (e.x - (cardW + 12)) + scrollX;
+        dropAt = juce::jlimit (0, n, (int) std::floor ((local + (float) (chipW + gap) * 0.5f) / (float) (chipW + gap)));
+        repaint();
+    }
+}
+
+void SectionBar::mouseUp (const juce::MouseEvent& e)
+{
+    const int from = dragFrom;
+    dragFrom = -1;
+    if (from < 0)
+        return;
+
+    if (dragging)
+    {
+        dragging = false;
+        const int to = dropAt > from ? dropAt - 1 : dropAt;
+        dropAt = -1;
+        if (to >= 0 && to != from)
+        {
+            const int cur = engine.currentBlock();
+            editBlocks ([from, to, cur] (std::vector<int>& b)
+            {
+                const int id = b[(size_t) from];
+                b.erase (b.begin() + from);
+                b.insert (b.begin() + to, id);
+                if (from == cur) return to - cur;
+                int shift = 0;
+                if (from < cur && to >= cur) shift = -1;
+                if (from > cur && to <= cur) shift = 1;
+                return shift;
+            });
+        }
+        repaint();
+        return;
+    }
+
+    if (chipIndexAt (e.x) == from && onBlockClicked)
+        onBlockClicked (from);
+}
+
+void SectionBar::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
+    scrollX -= d * 600.0f;
+    clampScroll();
+    repaint();
+}

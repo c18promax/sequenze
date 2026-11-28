@@ -1,0 +1,376 @@
+#pragma once
+#include "Click.h"
+#include "GuideCues.h"
+#include "Jump.h"
+#include "Ltc.h"
+#include "Loudness.h"
+#include "Pad.h"
+#include "ResamplingSource.h"
+#include "Song.h"
+#include <atomic>
+#include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_events/juce_events.h>
+#include <memory>
+#include <vector>
+
+// Multitrack engine: streams the active stems from disk, mixes them live (gain / mute / solo /
+// output pair per stem, master, meters), performs bar-quantised section jumps and generates LTC
+// on one output channel.
+//
+// Jumps use two "banks" of readers per stem. The standby bank is seeked to the target section as
+// soon as a jump is requested ("prefetch on request"); once its buffers are filled the jump is armed
+// for the next bar line, where the audio thread swaps banks with a short cross-fade and relocates the LTC.
+class AudioEngine : public juce::AudioIODeviceCallback,
+                    private juce::Timer
+{
+public:
+    explicit AudioEngine (juce::AudioDeviceManager& dm);
+    ~AudioEngine() override;
+
+    struct LoadResult
+    {
+        bool ok = false;
+        juce::String message;
+    };
+
+    // Message thread only. File paths in song.tracks are absolute or relative to baseFolder.
+    LoadResult loadSong (const pbc::Song& song, const juce::File& baseFolder);
+
+    // ---- transport ----------------------------------------------------------------------------
+    void play();
+    void pause();                          // keeps the position
+    void stop();                           // stops and rewinds
+    void fadeOutAndStop (double seconds = 4.0);
+    void requestJump (int sectionIndex);
+    void locate (int64_t samplePosition);  // only while stopped
+    void notifyStructureChanged();         // call after editing sections: cancels a pending jump
+
+    bool isPlaying() const { return playing.load(); }
+    bool isFading() const { return fadeTarget.load() < 1.0f; }
+
+    // Fade of the sequence only (stems, loops, generated guide): the click, the pad and the LTC go on,
+    // so the band can keep playing. Choosing a block brings the sequence back on its next bar line;
+    // fadeInSequence() brings it back where it is.
+    void fadeOutSequence (double seconds = 4.0);
+    void fadeInSequence (double seconds = 0.3);
+    bool isSequenceFaded() const { return fadeTarget.load() < 1.0f && ! stopWhenFaded.load(); }
+    double positionSeconds() const;
+    int currentSectionIndex() const;
+
+    // ---- arrangement (playing order of the blocks; "Originale" = file order) ------------------------------
+    // Jumps between non-adjacent blocks happen by themselves, exactly at the end of each block.
+    const std::vector<pbc::PlayBlock>& playBlocks() const { return blocks; }
+    int currentBlock() const { return arrCursor.load(); }
+    int pendingJumpBlock() const;               // -1 if none
+    bool isManualJumpPending() const { return jumpState.load() != 0 && jumpFixedBoundary.load() < 0; }
+    void requestBlockJump (int blockIndex);     // manual (section bar, keys): on the next bar line
+    // After editing the arrangement. cursorShift: blocks inserted (+) / removed (-) before the playing one.
+    void arrangementChanged (int cursorShift = 0); // also rebuilds the block list
+    void locateBlock (int blockIndex);          // stopped: playhead to the start of that block
+    double remainingSeconds() const;            // to the end of the arrangement
+
+    // Repeat (live): a block with repeat on plays once more from its beginning when it ends, then the
+    // arrangement goes on (the repeat switches itself off). Press again during the repeat for another
+    // one. Not saved with the song.
+    void toggleBlockLoop (int blockIndex);
+    bool isBlockLooped (int blockIndex) const;
+    void clearLoops() { loopFlags.clear(); }
+
+    // ---- generated guide: spoken cues from a folder of the user's files ------------------------------------
+    // "Intro.wav", "Strofa.wav", "Strofa 2.wav", "Coro.wav", "1.wav".."4.wav"... (see pbc::parseCueFileName).
+    // Each cue announces the next block on the first beat of the last bar; the count-in counts.
+    LoadResult loadGuideKit (const juce::File& folder);   // message thread
+    juce::StringArray guideKitCues() const;                 // what was recognised, for the settings
+    bool hasGuideKit() const { return guideKit != nullptr && ! guideKit->audio.empty(); }
+    juce::File guideKitFolder() const { return guideKitDir; }
+    void setGeneratedGuide (bool on);                       // per song (saved with it)
+    // On in empty songs (or when chosen for a song), and in every arrangement of a multitrack: there the
+    // original guide track is muted and the guide is rebuilt from the kit in the order of the arrangement.
+    bool generatedGuideActive() const
+    {
+        return hasGuideKit() && (song.generatedGuide || (song.activeArrangement >= 0 && ! song.isEmpty()));
+    }
+    void setGuideGainDb (float db) { guideGain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
+    void setGuideChannel (int ch) { guideChannel = juce::jmax (0, ch); }
+    int getGuideChannel() const { return guideChannel.load(); }
+    void setGuideMuted (bool m) { guideMuted = m; }
+    float takeGuidePeak();
+
+    // ---- loop lanes (shaker, tambourine, percussion): in time with the song, on in the sections that want them
+    LoadResult addLoopLane (const juce::File& file);
+    void removeLoopLane (int lane);
+    int numLoopLanes() const { return (int) song.loopLanes.size(); }
+    juce::String loopLaneName (int lane) const;
+    juce::String loopLaneInfo (int lane) const;          // "4 bt a 96 BPM -> 100 BPM"
+    void toggleLoopCell (int sectionIndex, int lane);
+    void setLoopGainDb (int lane, float db);
+    void setLoopMuted (int lane, bool m);
+    bool isLoopMuted (int lane) const { return lane >= 0 && lane < pbc::maxLoopLanes && loopMuteFlags[lane].load(); }
+    void setLoopOutput (int lane, int monoChannel, int pair); // monoChannel >= 0, or -1 and a stereo pair
+    float takeLoopPeak (int lane);
+    void prepareLoops();                                  // (re)reads and fits the loops to the song tempo
+    int pendingJumpSection() const;        // -1 if none
+    double pendingJumpBeatsRemaining() const; // -1 if unknown / none
+    const pbc::Song& getSong() const { return song; }
+    pbc::Song& songForEditing() { return song; } // message thread: edit sections only, never tempo/tracks while playing
+    double getSampleRate() const { return sampleRate; }
+    juce::String statusMessage() const { return status; }
+    juce::String deviceDescription() const;
+    int getNumOutputChannels() const; // outputs the current device really offers (>= 2)
+
+    // ---- live mixer ----------------------------------------------------------------------------
+    int numStems() const { return (int) stems.size(); }
+    juce::String stemName (int i) const;
+    void setStemGainDb (int i, float db);   // <= -59.9 dB means off
+    float stemGainDb (int i) const;
+    void reapplyMixFromSong();              // after the song's track settings were replaced (undo)
+    // Output of a stem: a single (mono) output 0..n-1 or a stereo pair.
+    void setStemMonoOutput (int i, int channel);   // -1 = use the stereo pair
+    int stemMonoOutput (int i) const;
+    int stemRole (int i) const;             // pbc::TrackRole
+
+    // LUFS leveller for click and guide stems: a fixed gain per song from the import analysis.
+    void setLeveller (bool on, float targetLufs, float ceilingDbtp);
+    bool levellerEnabled() const { return levellerOn; }
+    void setTrackLoudness (int trackIndex, float lufs, float truePeak);
+    void setTrackRole (int stemIndex, int role);
+    float stemLevellerDb (int i) const;     // gain the leveller applies (0 if none)
+    bool stemLevellerPending (int i) const; // levelled role, analysis not finished yet
+    void setStemMute (int i, bool mute);
+    void setStemSolo (int i, bool solo);
+    void setStemOutputPair (int i, int pair);
+    int stemOutputPair (int i) const;
+    bool isStemMuted (int i) const;
+    bool isStemSolo (int i) const;
+    bool isStemAudible (int i) const;       // not muted, and (no solo active or this one is solo)
+    float takeStemPeak (int i);             // linear peak since the last call
+    void setMasterGainDb (float db);
+    float takeMasterPeak();
+
+    // Click: synthesised, mono, on ONE output channel (0-based), follows the song position.
+    void setClick (bool enabled, float accent, float quarter, float eighth, float sixteenth, int outputChannel);
+    void setClickChannel (int outputChannel) { clickChannel = juce::jmax (0, outputChannel); }
+    void setClickEnabled (bool on) { clickOn = on; }
+    bool isClickEnabled() const { return clickOn.load(); }
+    void setClickGainDb (float db) { clickGain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
+    void setClickLevels (float accent, float quarter, float eighth, float sixteenth)
+    {
+        clickAccent = accent; clickQuarter = quarter; clickEighth = eighth; clickSixteenth = sixteenth;
+    }
+    int getClickChannel() const { return clickChannel.load(); }
+    float takeClickPeak();
+
+    // Pad: independent loop on an output pair (0 = outputs 1-2, 1 = outputs 3-4, ...).
+    LoadResult loadPad (const juce::File& file); // message thread; seamless loop, max 3 minutes
+    void setPadPlaying (bool shouldPlay);
+    void setPadOutputPair (int outputPair) { padPair = outputPair; }
+    void setPadGainDb (float db) { pad.setGain (db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db)); }
+    bool hasPad() const { return padBuffer != nullptr; }
+    float takePadPeak();
+
+    void housekeeping(); // call regularly from the message thread
+
+    // outputChannel: 0-based index, -1 = LTC off. Rate changes are applied while stopped.
+    void setLtc (int outputChannel, pbc::LtcRate rate, float amplitude);
+
+    // juce::AudioIODeviceCallback
+    void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
+    void audioDeviceStopped() override;
+    void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
+                                           float* const* outputChannelData, int numOutputChannels,
+                                           int numSamples,
+                                           const juce::AudioIODeviceCallbackContext& context) override;
+
+private:
+    struct Stem
+    {
+        juce::String name;
+        std::unique_ptr<ResamplingSource> source[2];
+        std::unique_ptr<juce::BufferingAudioSource> stream[2];
+        int numChannels = 2;
+        float pan = 0.0f;
+        double fileSampleRate = 48000.0;
+        int trackIndex = 0;
+        int role = 0;
+        juce::File file;
+        float levellerDb = 0.0f;
+        std::atomic<float> trim { 1.0f }; // leveller gain
+
+        std::atomic<int> outputPair { 0 };
+        std::atomic<int> monoOutput { -1 }; // >= 0: L+R summed on this one output
+        std::atomic<float> gain { 1.0f };
+        std::atomic<bool> mute { false };
+        std::atomic<bool> solo { false };
+        std::atomic<float> peak { 0.0f };
+        float appliedGain = -1.0f; // audio thread only (-1 = snap to target)
+    };
+
+    void timerCallback() override;
+    void prepareStreams();
+    void releaseStreams();
+    void renderBank (int bank, juce::AudioBuffer<float>& dest, int n, int64_t pos = -1);
+    void mixStem (Stem& stem, const juce::AudioBuffer<float>& src, juce::AudioBuffer<float>& dest, int n, bool anySoloNow);
+    void performSwap();
+    void renderTransport (float* const* out, int numOut, int numSamples);
+    void renderPad (float* const* out, int numOut, int numSamples);
+    void seekAllBanks (int64_t samplePosition);
+    void applyLeveller();
+
+    static constexpr int maxBlock = 8192;
+    static constexpr int probeSamples = 4096;
+    static constexpr int crossfadeSamples = 128;
+    static constexpr int safetyMarginSamples = 2048; // minimum distance between "armed" and the bar line
+
+    juce::AudioDeviceManager& deviceManager;
+    juce::AudioFormatManager formatManager;
+    juce::TimeSliceThread readThread { "pbc-disk-reader" }; // declared before stems: destroyed after them
+    std::vector<std::unique_ptr<Stem>> stems;
+    pbc::Song song;
+    juce::String status;
+
+    double sampleRate = 48000.0;
+    int blockSize = 512;
+    bool prepared = false;
+    bool levellerOn = true;
+    float levellerTarget = -18.0f, levellerCeiling = -1.0f;
+    bool songLoaded = false; // only written while the callback is detached
+
+    juce::AudioBuffer<float> stemScratch, probeScratch, mixA, mixB;
+    std::vector<float> ltcScratch;
+
+    // transport
+    std::atomic<bool> playing { false };
+    std::atomic<int64_t> positionSamples { 0 };
+    std::atomic<int> activeBank { 0 };
+
+    // jump state: 0 idle, 1 preparing (message thread), 2 armed (audio thread swaps at the boundary)
+    std::atomic<int> jumpState { 0 };
+    std::atomic<int> jumpSection { -1 };
+    std::atomic<int64_t> jumpTargetStart { 0 };
+    std::atomic<int64_t> jumpBoundary { 0 };
+    juce::uint32 jumpRequestedAtMs = 0;
+    std::atomic<int64_t> jumpFixedBoundary { -1 }; // >= 0: jump exactly there (end of a block)
+    std::atomic<int> jumpArrIndex { -1 };
+    std::atomic<int> arrCursor { 0 };
+    std::atomic<int64_t> stopAtSample { -1 };      // end of the last block of an arrangement
+    std::atomic<bool> endReached { false };
+    std::atomic<int> swapCounter { 0 }, swapFrom { -1 }, swapTo { -1 };
+    int seenSwaps = 0;
+    std::vector<pbc::PlayBlock> blocks;            // message thread only
+    std::vector<char> loopFlags;                   // per block, message thread only
+
+    // Guide at the junctions: when a block is followed by something other than what follows it in the
+    // file (arrangement, loop), the last bar of the guide is replaced by the bar of the guide that
+    // precedes the target in the file, where the guide announces it.
+    struct Announce
+    {
+        int block = -1;
+        int64_t start = 0;              // file samples (inside the block's last bar)
+        int length = 0;
+        std::vector<std::pair<int, std::shared_ptr<juce::AudioBuffer<float>>>> stems; // stem index, audio
+    };
+    struct AnnouncePlan { std::vector<Announce> entries; };
+    std::atomic<AnnouncePlan*> announcePlan { nullptr };
+    std::vector<std::pair<juce::uint32, std::unique_ptr<AnnouncePlan>>> announceGraveyard;
+    std::unique_ptr<AnnouncePlan> announceOwned;
+    juce::String lastAnnounceKey;
+    void rebuildAnnouncements();
+    int64_t speechBefore (Stem& stem, int64_t at, int64_t maxLength);
+
+    struct GuideKitData
+    {
+        std::vector<pbc::CueFileInfo> info;
+        std::vector<std::vector<float>> audio; // mono, at kitRate
+        juce::StringArray names;
+        double rate = 0.0;
+    };
+    std::shared_ptr<GuideKitData> guideKit;                  // message thread
+    std::vector<std::shared_ptr<GuideKitData>> oldKits;      // kept alive: the audio thread may still read them
+    std::atomic<const GuideKitData*> guideKitPtr { nullptr };
+    juce::File guideKitDir;
+    struct EventSet { int count = 0; pbc::GuideEvent ev[32]; };
+    EventSet eventSets[2];
+    std::atomic<int> activeEvents { 0 };
+    juce::String lastEventKey;
+    struct Voice { const float* data = nullptr; int length = 0, pos = 0, delay = 0; };
+    Voice voices[4];                                         // audio thread only
+    std::vector<float> guideScratch;
+    std::atomic<bool> guideMuted { false };
+    std::atomic<bool> resetVoices { false };
+    std::atomic<bool> genGuideOn { false };
+    std::atomic<float> guideGain { 1.0f };
+    std::atomic<int> guideChannel { 1 };
+    std::atomic<float> guidePeak { 0.0f };
+    void updateGuideEvents();
+
+    struct LoopAudio
+    {
+        std::vector<juce::AudioBuffer<float>> lanes; // stretched to the song tempo, at the device rate
+        std::vector<juce::String> info;
+        double bpm = 0.0, rate = 0.0;
+    };
+    std::shared_ptr<LoopAudio> loopAudio;
+    std::vector<std::shared_ptr<LoopAudio>> oldLoopAudio;
+    std::atomic<const LoopAudio*> loopAudioPtr { nullptr };
+    struct LoopMap { int count = 0; struct R { int64_t start, end; uint32_t mask; } r[64]; int64_t bar0 = 0; };
+    LoopMap loopMaps[2];
+    std::atomic<int> activeLoopMap { 0 };
+    juce::String lastLoopMapKey;
+    std::atomic<float> loopGain[pbc::maxLoopLanes];
+    std::atomic<bool> loopMuteFlags[pbc::maxLoopLanes];
+    std::atomic<int> loopMono[pbc::maxLoopLanes], loopPair[pbc::maxLoopLanes];
+    std::atomic<float> loopPeak[pbc::maxLoopLanes];
+    float loopApplied[pbc::maxLoopLanes] = {};             // audio thread
+    void updateLoopMap();
+    void applyLoopSettingsFromSong();
+    void renderLoops (int64_t pos, int chunk, juce::AudioBuffer<float>& mix, int mixChannels);
+    void renderGuideVoice (int64_t pos, int chunk, juce::AudioBuffer<float>& mix, int mixChannels);
+    void rebuildBlocks();
+    void arrangementTick();
+    void startJump (int64_t targetStart, int sectionIndex, int arrIndex, int64_t fixedBoundary);
+    int64_t arrangementStart() const;
+
+    // crossfade (audio thread only)
+    int oldBank = 0;
+    int xfadeRemaining = 0;
+
+    // master bus (stems only) and fade-out
+    std::atomic<float> masterGain { 1.0f };
+    std::atomic<float> masterPeak { 0.0f };
+    std::atomic<bool> anySolo { false };
+    float appliedMaster = -1.0f; // audio thread only
+    std::atomic<float> fadeTarget { 1.0f };
+    std::atomic<float> fadeStep { 1.0f / 192000.0f }; // per sample
+    std::atomic<bool> stopWhenFaded { false };
+    std::atomic<bool> fadeDone { false };
+    std::atomic<float> fadeGain { 1.0f };
+
+    // click
+    std::atomic<bool> clickOn { false };
+    std::atomic<float> clickAccent { 1.0f }, clickQuarter { 0.7f }, clickEighth { 0.0f }, clickSixteenth { 0.0f };
+    std::atomic<int> clickChannel { 0 };
+    std::atomic<float> clickPeak { 0.0f };
+    std::atomic<float> clickGain { 1.0f };
+    std::vector<float> clickScratch;
+
+    // pad
+    pbc::PadMixer pad;
+    std::shared_ptr<const pbc::PadBuffer> padBuffer;
+    juce::File padFile;
+    double padBufferRate = 0.0;
+    bool padWanted = false;
+    std::atomic<int> padPair { 0 };
+    std::atomic<float> padPeak { 0.0f };
+    std::vector<float> padL, padR;
+
+    // LTC
+    pbc::LtcGenerator ltc;
+    std::atomic<int> ltcChannel { -1 };
+    std::atomic<bool> ltcLocatePending { false };
+    std::atomic<double> ltcLocateSeconds { 0.0 };
+    double ltcOffsetSeconds = 0.0;
+    pbc::LtcRate ltcRate = pbc::LtcRate::Fps25;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)
+};

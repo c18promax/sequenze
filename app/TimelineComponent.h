@@ -1,0 +1,115 @@
+#pragma once
+#include "AudioEngine.h"
+#include "Peaks.h"
+#include "Ui.h"
+#include <functional>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+// Arrangement view: bar ruler, a strip of coloured sections, then one lane per stem with its own
+// waveform (name + output on the left), and a playhead. Scrolls and zooms, follows the playhead.
+//
+//  play mode : click a section = jump to it (quantised to the bar line) / move the playhead when stopped
+//  edit mode : drag section boundaries (snap to bars), right-click or double-click a section for
+//              split / merge / part name; drag the ruler to slide the audio under the grid (bar 1,
+//              snaps to the clicks), shift-drag the ruler to stretch the tempo
+class TimelineComponent : public juce::Component
+{
+public:
+    explicit TimelineComponent (AudioEngine& e);
+
+    void setStemPeaks (StemPeaks p);
+    void songChanged();              // new song or replaced structure: refit and repaint
+    void setEditMode (bool on);
+    bool isEditMode() const { return editMode; }
+    void setFollow (bool on) { follow = on; }
+    void zoomBy (double factor, double anchorX = -1.0);
+    void zoomToFit();
+    void tick();                     // ~30 Hz from the owner: playhead + follow scrolling
+
+    std::function<void()> onStructureChanged;
+    std::function<void()> onGridChanged;
+    std::function<void()> onAddLoops;      // "+ LOOP" (empty songs): the owner opens the file chooser
+    std::function<void()> onLoopsChanged;  // a loop lane removed
+
+    // New part starting at `bar` (a section that already starts there just changes part).
+    bool addPartAtBar (int bar, int part);
+    void showAddPartMenu (int bar, juce::Component* target);
+    void addPartAtPlayhead();
+    bool deleteSelectedSection(); // Delete / Backspace in edit mode  // "+ PARTE" button and P key (edit mode)   // bar 1 or tempo moved by hand (edit mode, ruler)
+
+    // Click positions found by the analysis: dragging the grid snaps bar 1 to them.
+    void setClickOnsets (std::vector<double> seconds) { onsets = std::move (seconds); }
+    void nudgeGrid (double seconds);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
+
+private:
+    static constexpr int headerW = 118;
+    ui::IconButton addPartButton { ui::IconButton::Icon::None, "+ PARTE" };
+    ui::IconButton addLoopButton { ui::IconButton::Icon::None, "+ LOOP" };
+    int numLanes() const; // stems, or loop lanes in an empty song
+    void updateLoopButton();
+    static constexpr int rulerH = 24;
+    static constexpr int sectionH = 32;
+
+    const pbc::Song& song() const { return engine.getSong(); }
+    double sr() const { return engine.getSampleRate(); }
+    double barToX (double bar) const { return headerW + (bar - viewStartBar) * pxPerBar; }
+    double xToBar (double x) const { return viewStartBar + (x - headerW) / pxPerBar; }
+    double visibleBars() const { return (double) (getWidth() - headerW) / pxPerBar; }
+    double minBar() const;
+    double maxBar() const;
+    void clampView();
+    int lanesTop() const { return rulerH + sectionH; }
+    int laneHeight() const;
+
+    int sectionAtBar (double bar) const;
+    int boundaryNear (int x) const;
+    void locateToBar (double bar);
+    void showEditMenu (int x);
+    void askCustomName (int sectionIndex);
+    void edited();
+    juce::uint32 audibleMask() const;
+
+    void paintLanes (juce::Graphics&, juce::Rectangle<int> clip);
+    void paintSections (juce::Graphics&, juce::Rectangle<int> clip);
+    void paintRuler (juce::Graphics&, juce::Rectangle<int> clip);
+    void paintLaneHeaders (juce::Graphics&);
+    void paintPlayhead (juce::Graphics&);
+
+    AudioEngine& engine;
+    StemPeaks peaks;
+
+    double viewStartBar = 0.0;
+    double pxPerBar = 20.0;
+    bool editMode = false;
+    bool follow = true;
+    juce::uint32 followSuspendedUntil = 0;
+
+    int selected = -1;
+    int dragIndex = -1;  // boundary between dragIndex and dragIndex + 1 being dragged
+    int previewBar = 0;
+    bool scrubbing = false;
+
+    // grid alignment (edit mode, drag on the ruler)
+    enum class GridDrag { None, Move, Stretch };
+    GridDrag gridDrag = GridDrag::None;
+    pbc::TempoMap gridAtDown;
+    double grabSeconds = 0.0, grabBar = 0.0;
+    std::vector<double> onsets;
+    void applyGridDrag (const juce::MouseEvent& e);
+
+    int lastPlayheadX = -1000;
+    int lastCurrent = -2, lastPending = -2;
+    juce::uint32 lastAudible = 0xffffffffu;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TimelineComponent)
+};

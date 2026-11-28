@@ -1,0 +1,411 @@
+#include "Library.h"
+#include "Parts.h"
+
+namespace
+{
+juce::var obj() { return juce::var (new juce::DynamicObject()); }
+void set (juce::var& o, const char* k, const juce::var& v) { o.getDynamicObject()->setProperty (k, v); }
+juce::String str (const std::string& s) { return juce::String::fromUTF8 (s.c_str()); }
+std::string std8 (const juce::var& v) { return v.toString().toStdString(); }
+double num (const juce::var& o, const char* k, double def) { const auto& v = o[k]; return v.isVoid() ? def : (double) v; }
+int inum (const juce::var& o, const char* k, int def) { const auto& v = o[k]; return v.isVoid() ? def : (int) v; }
+bool bval (const juce::var& o, const char* k, bool def) { const auto& v = o[k]; return v.isVoid() ? def : (bool) v; }
+} // namespace
+
+Library::Library (juce::File rootFolder) : root (std::move (rootFolder)) {}
+
+static juce::File withOldNameMoved (const juce::File& parent)
+{
+    const auto now = parent.getChildFile ("Sequenze");
+    const auto old = parent.getChildFile ("PlaybackCustom");
+    if (! now.exists() && old.isDirectory())
+        old.moveFileTo (now); // the app was called "Playback Custom": keep the user's songs and settings
+    return now;
+}
+
+juce::File Library::defaultFolder()
+{
+    static const auto f = withOldNameMoved (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory));
+    return f;
+}
+
+juce::File Library::appDataFolder()
+{
+    static const auto f = withOldNameMoved (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory));
+    return f;
+}
+
+juce::String Library::newId()
+{
+    return juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S-") + juce::String::toHexString (juce::Random::getSystemRandom().nextInt()).substring (0, 6);
+}
+
+bool Library::writeAtomically (const juce::File& f, const juce::String& text)
+{
+    f.getParentDirectory().createDirectory();
+    juce::TemporaryFile tmp (f);
+    if (! tmp.getFile().replaceWithText (text, false, false, "\n"))
+        return false;
+    return tmp.overwriteTargetFileWithTemporary();
+}
+
+// ---- JSON --------------------------------------------------------------------------------------------
+
+juce::var Library::songToVar (const pbc::Song& s)
+{
+    auto o = obj();
+    set (o, "format", 1);
+    set (o, "title", str (s.title));
+    set (o, "key", str (s.key));
+    set (o, "lengthSeconds", s.lengthSeconds);
+    set (o, "analysed", s.analysed);
+    set (o, "userEditedStructure", s.userEditedStructure);
+    set (o, "ltcOffsetHours", s.ltcOffsetHours);
+    set (o, "activeVersion", s.activeVersion);
+
+    auto tempo = obj();
+    set (tempo, "bpm", s.tempo.initialBpm());
+    set (tempo, "numerator", s.tempo.timeSignature().numerator);
+    set (tempo, "denominator", s.tempo.timeSignature().denominator);
+    set (tempo, "firstBarSeconds", s.tempo.firstBarSeconds());
+    juce::Array<juce::var> changes;
+    for (const auto& c : s.tempo.tempoChanges())
+    {
+        auto ch = obj();
+        set (ch, "beat", c.beat);
+        set (ch, "bpm", c.bpm);
+        changes.add (ch);
+    }
+    set (tempo, "changes", changes);
+    set (o, "tempo", tempo);
+
+    juce::Array<juce::var> tracks;
+    for (const auto& t : s.tracks)
+    {
+        auto v = obj();
+        set (v, "name", str (t.name));
+        set (v, "file", str (t.file));
+        set (v, "active", t.active);
+        set (v, "stereo", t.stereo);
+        set (v, "outputPair", t.outputPair);
+        set (v, "monoOutput", t.monoOutput);
+        set (v, "gainDb", t.gainDb);
+        set (v, "pan", t.pan);
+        set (v, "role", t.role);
+        set (v, "lufs", t.measuredLufs);
+        set (v, "truePeak", t.measuredTruePeak);
+        tracks.add (v);
+    }
+    set (o, "tracks", tracks);
+
+    juce::Array<juce::var> sections;
+    for (const auto& sc : s.sections)
+    {
+        auto v = obj();
+        set (v, "name", str (sc.name));
+        set (v, "shortName", str (sc.shortName));
+        set (v, "colour", (juce::int64) sc.colour);
+        set (v, "startBar", sc.startBar);
+        set (v, "lengthBars", sc.lengthBars);
+        set (v, "loop", sc.loop);
+        set (v, "part", sc.part);
+        set (v, "id", sc.id);
+        set (v, "loopMask", (juce::int64) sc.loopMask);
+        sections.add (v);
+    }
+    set (o, "sections", sections);
+
+    juce::Array<juce::var> pads;
+    for (const auto& p : s.pads)
+    {
+        auto v = obj();
+        set (v, "key", str (p.key));
+        set (v, "file", str (p.file));
+        set (v, "gainDb", p.gainDb);
+        pads.add (v);
+    }
+    set (o, "pads", pads);
+
+    juce::Array<juce::var> versions;
+    for (const auto& kv : s.versions)
+    {
+        auto v = obj();
+        set (v, "key", str (kv.key));
+        set (v, "semitones", kv.semitones);
+        set (v, "generata", kv.generated);
+        set (v, "cacheFolder", str (kv.cacheFolder));
+        juce::Array<juce::var> files;
+        for (const auto& f : kv.files) files.add (str (f));
+        set (v, "files", files);
+        versions.add (v);
+    }
+    set (o, "versions", versions);
+
+    juce::Array<juce::var> arrs;
+    for (const auto& a : s.arrangements)
+    {
+        auto v = obj();
+        set (v, "name", str (a.name));
+        juce::Array<juce::var> ids;
+        for (int id : a.blocks) ids.add (id);
+        set (v, "blocks", ids);
+        arrs.add (v);
+    }
+    set (o, "arrangements", arrs);
+    set (o, "activeArrangement", s.activeArrangement);
+    set (o, "nextSectionId", s.nextSectionId);
+    set (o, "generatedGuide", s.generatedGuide);
+    juce::Array<juce::var> lanes;
+    for (const auto& l : s.loopLanes)
+    {
+        auto v = obj();
+        set (v, "name", str (l.name));
+        set (v, "file", str (l.file));
+        set (v, "gainDb", l.gainDb);
+        set (v, "monoOutput", l.monoOutput);
+        set (v, "outputPair", l.outputPair);
+        set (v, "sourceBpm", l.sourceBpm);
+        lanes.add (v);
+    }
+    set (o, "loopLanes", lanes);
+    return o;
+}
+
+pbc::Song Library::songFromVar (const juce::var& o)
+{
+    pbc::Song s;
+    s.title = std8 (o["title"]);
+    s.key = std8 (o["key"]);
+    s.lengthSeconds = num (o, "lengthSeconds", 0.0);
+    s.analysed = bval (o, "analysed", false);
+    s.userEditedStructure = bval (o, "userEditedStructure", false);
+    s.ltcOffsetHours = inum (o, "ltcOffsetHours", 0);
+
+    const auto& t = o["tempo"];
+    s.tempo = pbc::TempoMap (num (t, "bpm", 120.0), { inum (t, "numerator", 4), inum (t, "denominator", 4) },
+                             num (t, "firstBarSeconds", 0.0));
+    if (auto* changes = t["changes"].getArray())
+        for (const auto& c : *changes)
+            s.tempo.addTempoChange (num (c, "beat", 0.0), num (c, "bpm", 120.0));
+
+    if (auto* a = o["tracks"].getArray())
+        for (const auto& v : *a)
+        {
+            pbc::Track tr;
+            tr.name = std8 (v["name"]);
+            tr.file = std8 (v["file"]);
+            tr.active = bval (v, "active", true);
+            tr.stereo = bval (v, "stereo", true);
+            tr.outputPair = inum (v, "outputPair", 0);
+            tr.monoOutput = inum (v, "monoOutput", -1);
+            tr.gainDb = (float) num (v, "gainDb", 0.0);
+            tr.pan = (float) num (v, "pan", 0.0);
+            tr.role = inum (v, "role", 0);
+            tr.measuredLufs = (float) num (v, "lufs", -100.0);
+            tr.measuredTruePeak = (float) num (v, "truePeak", -100.0);
+            s.tracks.push_back (tr);
+        }
+
+    if (auto* a = o["sections"].getArray())
+        for (const auto& v : *a)
+        {
+            pbc::Section sc;
+            sc.name = std8 (v["name"]);
+            sc.shortName = std8 (v["shortName"]);
+            sc.colour = (uint32_t) (juce::int64) v["colour"];
+            sc.startBar = inum (v, "startBar", 0);
+            sc.lengthBars = juce::jmax (1, inum (v, "lengthBars", 1));
+            sc.loop = bval (v, "loop", false);
+            sc.part = inum (v, "part", -1);
+            sc.id = inum (v, "id", 0);
+            sc.loopMask = (uint32_t) (juce::int64) num (v, "loopMask", 0.0);
+            s.sections.push_back (sc);
+        }
+
+    if (auto* a = o["pads"].getArray())
+        for (const auto& v : *a)
+            s.pads.push_back ({ std8 (v["key"]), std8 (v["file"]), (float) num (v, "gainDb", 0.0) });
+
+    if (auto* a = o["versions"].getArray())
+        for (const auto& v : *a)
+        {
+            pbc::KeyVersion kv;
+            kv.key = std8 (v["key"]);
+            kv.semitones = inum (v, "semitones", 0);
+            kv.generated = bval (v, "generata", false);
+            auto moved = [] (std::string path) // folders renamed from "PlaybackCustom" to "Sequenze"
+            {
+                const std::string from = "/PlaybackCustom/", to = "/Sequenze/";
+                const auto at = path.find (from);
+                if (at != std::string::npos && ! juce::File (juce::String (path)).exists())
+                    path.replace (at, from.size(), to);
+                return path;
+            };
+            kv.cacheFolder = moved (std8 (v["cacheFolder"]));
+            if (auto* files = v["files"].getArray())
+                for (const auto& f : *files) kv.files.push_back (moved (std8 (f)));
+            // a prepared version whose cache was deleted is dropped
+            if (kv.generated && ! juce::File (juce::String (kv.cacheFolder)).isDirectory())
+                continue;
+            s.versions.push_back (kv);
+        }
+    if (auto* a = o["arrangements"].getArray())
+        for (const auto& v : *a)
+        {
+            pbc::Arrangement arr;
+            arr.name = std8 (v["name"]);
+            if (auto* ids = v["blocks"].getArray())
+                for (const auto& id : *ids) arr.blocks.push_back ((int) id);
+            s.arrangements.push_back (arr);
+        }
+    s.activeArrangement = inum (o, "activeArrangement", -1);
+    s.nextSectionId = inum (o, "nextSectionId", 1);
+    s.generatedGuide = bval (o, "generatedGuide", false);
+    if (auto* a = o["loopLanes"].getArray())
+        for (const auto& v : *a)
+        {
+            pbc::LoopLane l;
+            l.name = std8 (v["name"]);
+            l.file = std8 (v["file"]);
+            l.gainDb = (float) num (v, "gainDb", 0.0);
+            l.monoOutput = inum (v, "monoOutput", -1);
+            l.outputPair = inum (v, "outputPair", 0);
+            l.sourceBpm = num (v, "sourceBpm", 0.0);
+            s.loopLanes.push_back (l);
+        }
+    s.syncArrangements(); // gives ids to songs saved before arrangements existed
+    pbc::renumberParts (s); // names follow the current part names (e.g. "Coro" instead of "Ritornello")
+    s.activeVersion = inum (o, "activeVersion", -1);
+    if (s.activeVersion >= (int) s.versions.size())
+        s.activeVersion = -1;
+    return s;
+}
+
+juce::String Library::songToJson (const pbc::Song& s)
+{
+    return juce::JSON::toString (songToVar (s), false);
+}
+
+// ---- files -------------------------------------------------------------------------------------------
+
+void Library::loadAll()
+{
+    songList.clear();
+    setlistList.clear();
+    savedJson.clear();
+
+    for (const auto& f : root.getChildFile ("Canzoni").findChildFiles (juce::File::findFiles, false, "*.json"))
+    {
+        const auto v = juce::JSON::parse (f);
+        if (! v.isObject())
+            continue;
+        LibrarySong ls { f.getFileNameWithoutExtension(), songFromVar (v) };
+        savedJson[ls.id] = songToJson (ls.song);
+        songList.push_back (std::move (ls));
+    }
+    std::sort (songList.begin(), songList.end(), [] (const LibrarySong& a, const LibrarySong& b)
+               { return juce::String (a.song.title).compareNatural (juce::String (b.song.title)) < 0; });
+
+    for (const auto& f : root.getChildFile ("Scalette").findChildFiles (juce::File::findFiles, false, "*.json"))
+    {
+        const auto v = juce::JSON::parse (f);
+        if (! v.isObject())
+            continue;
+        Setlist s;
+        s.id = f.getFileNameWithoutExtension();
+        s.name = v["name"].toString();
+        if (auto* a = v["songs"].getArray())
+            for (const auto& id : *a)
+                if (findSong (id.toString()) != nullptr)
+                    s.songIds.add (id.toString());
+        setlistList.push_back (s);
+    }
+    std::sort (setlistList.begin(), setlistList.end(), [] (const Setlist& a, const Setlist& b) { return a.id < b.id; });
+}
+
+LibrarySong* Library::findSong (const juce::String& id)
+{
+    for (auto& s : songList)
+        if (s.id == id) return &s;
+    return nullptr;
+}
+
+juce::String Library::addSong (const pbc::Song& song)
+{
+    LibrarySong ls { newId(), song };
+    songList.push_back (ls);
+    savedJson.erase (ls.id);
+    updateSong (ls.id, song);
+    return ls.id;
+}
+
+bool Library::updateSong (const juce::String& id, const pbc::Song& song)
+{
+    auto* ls = findSong (id);
+    if (ls == nullptr)
+        return false;
+    ls->song = song;
+    const auto json = songToJson (song);
+    if (savedJson[id] == json)
+        return false;
+    if (writeAtomically (songFile (id), juce::JSON::toString (songToVar (song), false)))
+        savedJson[id] = json;
+    return true;
+}
+
+void Library::removeSong (const juce::String& id)
+{
+    songList.erase (std::remove_if (songList.begin(), songList.end(), [&] (const LibrarySong& s) { return s.id == id; }), songList.end());
+    songFile (id).deleteFile();
+    savedJson.erase (id);
+    for (auto& sl : setlistList)
+        if (sl.songIds.contains (id))
+        {
+            sl.songIds.removeString (id);
+            saveSetlist (sl);
+        }
+}
+
+Setlist* Library::findSetlist (const juce::String& id)
+{
+    for (auto& s : setlistList)
+        if (s.id == id) return &s;
+    return nullptr;
+}
+
+juce::String Library::addSetlist (const juce::String& name)
+{
+    Setlist s;
+    s.id = newId();
+    s.name = name;
+    setlistList.push_back (s);
+    saveSetlist (s);
+    return s.id;
+}
+
+void Library::saveSetlist (const Setlist& s)
+{
+    auto o = obj();
+    set (o, "format", 1);
+    set (o, "name", s.name);
+    juce::Array<juce::var> ids;
+    for (const auto& id : s.songIds) ids.add (id);
+    set (o, "songs", ids);
+    writeAtomically (setlistFile (s.id), juce::JSON::toString (o, false));
+}
+
+void Library::removeSetlist (const juce::String& id)
+{
+    setlistList.erase (std::remove_if (setlistList.begin(), setlistList.end(), [&] (const Setlist& s) { return s.id == id; }), setlistList.end());
+    setlistFile (id).deleteFile();
+}
+
+juce::var Library::loadSettings() const
+{
+    return juce::JSON::parse (root.getChildFile ("impostazioni.json"));
+}
+
+void Library::saveSettings (const juce::var& v) const
+{
+    writeAtomically (root.getChildFile ("impostazioni.json"), juce::JSON::toString (v, false));
+}

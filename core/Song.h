@@ -1,0 +1,134 @@
+#pragma once
+#include "TempoMap.h"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace pbc
+{
+struct Section
+{
+    std::string name;
+    std::string shortName;
+    uint32_t colour = 0xff808080; // ARGB
+    int startBar = 0;             // 0-based
+    int lengthBars = 1;
+    bool loop = false;
+    int part = -1;                // pbc::Part, or -1 for a custom name
+    int id = 0;                   // stable within the song (arrangements refer to it); 0 = not assigned yet
+    uint32_t loopMask = 0;        // which loop lanes play in this section (bit i = lane i)
+
+    int endBar() const { return startBar + lengthBars; }
+};
+
+struct Track
+{
+    std::string name;
+    std::string file;
+    bool active = true;
+    bool stereo = true;
+    int outputPair = 0; // 0 = outputs 1-2, 1 = outputs 3-4, ...
+    int monoOutput = -1; // >= 0: summed to mono on this single output (0 = out 1), so the desk can pan it
+    float gainDb = 0.0f;
+    float pan = 0.0f; // -1 .. +1
+    int role = 0;     // pbc::TrackRole (guessed from the name at import, editable)
+    float measuredLufs = -100.0f;    // filled by the import analysis (click / guide only)
+    float measuredTruePeak = -100.0f;
+};
+
+// The same song recorded (or rendered) in another key. files[i] replaces tracks[i].file;
+// an empty entry keeps the original file (click, guide, drums are never transposed).
+struct KeyVersion
+{
+    std::string key;
+    int semitones = 0;
+    bool generated = false;          // rendered by the app (lives in the deletable cache)
+    std::string cacheFolder;
+    std::vector<std::string> files;
+};
+
+// A loop (shaker, tambourine, percussion...) played in time with the song in the sections that enable it.
+struct LoopLane
+{
+    std::string name;
+    std::string file;
+    float gainDb = 0.0f;
+    int monoOutput = -1;   // >= 0: summed to mono on this output
+    int outputPair = 0;
+    double sourceBpm = 0.0; // 0 = guessed from the length (or from "120bpm" in the name)
+};
+static constexpr int maxLoopLanes = 16;
+
+// The order the blocks are played in (non-destructive): section ids, repeats allowed.
+struct Arrangement
+{
+    std::string name;
+    std::vector<int> blocks;
+};
+
+struct PadSlot
+{
+    std::string key; // e.g. "D"
+    std::string file;
+    float gainDb = 0.0f;
+};
+
+// A song never modifies audio files: sections are regions expressed in bars.
+class Song
+{
+public:
+    std::string title;
+    std::string key;
+    TempoMap tempo;
+    std::vector<Track> tracks;  // empty tracks => "empty song" (click + pad only)
+    std::vector<PadSlot> pads;
+    std::vector<Section> sections;
+    int ltcOffsetHours = 0;     // timecode hour assigned to this song
+    std::vector<KeyVersion> versions;
+    int activeVersion = -1;     // -1 = original files
+    double lengthSeconds = 0.0; // longest stem
+    bool analysed = false;      // grid / structure analysis already ran (it never runs twice by itself)
+    bool userEditedStructure = false; // the analysis never overwrites the user's own structure
+    std::vector<Arrangement> arrangements;
+    int activeArrangement = -1;  // -1 = "Originale": every section in file order
+    int nextSectionId = 1;
+    std::vector<LoopLane> loopLanes;
+    bool generatedGuide = false; // spoken cues from the user's guide kit (default for empty songs)
+
+    // ---- arrangement ----
+    void ensureSectionIds();     // gives an id to new sections (and to duplicated ones)
+    void syncArrangements();     // after structure edits: drops blocks whose section no longer exists
+    int sectionIndexById (int id) const;
+    // Section indexes in playing order (the active arrangement, or all sections).
+    std::vector<int> playOrder() const;
+    // Creates an arrangement as a copy of the current play order and makes it active. Returns its index.
+    int newArrangementFromCurrent (const std::string& name);
+    // Edits on the active arrangement (on "Originale" a copy is made first, called "Arrangiamento N").
+    Arrangement& editableArrangement();
+
+    // Keeps the sections covering the audio after the grid moved: first section from the first
+    // (partial) bar of the file, last one to its end.
+    void fitSectionsToAudio();
+    void removeLoopLane (int lane); // and its column in every section
+
+    const std::string& fileForTrack (size_t trackIndex) const;
+    std::string currentKey() const;
+
+    bool isEmpty() const { return tracks.empty(); }
+    int totalBars() const;
+    int sectionIndexAtBar (int bar) const; // -1 if none
+
+    // Structure editing (all in bars). They return false if the request is invalid.
+    bool splitSectionAtBar (int bar, const std::string& newName = {});
+    // Removes a section: its bars go to the previous one (to the next one if it is the first).
+    bool removeSection (int index);
+    bool mergeWithNext (int index);
+    bool moveBoundary (int index, int newBar); // boundary between index and index + 1
+    bool renameSection (int index, const std::string& name, const std::string& shortName);
+
+    int64_t sectionStartSample (int index, double sampleRate) const; // -1 if invalid
+    int sectionIndexAtSample (int64_t sample, double sampleRate) const;
+};
+// Tempo of a loop file: from "120bpm" in its name, else the whole number of bars closest to the song's tempo.
+double guessLoopBpm (double seconds, double songBpm, const std::string& name, int beatsPerBar, int& bars);
+} // namespace pbc

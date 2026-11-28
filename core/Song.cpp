@@ -1,0 +1,318 @@
+#include <cctype>
+#include <cstdlib>
+#include "Song.h"
+#include "Parts.h"
+#include <algorithm>
+#include <cmath>
+
+namespace pbc
+{
+int Song::totalBars() const
+{
+    return sections.empty() ? 0 : sections.back().endBar();
+}
+
+int Song::sectionIndexAtBar (int bar) const
+{
+    for (size_t i = 0; i < sections.size(); ++i)
+        if (bar >= sections[i].startBar && bar < sections[i].endBar())
+            return static_cast<int> (i);
+    return -1;
+}
+
+bool Song::splitSectionAtBar (int bar, const std::string& newName)
+{
+    const int i = sectionIndexAtBar (bar);
+    if (i < 0 || bar <= sections[static_cast<size_t> (i)].startBar)
+        return false;
+
+    Section second = sections[static_cast<size_t> (i)];
+    second.startBar = bar;
+    second.lengthBars = sections[static_cast<size_t> (i)].endBar() - bar;
+    if (! newName.empty())
+    {
+        second.name = newName;
+        second.shortName = newName.substr (0, 2);
+        second.part = -1;
+    }
+    else if (second.part < 0)
+    {
+        second.name += " 2";
+        second.shortName += "2";
+    }
+    second.loop = false;
+
+    ensureSectionIds();
+    const int firstId = sections[static_cast<size_t> (i)].id;
+    second.id = nextSectionId++;
+    sections[static_cast<size_t> (i)].lengthBars = bar - sections[static_cast<size_t> (i)].startBar;
+    sections.insert (sections.begin() + i + 1, second);
+
+    // in every arrangement the block that was split becomes its two halves, in order
+    for (auto& a : arrangements)
+    {
+        std::vector<int> b;
+        for (int id : a.blocks)
+        {
+            b.push_back (id);
+            if (id == firstId) b.push_back (second.id);
+        }
+        a.blocks = b;
+    }
+    renumberParts (*this);
+    return true;
+}
+
+void Song::ensureSectionIds()
+{
+    for (const auto& s : sections)
+        nextSectionId = std::max (nextSectionId, s.id + 1);
+    std::vector<int> seen;
+    for (auto& s : sections)
+    {
+        if (s.id <= 0 || std::find (seen.begin(), seen.end(), s.id) != seen.end())
+            s.id = nextSectionId++;
+        seen.push_back (s.id);
+    }
+}
+
+int Song::sectionIndexById (int id) const
+{
+    for (size_t i = 0; i < sections.size(); ++i)
+        if (sections[i].id == id) return (int) i;
+    return -1;
+}
+
+void Song::syncArrangements()
+{
+    ensureSectionIds();
+    for (auto& a : arrangements)
+    {
+        std::vector<int> b;
+        for (int id : a.blocks)
+            if (sectionIndexById (id) >= 0)
+                b.push_back (id);
+        a.blocks = b;
+    }
+    if (activeArrangement >= (int) arrangements.size())
+        activeArrangement = -1;
+}
+
+std::vector<int> Song::playOrder() const
+{
+    std::vector<int> order;
+    if (activeArrangement >= 0 && (size_t) activeArrangement < arrangements.size())
+    {
+        for (int id : arrangements[(size_t) activeArrangement].blocks)
+        {
+            const int i = sectionIndexById (id);
+            if (i >= 0) order.push_back (i);
+        }
+        return order;
+    }
+    for (size_t i = 0; i < sections.size(); ++i)
+        order.push_back ((int) i);
+    return order;
+}
+
+int Song::newArrangementFromCurrent (const std::string& name)
+{
+    ensureSectionIds();
+    Arrangement a;
+    a.name = name;
+    for (int i : playOrder())
+        a.blocks.push_back (sections[(size_t) i].id);
+    arrangements.push_back (a);
+    activeArrangement = (int) arrangements.size() - 1;
+    return activeArrangement;
+}
+
+Arrangement& Song::editableArrangement()
+{
+    if (activeArrangement < 0 || (size_t) activeArrangement >= arrangements.size())
+        newArrangementFromCurrent ("Arrangiamento " + std::to_string (arrangements.size() + 1));
+    return arrangements[(size_t) activeArrangement];
+}
+
+bool Song::mergeWithNext (int index)
+{
+    if (index < 0 || static_cast<size_t> (index) + 1 >= sections.size())
+        return false;
+
+    ensureSectionIds();
+    auto& a = sections[static_cast<size_t> (index)];
+    const auto& b = sections[static_cast<size_t> (index) + 1];
+    const int aId = a.id, bId = b.id;
+    a.lengthBars = b.endBar() - a.startBar;
+    sections.erase (sections.begin() + index + 1);
+
+    // "A B" becomes "A" (now longer); a B played on its own is gone with it
+    for (auto& arr : arrangements)
+    {
+        std::vector<int> out;
+        for (size_t k = 0; k < arr.blocks.size(); ++k)
+        {
+            if (arr.blocks[k] == bId)
+                continue;
+            out.push_back (arr.blocks[k]);
+            if (arr.blocks[k] == aId && k + 1 < arr.blocks.size() && arr.blocks[k + 1] == bId)
+                ++k;
+        }
+        arr.blocks = out;
+    }
+    renumberParts (*this);
+    syncArrangements();
+    return true;
+}
+
+bool Song::removeSection (int index)
+{
+    if (index < 0 || (size_t) index >= sections.size() || sections.size() < 2)
+        return false;
+    if (index > 0)
+    {
+        ensureSectionIds();
+        const int goneId = sections[(size_t) index].id;
+        for (auto& a : arrangements) // played on its own, the removed block just disappears
+            a.blocks.erase (std::remove (a.blocks.begin(), a.blocks.end(), goneId), a.blocks.end());
+        return mergeWithNext (index - 1);
+    }
+
+    ensureSectionIds();
+    const int firstId = sections[0].id;
+    auto& next = sections[1];
+    next.lengthBars = next.endBar() - sections[0].startBar;
+    next.startBar = sections[0].startBar;
+    sections.erase (sections.begin());
+    for (auto& a : arrangements) // the removed block disappears from the arrangements
+        a.blocks.erase (std::remove (a.blocks.begin(), a.blocks.end(), firstId), a.blocks.end());
+    renumberParts (*this);
+    syncArrangements();
+    return true;
+}
+
+bool Song::moveBoundary (int index, int newBar)
+{
+    if (index < 0 || static_cast<size_t> (index) + 1 >= sections.size())
+        return false;
+
+    auto& a = sections[static_cast<size_t> (index)];
+    auto& b = sections[static_cast<size_t> (index) + 1];
+    if (newBar <= a.startBar || newBar >= b.endBar())
+        return false;
+
+    const int end = b.endBar();
+    a.lengthBars = newBar - a.startBar;
+    b.startBar = newBar;
+    b.lengthBars = end - newBar;
+    return true;
+}
+
+bool Song::renameSection (int index, const std::string& name, const std::string& shortName)
+{
+    if (index < 0 || static_cast<size_t> (index) >= sections.size())
+        return false;
+    sections[static_cast<size_t> (index)].name = name;
+    sections[static_cast<size_t> (index)].shortName = shortName;
+    return true;
+}
+
+int64_t Song::sectionStartSample (int index, double sampleRate) const
+{
+    if (index < 0 || static_cast<size_t> (index) >= sections.size())
+        return -1;
+    return tempo.barToSample (sections[static_cast<size_t> (index)].startBar, sampleRate);
+}
+
+int Song::sectionIndexAtSample (int64_t sample, double sampleRate) const
+{
+    const double bar = tempo.secondsToBar (static_cast<double> (sample) / sampleRate);
+    return sectionIndexAtBar (static_cast<int> (std::floor (bar + 1e-9)));
+}
+const std::string& Song::fileForTrack (size_t trackIndex) const
+{
+    if (activeVersion >= 0 && (size_t) activeVersion < versions.size())
+    {
+        const auto& v = versions[(size_t) activeVersion];
+        if (trackIndex < v.files.size() && ! v.files[trackIndex].empty())
+            return v.files[trackIndex];
+    }
+    return tracks[trackIndex].file;
+}
+
+std::string Song::currentKey() const
+{
+    if (activeVersion >= 0 && (size_t) activeVersion < versions.size())
+        return versions[(size_t) activeVersion].key;
+    return key;
+}
+void Song::fitSectionsToAudio()
+{
+    if (sections.empty() || lengthSeconds <= 0.0)
+        return;
+    const int first = (int) std::floor (tempo.secondsToBar (0.0) + 1e-6);
+    const int last = std::max (first + 1, (int) std::ceil (tempo.secondsToBar (lengthSeconds) - 1e-6));
+
+    // drop sections entirely outside the audio, then stretch the outer ones
+    std::vector<Section> kept;
+    for (const auto& sct : sections)
+        if (sct.endBar() > first && sct.startBar < last)
+            kept.push_back (sct);
+    if (kept.empty())
+        kept.push_back (sections.front());
+    kept.front().lengthBars = kept.front().endBar() - first;
+    kept.front().startBar = first;
+    kept.back().lengthBars = last - kept.back().startBar;
+    for (auto& sct : kept)
+        sct.lengthBars = std::max (1, sct.lengthBars);
+    sections = kept;
+    syncArrangements();
+}
+void Song::removeLoopLane (int lane)
+{
+    if (lane < 0 || lane >= (int) loopLanes.size())
+        return;
+    loopLanes.erase (loopLanes.begin() + lane);
+    for (auto& s : sections)
+    {
+        const uint32_t low = s.loopMask & ((1u << lane) - 1u);
+        const uint32_t high = (s.loopMask >> (lane + 1)) << lane;
+        s.loopMask = low | high;
+    }
+}
+
+double guessLoopBpm (double seconds, double songBpm, const std::string& name, int beatsPerBar, int& bars)
+{
+    bars = 1;
+    // "Shaker 96bpm", "tamb_120 BPM"
+    std::string low;
+    for (char c : name) low += (char) std::tolower ((unsigned char) c);
+    const auto at = low.find ("bpm");
+    if (at != std::string::npos)
+    {
+        size_t e = at;
+        while (e > 0 && low[e - 1] == ' ') --e;
+        size_t b = e;
+        while (b > 0 && (std::isdigit ((unsigned char) low[b - 1]) || low[b - 1] == '.')) --b;
+        if (b < e)
+        {
+            const double bpm = std::atof (low.substr (b, e - b).c_str());
+            if (bpm >= 40.0 && bpm <= 260.0)
+            {
+                bars = std::max (1, (int) std::lround (seconds * bpm / (60.0 * beatsPerBar)));
+                return bpm;
+            }
+        }
+    }
+    // otherwise: a whole number of bars, the tempo closest to the song
+    double best = 0.0, bestDist = 1e9;
+    for (int n : { 1, 2, 4, 8, 16 })
+    {
+        const double bpm = 60.0 * beatsPerBar * n / std::max (0.01, seconds);
+        if (bpm < 40.0 || bpm > 260.0) continue;
+        const double d = std::abs (std::log (bpm / std::max (1.0, songBpm)));
+        if (d < bestDist) { bestDist = d; best = bpm; bars = n; }
+    }
+    return best > 0.0 ? best : songBpm;
+}
+} // namespace pbc

@@ -1,0 +1,851 @@
+#include "Click.h"
+#include "Jump.h"
+#include "Pad.h"
+#include "Resampler.h"
+#include "Loudness.h"
+#include "GridDetect.h"
+#include "Cues.h"
+#include "GuideCues.h"
+#include "Parts.h"
+#include "Ltc.h"
+#include "Song.h"
+#include "TempoMap.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+using namespace pbc;
+
+static int failures = 0;
+#define CHECK(cond) do { if (! (cond)) { ++failures; std::printf ("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+static bool near (double a, double b, double eps = 1e-6) { return std::fabs (a - b) < eps; }
+
+// ---- TempoMap ----------------------------------------------------------------
+static void testTempoMap()
+{
+    TempoMap t (120.0);
+    CHECK (near (t.beatToSeconds (4.0), 2.0));
+    CHECK (near (t.barToSeconds (3.0), 6.0));
+    CHECK (near (t.secondsToBar (6.0), 3.0));
+
+    CHECK (t.nextBarBoundarySample (0, 48000.0) == 0);
+    CHECK (t.nextBarBoundarySample (1, 48000.0) == 96000);
+    CHECK (t.nextBarBoundarySample (80000, 48000.0, 24000) == 192000);
+
+    TempoMap off (120.0, {}, 0.5); // first downbeat at 0.5 s
+    CHECK (near (off.barToSeconds (1.0), 2.5));
+    CHECK (off.nextBarBoundarySample (0, 48000.0) == 24000);
+
+    TempoMap changes (120.0);
+    changes.addTempoChange (8.0, 60.0); // beat 8 = 4 s, then 60 bpm
+    CHECK (near (changes.beatToSeconds (8.0), 4.0));
+    CHECK (near (changes.beatToSeconds (12.0), 8.0));
+    CHECK (near (changes.secondsToBeat (8.0), 12.0));
+
+    TempoMap waltz (90.0, { 3, 4 });
+    CHECK (near (waltz.beatsPerBar(), 3.0));
+    TempoMap six8 (120.0, { 6, 8 });
+    CHECK (near (six8.beatsPerBar(), 3.0));
+}
+
+// ---- Song structure editing ------------------------------------------------------
+static Song makeSong()
+{
+    Song s;
+    s.title = "Test";
+    s.tempo = TempoMap (120.0);
+    s.sections.push_back ({ "Intro", "I", 0xff00aa88, 0, 8, false });
+    s.sections.push_back ({ "Verse 1", "V1", 0xff5544aa, 8, 16, false });
+    return s;
+}
+
+static void testSong()
+{
+    Song s = makeSong();
+    CHECK (s.totalBars() == 24);
+    CHECK (s.sectionIndexAtBar (7) == 0 && s.sectionIndexAtBar (8) == 1 && s.sectionIndexAtBar (24) == -1);
+
+    CHECK (s.splitSectionAtBar (16));
+    CHECK (s.sections.size() == 3);
+    CHECK (s.sections[1].startBar == 8 && s.sections[1].lengthBars == 8);
+    CHECK (s.sections[2].startBar == 16 && s.sections[2].lengthBars == 8);
+    CHECK (s.totalBars() == 24);
+
+    CHECK (! s.splitSectionAtBar (16));  // already a boundary
+    CHECK (! s.splitSectionAtBar (30));  // outside
+
+    CHECK (s.mergeWithNext (1));
+    CHECK (s.sections.size() == 2 && s.sections[1].lengthBars == 16);
+
+    CHECK (s.moveBoundary (0, 6));
+    CHECK (s.sections[0].lengthBars == 6 && s.sections[1].startBar == 6 && s.sections[1].lengthBars == 18);
+    CHECK (! s.moveBoundary (0, 24));
+    CHECK (! s.moveBoundary (0, 0));
+    CHECK (! s.mergeWithNext (1));
+    CHECK (s.totalBars() == 24);
+
+    Song u = makeSong();
+    CHECK (u.sectionStartSample (1, 48000.0) == 768000);
+    CHECK (u.sectionIndexAtSample (768000, 48000.0) == 1);
+    CHECK (u.sectionIndexAtSample (767999, 48000.0) == 0);
+    CHECK (u.isEmpty());
+}
+
+static void testJump()
+{
+    Song s = makeSong();
+    auto p = planJump (s, 1, 100000, 48000.0, 24000);
+    CHECK (p.valid && p.boundarySample == 192000 && p.targetStartSample == 768000 && p.targetSection == 1);
+    CHECK (! planJump (s, 5, 0, 48000.0, 0).valid);
+    CHECK (! planJump (s, -1, 0, 48000.0, 0).valid);
+}
+
+// ---- LTC -----------------------------------------------------------------------------
+static std::vector<Timecode> decodeLtc (const std::vector<float>& s, double sr, LtcRate rate)
+{
+    const double T = sr / (ltcFramesPerSecond (rate) * 80.0);
+    std::vector<size_t> cross;
+    for (size_t i = 1; i < s.size(); ++i)
+        if ((s[i - 1] > 0.0f) != (s[i] > 0.0f)) cross.push_back (i);
+
+    std::vector<uint8_t> bits;
+    for (size_t k = 0; k + 1 < cross.size();)
+    {
+        const double d = double (cross[k + 1]) - double (cross[k]);
+        if (d > 0.75 * T) { bits.push_back (0); k += 1; }
+        else
+        {
+            if (k + 2 >= cross.size()) break;
+            const double d2 = double (cross[k + 2]) - double (cross[k + 1]);
+            if (d2 > 0.75 * T) { k += 1; continue; } // out of phase: resync
+            bits.push_back (1);
+            k += 2;
+        }
+    }
+
+    static const uint8_t sync[16] = { 0,0,1,1, 1,1,1,1, 1,1,1,1, 1,1,0,1 };
+    std::vector<Timecode> out;
+    for (size_t idx = 64; idx + 16 <= bits.size();)
+    {
+        bool match = true;
+        for (size_t j = 0; j < 16 && match; ++j) match = (bits[idx + j] == sync[j]);
+        if (! match) { ++idx; continue; }
+
+        std::array<uint8_t, 80> frame {};
+        for (size_t j = 0; j < 80; ++j) frame[j] = bits[idx - 64 + j];
+        out.push_back (parseLtcFrameBits (frame));
+        idx += 80;
+    }
+    return out;
+}
+
+static void testLtc()
+{
+    // Drop-frame arithmetic
+    CHECK (framesToTimecode (1799, LtcRate::Fps2997Drop) == (Timecode { 0, 0, 59, 29, true }));
+    CHECK (framesToTimecode (1800, LtcRate::Fps2997Drop) == (Timecode { 0, 1, 0, 2, true }));
+    CHECK (framesToTimecode (17982, LtcRate::Fps2997Drop) == (Timecode { 0, 10, 0, 0, true }));
+    for (int64_t n = 0; n < 300000; n += 7)
+        CHECK (timecodeToFrames (framesToTimecode (n, LtcRate::Fps2997Drop), LtcRate::Fps2997Drop) == n);
+    CHECK (framesToTimecode (25 * 3661, LtcRate::Fps25) == (Timecode { 1, 1, 1, 0, false }));
+
+    // Frame bits: round trip, sync word, even parity
+    const LtcRate rates[] = { LtcRate::Fps24, LtcRate::Fps25, LtcRate::Fps2997Drop, LtcRate::Fps30 };
+    for (auto r : rates)
+    {
+        for (int64_t n = 0; n < 6000; n += 3)
+        {
+            const Timecode tc = framesToTimecode (n + 100000, r);
+            const auto bits = buildLtcFrameBits (tc, r);
+            CHECK (parseLtcFrameBits (bits) == tc);
+            int ones = 0;
+            for (auto v : bits) ones += v;
+            CHECK (ones % 2 == 0);
+            CHECK (bits[64] == 0 && bits[65] == 0 && bits[66] == 1 && bits[78] == 0 && bits[79] == 1);
+        }
+    }
+
+    // Audio: continuous generation decodes to consecutive frames
+    for (auto r : rates)
+    {
+        const double sr = 48000.0;
+        LtcGenerator g;
+        g.prepare (sr, r);
+        g.locateSeconds (3600.0 + 12.0); // hour offset 01:00:00 + 12 s
+        std::vector<float> buf (static_cast<size_t> (sr * 2.0));
+        g.render (buf.data(), (int) buf.size());
+
+        const auto frames = decodeLtc (buf, sr, r);
+        CHECK (frames.size() >= (size_t) (1.8 * ltcFramesPerSecond (r)));
+        for (size_t i = 1; i < frames.size(); ++i)
+            CHECK (timecodeToFrames (frames[i], r) == timecodeToFrames (frames[i - 1], r) + 1);
+        if (! frames.empty()) CHECK (frames.front().hours == 1);
+    }
+
+    // Audio: 29.97 DF across a minute boundary skips frame numbers 00 and 01
+    {
+        const double sr = 48000.0;
+        LtcGenerator g;
+        g.prepare (sr, LtcRate::Fps2997Drop);
+        g.locateSeconds (59.9);
+        std::vector<float> buf (static_cast<size_t> (sr * 1.0));
+        g.render (buf.data(), (int) buf.size());
+        const auto frames = decodeLtc (buf, sr, LtcRate::Fps2997Drop);
+        bool sawBoundary = false;
+        for (size_t i = 1; i < frames.size(); ++i)
+            if (frames[i - 1] == (Timecode { 0, 0, 59, 29, true }) && frames[i] == (Timecode { 0, 1, 0, 2, true }))
+                sawBoundary = true;
+        CHECK (sawBoundary);
+    }
+
+    // Audio: a jump (section change) restarts the code at the new position
+    {
+        const double sr = 48000.0;
+        LtcGenerator g;
+        g.prepare (sr, LtcRate::Fps25);
+        g.locateSeconds (5.0);
+        std::vector<float> a (static_cast<size_t> (sr * 2.0));
+        g.render (a.data(), (int) a.size());
+
+        g.locateSeconds (10.0);
+        std::vector<float> b (static_cast<size_t> (sr * 1.0));
+        g.render (b.data(), (int) b.size());
+
+        const auto frames = decodeLtc (b, sr, LtcRate::Fps25);
+        CHECK (frames.size() >= 20);
+        CHECK (! frames.empty() && frames.front().hours == 0 && frames.front().minutes == 0
+               && frames.front().seconds == 10 && frames.front().frames <= 1);
+        for (size_t i = 1; i < frames.size(); ++i)
+            CHECK (timecodeToFrames (frames[i], LtcRate::Fps25) == timecodeToFrames (frames[i - 1], LtcRate::Fps25) + 1);
+    }
+}
+
+
+// ---- Click ---------------------------------------------------------------------------------
+static void testClick()
+{
+    const double sr = 48000.0;
+    const int N = 48000;
+    TempoMap t (120.0);
+
+    ClickSettings s;
+    s.accent = 1.0f; s.quarter = 0.5f; s.eighth = 0.0f; s.sixteenth = 0.0f;
+
+    std::vector<float> whole (N, 0.0f), parts (N, 0.0f);
+    ClickGenerator::render (t, s, sr, 0, whole.data(), N);
+    for (int off = 0; off < N; off += 480)
+        ClickGenerator::render (t, s, sr, off, parts.data() + off, 480);
+
+    double maxDiff = 0.0;
+    for (int i = 0; i < N; ++i) maxDiff = std::max (maxDiff, (double) std::fabs (whole[(size_t) i] - parts[(size_t) i]));
+    CHECK (maxDiff < 1e-6); // block splitting does not change the result
+
+    // jump-friendly: rendering from an arbitrary start equals the same slice of the whole
+    std::vector<float> slice (4000, 0.0f);
+    ClickGenerator::render (t, s, sr, 23000, slice.data(), 4000);
+    maxDiff = 0.0;
+    for (int i = 0; i < 4000; ++i) maxDiff = std::max (maxDiff, (double) std::fabs (whole[(size_t) (23000 + i)] - slice[(size_t) i]));
+    CHECK (maxDiff < 1e-6);
+
+    float peakAccent = 0.0f, peakQuarter = 0.0f;
+    for (int i = 0; i < 1440; ++i)      peakAccent = std::max (peakAccent, std::fabs (whole[(size_t) i]));
+    for (int i = 24000; i < 25440; ++i) peakQuarter = std::max (peakQuarter, std::fabs (whole[(size_t) i]));
+    CHECK (peakAccent > 0.6f && peakQuarter > 0.3f && peakAccent > peakQuarter * 1.5f);
+    for (int i = 3000; i < 20000; ++i) CHECK (std::fabs (whole[(size_t) i]) < 1e-6f); // silence between clicks
+
+    // all four voices on: 8 clicks per second at 120 bpm (16th grid)
+    ClickSettings all; all.accent = all.quarter = all.eighth = all.sixteenth = 1.0f;
+    std::vector<float> dense (N, 0.0f);
+    ClickGenerator::render (t, all, sr, 0, dense.data(), N);
+    int onsets = 0, silentRun = 1000;
+    for (int i = 0; i < N; ++i)
+    {
+        if (std::fabs (dense[(size_t) i]) > 0.01f) { if (silentRun >= 100) ++onsets; silentRun = 0; }
+        else ++silentRun;
+    }
+    CHECK (onsets == 8);
+}
+
+// ---- Pad -------------------------------------------------------------------------------------
+static void testPad()
+{
+    // constant buffer: fades in, then wraps seamlessly at full level
+    {
+        auto buf = std::make_shared<PadBuffer>();
+        buf->left.assign (1000, 1.0f);
+        buf->right.assign (1000, 1.0f);
+        PadMixer pad;
+        pad.prepare (48000.0, 0.01); // 480-sample fade
+        pad.setGain (1.0f);
+        std::vector<float> L (4000, 0.0f), R (4000, 0.0f);
+        pad.play (buf);
+        pad.process (L.data(), R.data(), 4000);
+        CHECK (L[0] < 0.01f);
+        for (size_t i = 1; i < 480; ++i) CHECK (L[i] >= L[i - 1]);
+        CHECK (near (L[1000], 1.0, 1e-4) && near (R[3999], 1.0, 1e-4));
+        CHECK (pad.isActive());
+
+        std::fill (L.begin(), L.end(), 0.0f);
+        std::fill (R.begin(), R.end(), 0.0f);
+        pad.stop();
+        pad.process (L.data(), R.data(), 2000);
+        CHECK (near (L[1000], 0.0, 1e-6));
+        CHECK (! pad.isActive());
+        pad.collectGarbage();
+    }
+
+    // loop wrap: sample-accurate position with an instant fade
+    {
+        auto buf = std::make_shared<PadBuffer>();
+        for (int i = 0; i < 1000; ++i) { buf->left.push_back ((float) i / 1000.0f); buf->right.push_back (1.0f - (float) i / 1000.0f); }
+        PadMixer pad;
+        pad.prepare (48000.0, 1.0 / 48000.0);
+        pad.setGain (1.0f);
+        std::vector<float> L (2500, 0.0f), R (2500, 0.0f);
+        pad.play (buf);
+        pad.process (L.data(), R.data(), 2500);
+        CHECK (near (L[10], 0.010, 1e-5) && near (L[1010], 0.010, 1e-5) && near (R[2010], 0.99, 1e-5));
+    }
+
+    // switching pads cross-fades: two constant pads keep the sum at 1
+    {
+        auto a = std::make_shared<PadBuffer>(); a->left.assign (1000, 1.0f); a->right.assign (1000, 1.0f);
+        auto b = std::make_shared<PadBuffer>(); b->left.assign (700, 1.0f);  b->right.assign (700, 1.0f);
+        PadMixer pad;
+        pad.prepare (48000.0, 0.01);
+        pad.setGain (1.0f);
+        std::vector<float> L (2000, 0.0f), R (2000, 0.0f);
+        pad.play (a);
+        pad.process (L.data(), R.data(), 2000);
+        std::fill (L.begin(), L.end(), 0.0f);
+        std::fill (R.begin(), R.end(), 0.0f);
+        pad.play (b);
+        pad.process (L.data(), R.data(), 1000);
+        for (size_t i = 0; i < 1000; ++i) CHECK (near (L[i], 1.0, 1e-3));
+        pad.process (L.data(), R.data(), 1); // A has been released by now
+        CHECK (pad.isActive());
+    }
+}
+
+// ---- Parts (section names) ---------------------------------------------------------------
+static void testParts()
+{
+    Song s;
+    s.tempo = TempoMap (120.0);
+    for (int i = 0; i < 4; ++i)
+        s.sections.push_back ({ "x", "x", 0xff000000, i * 8, 8, false });
+
+    CHECK (setSectionPart (s, 0, Intro));
+    CHECK (setSectionPart (s, 1, Strofa));
+    CHECK (setSectionPart (s, 2, Ritornello));
+    CHECK (setSectionPart (s, 3, Strofa));
+    CHECK (s.sections[0].name == "Intro" && s.sections[0].shortName == "I");
+    CHECK (s.sections[1].name == "Strofa 1" && s.sections[1].shortName == "S1");
+    CHECK (s.sections[2].name == "Coro" && s.sections[2].shortName == "C");
+    CHECK (s.sections[3].name == "Strofa 2" && s.sections[3].shortName == "S2");
+    CHECK (s.sections[1].colour == partInfo (Strofa).colour);
+
+    // splitting a part makes two numbered parts, merging brings the plain name back
+    CHECK (s.splitSectionAtBar (20));
+    CHECK (s.sections[2].name == "Coro 1" && s.sections[3].name == "Coro 2");
+    CHECK (s.sections[4].name == "Strofa 2");
+    CHECK (s.mergeWithNext (2));
+    CHECK (s.sections[2].name == "Coro");
+    CHECK (s.sections.size() == 4);
+
+    // changing a part renumbers the others
+    CHECK (setSectionPart (s, 3, Bridge));
+    CHECK (s.sections[1].name == "Strofa");
+    CHECK (! setSectionPart (s, 9, Intro) && ! setSectionPart (s, 0, 99));
+
+    // custom names are left alone
+    Song c = makeSong();
+    CHECK (c.splitSectionAtBar (16));
+    CHECK (c.sections[2].name == "Verse 1 2");
+
+    // first guess for a new song
+    const int expected[8] = { Intro, Strofa, Ritornello, Strofa, Ritornello, Bridge, Ritornello, Finale };
+    for (int i = 0; i < 8; ++i) CHECK (guessedPartForIndex (i, 8) == expected[i]);
+    CHECK (guessedPartForIndex (0, 1) == Intro);
+    CHECK (guessedPartForIndex (1, 2) == Strofa);
+}
+
+// ---- Resampler ---------------------------------------------------------------------------------
+static std::vector<float> resampleAll (const std::vector<float>& in, double srcRate, double dstRate)
+{
+    SincResampler rs (srcRate / dstRate);
+    const int outN = (int) std::floor ((double) in.size() / rs.ratio());
+    std::vector<float> out ((size_t) outN);
+    // process in odd-sized blocks on purpose: results must not depend on block boundaries
+    int done = 0;
+    while (done < outN)
+    {
+        const int n = std::min (777, outN - done);
+        int64_t a = 0, b = 0;
+        rs.sourceRange (done, n, a, b);
+        std::vector<float> chunk ((size_t) (b - a + 1), 0.0f);
+        for (int64_t i = a; i <= b; ++i)
+            if (i >= 0 && i < (int64_t) in.size()) chunk[(size_t) (i - a)] = in[(size_t) i];
+        rs.process (chunk.data(), a, (int64_t) chunk.size(), done, n, out.data() + done);
+        done += n;
+    }
+    return out;
+}
+
+// RMS error (dB relative to the signal) between the resampled sine and the ideal sine
+static double sineErrorDb (double freq, double srcRate, double dstRate)
+{
+    const int inN = (int) (srcRate * 1.0);
+    std::vector<float> in ((size_t) inN);
+    for (int i = 0; i < inN; ++i) in[(size_t) i] = (float) (0.5 * std::sin (2.0 * 3.14159265358979 * freq * i / srcRate));
+    const auto out = resampleAll (in, srcRate, dstRate);
+
+    double e = 0.0, s = 0.0;
+    for (size_t n = 200; n + 200 < out.size(); ++n)
+    {
+        const double ideal = 0.5 * std::sin (2.0 * 3.14159265358979 * freq * (double) n / dstRate);
+        e += (out[n] - ideal) * (out[n] - ideal);
+        s += ideal * ideal;
+    }
+    return 10.0 * std::log10 (e / s + 1.0e-30);
+}
+
+static void testResampler()
+{
+    // sines come out at the right frequency, phase and level (no latency, no gain error)
+    for (double f : { 100.0, 1000.0, 5000.0, 10000.0, 15000.0 })
+    {
+        const double a = sineErrorDb (f, 44100.0, 48000.0);
+        const double b = sineErrorDb (f, 48000.0, 44100.0);
+        std::printf ("resampler %6.0f Hz  44.1->48: %6.1f dB   48->44.1: %6.1f dB\n", f, a, b);
+        CHECK (a < -85.0);
+        CHECK (b < -85.0);
+    }
+    // near the top of the band the filter may roll off a little, but not much
+    CHECK (sineErrorDb (18000.0, 44100.0, 48000.0) < -35.0);
+    CHECK (sineErrorDb (18000.0, 48000.0, 44100.0) < -35.0);
+
+    // DC stays DC (also with a long constant input)
+    {
+        std::vector<float> in (20000, 0.25f);
+        const auto out = resampleAll (in, 44100.0, 48000.0);
+        for (size_t n = 100; n + 100 < out.size(); n += 37) CHECK (near (out[n], 0.25, 1e-5));
+    }
+
+    // timing: an impulse at source sample 1000 lands at output sample 1000 / ratio (zero latency)
+    {
+        std::vector<float> in (4000, 0.0f);
+        in[1000] = 1.0f;
+        const auto out = resampleAll (in, 44100.0, 48000.0);
+        size_t peak = 0;
+        for (size_t n = 0; n < out.size(); ++n) if (std::fabs (out[n]) > std::fabs (out[peak])) peak = n;
+        CHECK (near ((double) peak, 1000.0 / (44100.0 / 48000.0), 1.0));
+    }
+
+    // frequencies above the destination Nyquist are removed instead of aliasing (96k -> 48k)
+    {
+        const double a = sineErrorDb (30000.0, 96000.0, 48000.0); // ideal "sine at 30k" does not exist at 48k
+        (void) a;
+        std::vector<float> in (96000);
+        for (size_t i = 0; i < in.size(); ++i) in[i] = (float) (0.5 * std::sin (2.0 * 3.14159265358979 * 30000.0 * (double) i / 96000.0));
+        const auto out = resampleAll (in, 96000.0, 48000.0);
+        double rms = 0.0;
+        for (size_t n = 300; n + 300 < out.size(); ++n) rms += (double) out[n] * out[n];
+        rms = std::sqrt (rms / (double) (out.size() - 600));
+        const double db = 20.0 * std::log10 (rms / 0.3535 + 1e-30); // relative to the input RMS
+        std::printf ("resampler 96k->48k, 30 kHz tone leaks at %.1f dB\n", db);
+        CHECK (db < -60.0);
+    }
+
+    // exact same output whatever the block split (seeking is free)
+    {
+        std::vector<float> in (50000);
+        for (size_t i = 0; i < in.size(); ++i) in[i] = (float) std::sin ((double) i * 0.05) * 0.4f;
+        SincResampler rs (44100.0 / 48000.0);
+        int64_t a = 0, b = 0;
+        rs.sourceRange (20000, 100, a, b);
+        std::vector<float> chunk (in.begin() + a, in.begin() + b + 1), out1 (100);
+        rs.process (chunk.data(), a, (int64_t) chunk.size(), 20000, 100, out1.data());
+        const auto whole = resampleAll (in, 44100.0, 48000.0);
+        for (int i = 0; i < 100; ++i) CHECK (near (out1[(size_t) i], whole[(size_t) (20000 + i)], 1e-6));
+    }
+}
+
+// ---- Loudness / roles / keys ---------------------------------------------------------------------
+static double measureSine (double sr, double dbfs, double freq, double seconds, int ch = 2, double silenceAfter = 0.0)
+{
+    LoudnessMeter m (sr, ch);
+    const double a = std::pow (10.0, dbfs / 20.0);
+    const int n = (int) (sr * seconds), z = (int) (sr * silenceAfter);
+    std::vector<std::vector<float>> buf ((size_t) ch, std::vector<float> ((size_t) (n + z), 0.0f));
+    for (int i = 0; i < n; ++i)
+        for (int c = 0; c < ch; ++c) buf[(size_t) c][(size_t) i] = (float) (a * std::sin (2.0 * 3.14159265358979 * freq * i / sr));
+    std::vector<const float*> p;
+    for (auto& b : buf) p.push_back (b.data());
+    for (int pos = 0; pos < n + z; pos += 1000)
+    {
+        std::vector<const float*> q;
+        for (auto* x : p) q.push_back (x + pos);
+        m.process (q.data(), std::min (1000, n + z - pos));
+    }
+    return m.integratedLufs();
+}
+
+static void testLoudness()
+{
+    // EBU Tech 3341 case 1/2: stereo 1 kHz sine at -23 / -33 dBFS reads -23 / -33 LUFS
+    for (double sr : { 44100.0, 48000.0, 96000.0 })
+    {
+        const double a = measureSine (sr, -23.0, 1000.0, 20.0), b = measureSine (sr, -33.0, 1000.0, 20.0);
+        std::printf ("loudness @%.0f: %.2f  %.2f LUFS\n", sr, a, b);
+        CHECK (near (a, -23.0, 0.1));
+        CHECK (near (b, -33.0, 0.1));
+    }
+    // silence is gated away: 20 s of tone + 20 s of silence still reads the tone
+    CHECK (near (measureSine (48000.0, -23.0, 1000.0, 20.0, 2, 20.0), -23.0, 0.1));
+    CHECK (measureSine (48000.0, -200.0, 1000.0, 5.0) <= -99.0);
+
+    // true peak: a sine at fs/4 with 45 degree phase has sample peaks at 0.707 * amplitude
+    {
+        const double sr = 48000.0;
+        LoudnessMeter m (sr, 1);
+        std::vector<float> x (48000);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (0.5 * std::sin (3.14159265358979 / 2.0 * (double) i + 3.14159265358979 / 4.0));
+        const float* p = x.data();
+        m.process (&p, (int) x.size());
+        std::printf ("true peak %.2f dBTP (sample peak %.2f)\n", m.truePeakDb(), 20.0 * std::log10 (0.5 * 0.70710678));
+        CHECK (near (m.truePeakDb(), -6.02, 0.3));
+    }
+
+    // leveller gain: reaches the target, but respects the ceiling
+    CHECK (near (levellerGainDb (-26.0, -10.0, -18.0, -1.0), 8.0, 1e-6));
+    CHECK (near (levellerGainDb (-12.0, -2.0, -18.0, -1.0), -6.0, 1e-6));
+    CHECK (near (levellerGainDb (-30.0, -4.0, -18.0, -1.0), 3.0, 1e-6));   // limited by the true peak
+    CHECK (near (levellerGainDb (-100.0, -100.0, -18.0, -1.0), 0.0, 1e-6)); // silent stem untouched
+
+    // roles
+    CHECK (guessTrackRole ("Click") == TrackRole::Click);
+    CHECK (guessTrackRole ("01 - CLICK.wav") == TrackRole::Click);
+    CHECK (guessTrackRole ("Guide") == TrackRole::Guide);
+    CHECK (guessTrackRole ("Guida_IT") == TrackRole::Guide);
+    CHECK (guessTrackRole ("Cues") == TrackRole::Guide);
+    CHECK (guessTrackRole ("Drums") == TrackRole::Drums);
+    CHECK (guessTrackRole ("Percussion") == TrackRole::Drums);
+    CHECK (guessTrackRole ("BGV") == TrackRole::Vocals);
+    CHECK (guessTrackRole ("Bass") == TrackRole::Music);
+    CHECK (guessTrackRole ("Keys 1") == TrackRole::Music);
+    CHECK (guessTrackRole ("Electric Guitar") == TrackRole::Music);
+    CHECK (! roleIsTransposed (TrackRole::Drums) && ! roleIsTransposed (TrackRole::Click) && roleIsTransposed (TrackRole::Vocals));
+
+    // keys
+    CHECK (transposeKeyName ("D", 2) == "E");
+    CHECK (transposeKeyName ("D", 1) == "Eb");
+    CHECK (transposeKeyName ("Bb", 1) == "B");
+    CHECK (transposeKeyName ("F#m", -1) == "Fm");
+    CHECK (transposeKeyName ("C", -1) == "B");
+    CHECK (transposeKeyName ("Am", 3) == "Cm");
+    CHECK (transposeKeyName ("Gmaj", 5) == "C");
+    CHECK (transposeKeyName ("", 2) == " +2");
+
+    // matching files recorded in another key to the original tracks
+    {
+        const std::vector<std::string> tracks { "Click", "Guide", "Bass - D", "Keys 1 - D", "Keys 2 - D", "EG 1 - D", "Drums" };
+        const std::vector<std::string> files { "Drums.wav", "Keys 2 - Eb.wav", "Bass - Eb.wav", "Click.wav", "Guide.wav",
+                                               "EG 1 - Eb.wav", "Keys 1 - Eb.wav" };
+        const auto m = matchFilesToTracks (tracks, files);
+        const std::vector<int> expected { 3, 4, 2, 6, 1, 5, 0 };
+        CHECK (m == expected);
+        CHECK (normalisedStemName ("03 Bass in F#m.wav") == "bass");
+        const auto partial = matchFilesToTracks ({ "Bass", "Pad" }, { "Bass_E.flac" });
+        CHECK (partial[0] == 0 && partial[1] == -1);
+    }
+
+    // a song uses the version's files where it has them
+    {
+        Song s;
+        s.key = "D";
+        s.tracks.resize (2);
+        s.tracks[0].file = "bass_D.wav";
+        s.tracks[1].file = "click.wav";
+        KeyVersion v;
+        v.key = "E";
+        v.semitones = 2;
+        v.files = { "bass_E.flac", "" };
+        s.versions.push_back (v);
+        CHECK (s.fileForTrack (0) == "bass_D.wav" && s.currentKey() == "D");
+        s.activeVersion = 0;
+        CHECK (s.fileForTrack (0) == "bass_E.flac" && s.fileForTrack (1) == "click.wav" && s.currentKey() == "E");
+    }
+}
+
+// ---- Grid from click / structure from guide ------------------------------------------------------
+struct SynthClick
+{
+    double sr = 44100.0;
+    std::vector<float> x;
+    std::vector<double> beatTimes;
+    unsigned seed = 1;
+    float noise() { seed = seed * 1664525u + 1013904223u; return ((float) (seed >> 8) / 16777216.0f - 0.5f); }
+
+    // clicks at the given tempo; accent = higher and louder on beat 1. silentBeats: beat indexes left out
+    void build (double seconds, double startAt, double bpm, int bpb, std::vector<std::pair<int, double>> changes = {},
+                std::vector<int> silentBeats = {}, float noiseLevel = 0.0f, bool accent = true)
+    {
+        x.assign ((size_t) (seconds * sr), 0.0f);
+        for (auto& v : x) v = noiseLevel * noise();
+        double t = startAt, cur = bpm;
+        for (int beat = 0; t < seconds - 0.1; ++beat)
+        {
+            for (auto& c : changes) if (c.first == beat) cur = c.second;
+            beatTimes.push_back (t);
+            const bool silent = std::find (silentBeats.begin(), silentBeats.end(), beat) != silentBeats.end();
+            if (! silent)
+            {
+                const bool acc = accent && beat % bpb == 0;
+                const double f = acc ? 2000.0 : 1200.0, a = acc ? 0.8 : 0.5;
+                const size_t s0 = (size_t) std::llround (t * sr);
+                for (size_t i = 0; i < (size_t) (0.03 * sr) && s0 + i < x.size(); ++i)
+                    x[s0 + i] += (float) (a * std::exp (-(double) i / (0.006 * sr)) * std::sin (2 * 3.14159265358979 * f * i / sr));
+            }
+            t += 60.0 / cur;
+        }
+    }
+};
+
+static void testGridDetect()
+{
+    {   // 72 BPM 4/4, bar 1 at 3.270 s, some noise
+        SynthClick c; c.build (60.0, 3.27, 72.0, 4, {}, {}, 0.002f);
+        const auto on = detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr);
+        const auto g = fitGrid (on);
+        std::printf ("grid 72: ok %d bpm %.3f bpb %d first %.4f accent %d conf %.2f\n", g.ok, g.bpm, g.beatsPerBar, g.firstDownbeat, g.accentFound, g.confidence);
+        CHECK (g.ok && near (g.bpm, 72.0, 0.02) && g.beatsPerBar == 4 && near (g.firstDownbeat, 3.27, 0.002) && g.accentFound);
+        CHECK (g.changes.empty());
+        const auto t = tempoMapFromGrid (g);
+        CHECK (near (t.barToSeconds (10.0), 3.27 + 40.0 * 60.0 / 72.0, 0.01));
+    }
+    {   // pickup: the click starts on beat 3, so bar 1 is the third click
+        SynthClick c; c.build (40.0, 1.0, 128.0, 4);
+        // shift accents: rebuild by starting two beats before a downbeat
+        SynthClick d; d.sr = 48000.0; d.x.assign ((size_t) (40.0 * d.sr), 0.0f);
+        double t = 1.0;
+        for (int beat = 2; t < 39.0; ++beat, t += 60.0 / 128.0)
+        {
+            const bool acc = beat % 4 == 0;
+            const size_t s0 = (size_t) std::llround (t * d.sr);
+            for (size_t i = 0; i < 1000; ++i)
+                d.x[s0 + i] += (float) ((acc ? 0.8 : 0.5) * std::exp (-(double) i / 300.0) * std::sin (2 * 3.14159265358979 * (acc ? 2000.0 : 1200.0) * i / d.sr));
+        }
+        const auto g = fitGrid (detectClickOnsets (d.x.data(), (int64_t) d.x.size(), d.sr));
+        std::printf ("grid pickup: bpm %.3f first %.4f (expected %.4f)\n", g.bpm, g.firstDownbeat, 1.0 + 2 * 60.0 / 128.0);
+        CHECK (near (g.bpm, 128.0, 0.03) && near (g.firstDownbeat, 1.0 + 2 * 60.0 / 128.0, 0.002));
+    }
+    {   // 3/4
+        SynthClick c; c.build (40.0, 0.5, 90.0, 3);
+        const auto g = fitGrid (detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr));
+        std::printf ("grid 3/4: bpb %d bpm %.3f\n", g.beatsPerBar, g.bpm);
+        CHECK (g.beatsPerBar == 3 && near (g.bpm, 90.0, 0.03));
+    }
+    {   // tempo change 120 -> 132 at beat 64 (bar 17), and the click stops for 8 beats (a break)
+        std::vector<int> silent; for (int b = 100; b < 108; ++b) silent.push_back (b);
+        SynthClick c; c.build (80.0, 2.0, 120.0, 4, { { 64, 132.0 } }, silent);
+        const auto g = fitGrid (detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr));
+        std::printf ("grid change: bpm %.3f, %d changes", g.bpm, (int) g.changes.size());
+        for (auto& ch : g.changes) std::printf (" [beat %.1f -> %.3f]", ch.beat, ch.bpm);
+        std::printf ("\n");
+        CHECK (near (g.bpm, 120.0, 0.03) && g.changes.size() == 1);
+        if (g.changes.size() == 1) CHECK (near (g.changes[0].beat, 64.0, 0.01) && near (g.changes[0].bpm, 132.0, 0.05));
+        const auto t = tempoMapFromGrid (g);
+        // the beat after the silent break still lands on the grid
+        CHECK (near (t.beatToSeconds (110.0), c.beatTimes[110], 0.003));
+    }
+    {   // no accent at all: still the right tempo, bar 1 = first click, flagged
+        SynthClick c; c.build (30.0, 0.8, 100.0, 4, {}, {}, 0.0f, false);
+        const auto g = fitGrid (detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr));
+        CHECK (g.ok && near (g.bpm, 100.0, 0.03) && ! g.accentFound && near (g.firstDownbeat, 0.8, 0.002));
+    }
+    {   // silence / not a click
+        std::vector<float> z (44100 * 5, 0.0f);
+        CHECK (! fitGrid (detectClickOnsets (z.data(), (int64_t) z.size(), 44100.0)).ok);
+    }
+}
+
+static void testCues()
+{
+    CHECK (partFromCue ("Chorus,") == Ritornello && partFromCue ("VERSE") == Strofa && partFromCue ("strofa") == Strofa);
+    CHECK (partFromCue ("pre", "chorus") == PreRitornello && partFromCue ("Pre-Chorus") == PreRitornello);
+    CHECK (partFromCue ("Bridge.") == Bridge && partFromCue ("ritornello") == Ritornello && partFromCue ("coro") == Ritornello && partFromCue ("pre", "coro") == PreRitornello && partFromCue ("tag") == Tag);
+    CHECK (partFromCue ("Refrain") == Refrain && partFromCue ("post", "chorus") == PostChorus && partFromCue ("Outro") == Outro
+           && partFromCue ("Instrumental") == Instrumental && partFromCue ("Acapella") == Acapella && partFromCue ("Exhortation") == Exhortation);
+    CHECK (partFromCue ("two") == -1 && partFromCue ("build") == -1 && partFromCue ("all") == -1);
+
+    // 4/4 at 60 BPM, bar 1 at 4 s: bar n starts at 4 + 4n seconds. Count-in clicks in bar -1.
+    Song s;
+    s.tempo = TempoMap (60.0, { 4, 4 }, 4.0);
+    s.lengthSeconds = 4.0 + 4.0 * 40.0;
+    auto at = [] (int bar, double beat) { return 4.0 + 4.0 * bar + beat; }; // beat 0..3 inside the bar
+    std::vector<TimedWord> w {
+        { "One", at (-1, 0), at (-1, 0.3) }, { "two", at (-1, 1), at (-1, 1.3) },
+        { "Intro", at (-1, 2.0), at (-1, 2.5) },                // intro called in the count-in bar
+        { "Verse", at (7, 2.1), at (7, 2.5) }, { "one", at (7, 2.6), at (7, 2.9) },
+        { "Pre", at (15, 2.0), at (15, 2.2) }, { "chorus", at (15, 2.25), at (15, 2.6) },
+        { "Chorus", at (19, 3.0), at (19, 3.5) },
+        { "Chorus", at (19, 3.6), at (19, 3.9) },               // repeated: ignored
+        { "Verse", at (27, 1.0), at (27, 1.4) },
+        { "Chorus", at (35, 3.3), at (35, 3.8) },               // late cue (or late timestamp)
+        { "Ending", at (37, 2.0), at (37, 2.5) },
+    };
+    const auto marks = cueMarksFromWords (w, s.tempo);
+    std::printf ("cues:");
+    for (auto& m : marks) std::printf (" %s@%d", partInfo (m.part).name, m.bar);
+    std::printf ("\n");
+    CHECK (marks.size() == 7);
+    if (marks.size() == 7)
+    {
+        CHECK (marks[0].bar == 0 && marks[0].part == Intro);
+        CHECK (marks[1].bar == 8 && marks[1].part == Strofa);
+        CHECK (marks[2].bar == 16 && marks[2].part == PreRitornello);
+        CHECK (marks[3].bar == 20 && marks[3].part == Ritornello);
+        CHECK (marks[4].bar == 28);
+        CHECK (marks[5].bar == 36 && marks[5].part == Ritornello);
+        CHECK (marks[6].bar == 38 && marks[6].part == Finale);
+    }
+    CHECK (applyCueStructure (s, marks));
+    std::printf ("structure:");
+    for (auto& sc : s.sections) std::printf (" %s[%d,%d)", sc.name.c_str(), sc.startBar, sc.endBar());
+    std::printf ("\n");
+    CHECK (s.sections.front().part == CountIn && s.sections.front().startBar == -1);
+    CHECK (s.sections[1].name == "Intro" && s.sections[2].name == "Strofa 1" && s.sections[5].name == "Strofa 2");
+    CHECK (s.sections.back().name == "Finale" && s.sections.back().endBar() == 40);
+
+    // removing sections: bars go to the previous one, the first one gives them to the next
+    {
+        Song r = s;
+        const size_t n = r.sections.size();
+        const int strofa2 = 5; // "Strofa 2" -> its bars join the ritornello before it
+        const int endBefore = r.sections[(size_t) strofa2].endBar();
+        CHECK (r.removeSection (strofa2) && r.sections.size() == n - 1 && r.sections[(size_t) strofa2 - 1].endBar() == endBefore);
+        CHECK (r.removeSection (0) && r.sections[0].startBar == -1 && r.sections[0].name == "Intro");
+        CHECK (! Song().removeSection (0));
+    }
+
+    // fitting sections after moving bar 1
+    s.tempo.setFirstBarSeconds (12.0); // two bars later: the file now starts at bar -3
+    s.fitSectionsToAudio();
+    CHECK (s.sections.front().startBar == -3 && s.sections.back().endBar() == 38);
+}
+
+static void testArrangement()
+{
+    Song s;
+    s.tempo = TempoMap (120.0, { 4, 4 }, 0.0); // 2 s per bar
+    for (int i = 0; i < 4; ++i) { Section sc; sc.startBar = i * 8; sc.lengthBars = 8; s.sections.push_back (sc); }
+    setSectionPart (s, 0, Intro); setSectionPart (s, 1, Strofa); setSectionPart (s, 2, Ritornello); setSectionPart (s, 3, Finale);
+    s.ensureSectionIds();
+    CHECK (s.playOrder() == std::vector<int> ({ 0, 1, 2, 3 }));
+
+    // duplicate the chorus, drop the verse
+    auto& a = s.editableArrangement();
+    CHECK (s.activeArrangement == 0 && a.name == "Arrangiamento 1");
+    const int chorus = s.sections[2].id, verse = s.sections[1].id;
+    a.blocks.insert (a.blocks.begin() + 3, chorus);
+    a.blocks.erase (std::find (a.blocks.begin(), a.blocks.end(), verse));
+    CHECK (s.playOrder() == std::vector<int> ({ 0, 2, 2, 3 }));
+
+    const auto blocks = buildPlayBlocks (s, 1000.0);
+    CHECK (blocks.size() == 4 && blocks[1].start == 32000 && blocks[1].end == 48000 && blocks[2].start == 32000);
+    CHECK (near (arrangedRemainingSeconds (blocks, 1, 40000, 1000.0), 8.0 + 16.0 + 16.0, 1e-9));
+
+    // splitting the chorus splits every copy of it
+    CHECK (s.splitSectionAtBar (20));
+    CHECK (s.playOrder() == std::vector<int> ({ 0, 2, 3, 2, 3, 4 }));
+    // merging it back
+    CHECK (s.mergeWithNext (2));
+    CHECK (s.playOrder() == std::vector<int> ({ 0, 2, 2, 3 }));
+    // removing the intro section: gone from the arrangement too
+    CHECK (s.removeSection (0));
+    CHECK (s.playOrder() == std::vector<int> ({ 1, 1, 2 }));
+    // "Originale" still plays everything
+    s.activeArrangement = -1;
+    CHECK (s.playOrder() == std::vector<int> ({ 0, 1, 2 }));
+}
+
+static void testGuideCues()
+{
+    const auto v = parseCueFileName ("Verse.wav"), v2 = parseCueFileName ("Strofa 2.mp3"), c = parseCueFileName ("Coro.wav");
+    const auto pc = parseCueFileName ("Pre Chorus.wav"), one = parseCueFileName ("1.wav"), three = parseCueFileName ("Tre.wav");
+    const auto junk = parseCueFileName ("note.txt"), cnt = parseCueFileName ("Count 4.wav");
+    CHECK (v.part == Strofa && v.number == 0 && v2.part == Strofa && v2.number == 2 && c.part == Ritornello);
+    {
+        const auto a = parseCueFileName ("English_Female_-_Pre_Chorus_3.wav"), b = parseCueFileName ("English_Female_-_Post_Chorus.wav");
+        const auto c7 = parseCueFileName ("English_Female_-_7.wav"), v6 = parseCueFileName ("English_Female_-_Verse_6.wav");
+        CHECK (a.part == PreRitornello && a.number == 3 && b.part == PostChorus && b.number == 0 && c7.count == 7 && v6.part == Strofa && v6.number == 6);
+    }
+    CHECK (pc.part == PreRitornello && one.count == 1 && one.part < 0 && three.count == 3 && ! junk.valid() && cnt.count == 4);
+
+    std::vector<CueFileInfo> kit { v, v2, c, pc, one, parseCueFileName ("2.wav"), three, parseCueFileName ("4.wav"),
+                                   parseCueFileName ("Intro.wav"), parseCueFileName ("Bridge.wav") };
+    CHECK (findCue (kit, Strofa, 2) == 1 && findCue (kit, Strofa, 1) == 0 && findCue (kit, Strofa, 3) == 0);
+    CHECK (findCue (kit, Finale, 0) == -1 && findCount (kit, 3) == 6);
+
+    Song s;
+    s.tempo = TempoMap (120.0, { 4, 4 }, 2.0); // 2 s per bar, bar 0 at 2 s: count-in is bar -1
+    auto add = [&] (int start, int len, int part) { Section sc; sc.startBar = start; sc.lengthBars = len; s.sections.push_back (sc); setSectionPart (s, (int) s.sections.size() - 1, part); };
+    add (-1, 1, CountIn); add (0, 4, Intro); add (4, 8, Strofa); add (12, 8, Ritornello); add (20, 8, Strofa);
+    const auto blocks = buildPlayBlocks (s, 1000.0);
+
+    // count-in: 1 2 3 4 on the beats of its only bar
+    auto ev = guideEventsForBlock (s, blocks, 0, 1, kit, 1000.0);
+    CHECK (ev.size() == 4 && ev[0].sample == 0 && ev[1].sample == 500 && ev[3].sample == 1500 && ev[0].cue == 4 && ev[3].cue == 7);
+    // intro -> "Verse" (no "Strofa 1" file: the generic one) on the first beat of the intro's last bar (bar 3 = 8 s)
+    ev = guideEventsForBlock (s, blocks, 1, 2, kit, 1000.0);
+    CHECK (ev.size() == 1 && ev[0].sample == 8000 && ev[0].cue == 0);
+    // chorus -> "Strofa 2" file
+    ev = guideEventsForBlock (s, blocks, 3, 4, kit, 1000.0);
+    CHECK (ev.size() == 1 && ev[0].cue == 1 && ev[0].sample == 2000 + 19 * 2000);
+    // looped chorus announces the chorus again; end of the song: nothing
+    ev = guideEventsForBlock (s, blocks, 3, 3, kit, 1000.0);
+    CHECK (ev.size() == 1 && ev[0].cue == 2);
+    CHECK (guideEventsForBlock (s, blocks, 4, -1, kit, 1000.0).empty());
+}
+
+static void testLoops()
+{
+    int bars = 0;
+    CHECK (near (guessLoopBpm (2.0, 120.0, "Shaker.wav", 4, bars), 120.0, 1e-9) && bars == 1);
+    CHECK (near (guessLoopBpm (8.0, 118.0, "Tamb.wav", 4, bars), 120.0, 1e-9) && bars == 4);     // 4 bars at 120
+    CHECK (near (guessLoopBpm (5.0, 70.0, "Perc 96bpm.wav", 4, bars), 96.0, 1e-9) && bars == 2); // name wins
+    CHECK (near (guessLoopBpm (4.0, 64.0, "x.wav", 4, bars), 60.0, 1e-9) && bars == 1);
+
+    Song s;
+    s.loopLanes.resize (3);
+    Section a; a.loopMask = 0b101; s.sections.push_back (a);
+    s.removeLoopLane (1);
+    CHECK (s.loopLanes.size() == 2 && s.sections[0].loopMask == 0b11);
+    s.removeLoopLane (0);
+    CHECK (s.sections[0].loopMask == 0b1);
+}
+
+int main()
+{
+    testLoops();
+    testGuideCues();
+    testArrangement();
+    testGridDetect();
+    testCues();
+    testLoudness();
+    testResampler();
+    testParts();
+    testClick();
+    testPad();
+    testTempoMap();
+    testSong();
+    testJump();
+    testLtc();
+
+    if (failures == 0) std::printf ("All tests passed.\n");
+    else std::printf ("%d check(s) failed.\n", failures);
+    return failures == 0 ? 0 : 1;
+}

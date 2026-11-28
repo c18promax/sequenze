@@ -1,0 +1,88 @@
+# Builds Sequenze for Mac and Windows on GitHub's computers.
+# Every push: the apps are attached to the run (Actions tab, "Artifacts").
+# A tag like v0.9.1: a Release with the .dmg (Mac) and the .zip (Windows) to download.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-14            # Apple Silicon, like the MacBook Air M1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "PBC_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV; else echo "PBC_VERSION=0.9.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV; fi
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -DPBC_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          -DPBC_VERSION=$PBC_VERSION
+
+      - name: Build
+        run: cmake --build build --config Release -j4
+
+      - name: Tests
+        run: ./build/pbc_tests
+
+      - name: Disk image
+        run: |
+          mkdir dmg
+          cp -R "build/PlaybackCustom_artefacts/Release/Sequenze.app" dmg/
+          codesign --force --deep --sign - dmg/Sequenze.app   # ad-hoc signature (no Apple Developer account)
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Sequenze" -srcfolder dmg -ov -format UDZO "Sequenze-$PBC_VERSION-mac.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sequenze-mac
+          path: Sequenze-*-mac.dmg
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Sequenze-*-mac.dmg
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "PBC_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV; else echo "PBC_VERSION=0.9.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV; fi
+
+      - name: Configure
+        run: cmake -S . -B build -DPBC_BUILD_APP=ON -DPBC_VERSION=${{ env.PBC_VERSION }}
+
+      - name: Build
+        run: cmake --build build --config Release -j4
+
+      - name: Tests
+        run: .\build\Release\pbc_tests.exe
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path "build/PlaybackCustom_artefacts/Release/Sequenze.exe" -DestinationPath "Sequenze-${{ env.PBC_VERSION }}-windows.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sequenze-windows
+          path: Sequenze-*-windows.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Sequenze-*-windows.zip

@@ -1,0 +1,1892 @@
+#include "MainComponent.h"
+#include "GuideKitData.h"
+#include "Parts.h"
+
+namespace
+{
+juce::String formatClock (double seconds)
+{
+    const double s = juce::jmax (0.0, seconds);
+    return juce::String::formatted ("%02d:%04.1f", (int) (s / 60.0), std::fmod (s, 60.0));
+}
+
+juce::String formatShort (double seconds)
+{
+    const int s = (int) juce::jmax (0.0, std::floor (seconds));
+    return juce::String::formatted ("%d:%02d", s / 60, s % 60);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings dialog content
+// ---------------------------------------------------------------------------------------------
+class SettingsPanel : public juce::Component,
+                      private juce::Timer
+{
+public:
+    explicit SettingsPanel (MainComponent& m) : owner (m)
+    {
+        auto& song = owner.getEngine().getSong();
+        titleEditor.setText (juce::String (song.title), false);
+        keyEditor.setText (juce::String (song.key), false);
+        bpmEditor.setText (juce::String (song.tempo.initialBpm(), 1), false);
+        offsetEditor.setText (juce::String (song.tempo.firstBarSeconds(), 3), false);
+        bpmEditor.setInputRestrictions (7, "0123456789.");
+        offsetEditor.setInputRestrictions (9, "0123456789.");
+
+        ltcChannelBox.addItem ("Off", 1);
+        for (int i = 1; i <= juce::jmax (2, owner.getEngine().getNumOutputChannels()); ++i)
+            ltcChannelBox.addItem ("Uscita " + juce::String (i), i + 1);
+        ltcChannelBox.setSelectedId (owner.settings.ltcChannel + 2, juce::dontSendNotification);
+
+        ltcRateBox.addItem ("24 fps", 1);
+        ltcRateBox.addItem ("25 fps", 2);
+        ltcRateBox.addItem ("29.97 fps DF", 3);
+        ltcRateBox.addItem ("30 fps", 4);
+        ltcRateBox.setSelectedId (owner.settings.ltcRateIndex + 1, juce::dontSendNotification);
+
+        auto setupSlider = [] (juce::Slider& s, double v)
+        {
+            s.setSliderStyle (juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 38, 18);
+            s.setRange (0.0, 1.0, 0.01);
+            s.setValue (v, juce::dontSendNotification);
+            s.setColour (juce::Slider::trackColourId, ui::col::accent);
+            s.setColour (juce::Slider::thumbColourId, ui::col::text);
+            s.setColour (juce::Slider::backgroundColourId, ui::col::line);
+            s.setColour (juce::Slider::textBoxTextColourId, ui::col::textDim);
+            s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        };
+        setupSlider (accentSlider, owner.settings.clickAccent);
+        setupSlider (quarterSlider, owner.settings.clickQuarter);
+        setupSlider (eighthSlider, owner.settings.clickEighth);
+        setupSlider (sixteenthSlider, owner.settings.clickSixteenth);
+
+        for (auto* c : std::initializer_list<juce::Component*> { &titleEditor, &keyEditor, &bpmEditor, &offsetEditor,
+                                                                &ltcChannelBox, &ltcRateBox, &accentSlider, &quarterSlider,
+                                                                &eighthSlider, &sixteenthSlider, &applyButton, &audioButton })
+            addAndMakeVisible (c);
+
+        for (auto* e : { &titleEditor, &keyEditor, &bpmEditor, &offsetEditor })
+        {
+            e->setColour (juce::TextEditor::backgroundColourId, ui::col::panelHi);
+            e->setColour (juce::TextEditor::textColourId, ui::col::text);
+            e->setColour (juce::TextEditor::outlineColourId, ui::col::line);
+            e->setColour (juce::TextEditor::focusedOutlineColourId, ui::col::accent);
+        }
+        for (auto* c : { &ltcChannelBox, &ltcRateBox })
+        {
+            c->setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
+            c->setColour (juce::ComboBox::outlineColourId, ui::col::line);
+            c->setColour (juce::ComboBox::textColourId, ui::col::text);
+        }
+
+        applyButton.setText ("APPLICA AL BRANO");
+        applyButton.onClick = [this]
+        {
+            auto& edited = owner.getEngine().songForEditing();
+            if (! owner.getEngine().isPlaying())
+            {
+                edited.title = titleEditor.getText().toStdString();
+                edited.key = keyEditor.getText().toStdString();
+                const double bpm = juce::jlimit (30.0, 300.0, bpmEditor.getText().getDoubleValue());
+                owner.applyTempo (bpm, juce::jmax (0.0, offsetEditor.getText().getDoubleValue()));
+            }
+            owner.repaint();
+        };
+        audioButton.setText ("IMPOSTAZIONI AUDIO...");
+        audioButton.onClick = [this] { owner.showAudioSettings(); };
+
+        ltcChannelBox.onChange = [this] { owner.settings.ltcChannel = ltcChannelBox.getSelectedId() - 2; owner.applyLtcSettings(); };
+        ltcRateBox.onChange = [this] { owner.settings.ltcRateIndex = ltcRateBox.getSelectedId() - 1; owner.applyLtcSettings(); };
+        auto clickChanged = [this]
+        {
+            owner.settings.clickAccent = (float) accentSlider.getValue();
+            owner.settings.clickQuarter = (float) quarterSlider.getValue();
+            owner.settings.clickEighth = (float) eighthSlider.getValue();
+            owner.settings.clickSixteenth = (float) sixteenthSlider.getValue();
+            owner.applyClickLevels();
+        };
+        for (auto* s : { &accentSlider, &quarterSlider, &eighthSlider, &sixteenthSlider })
+            s->onValueChange = clickChanged;
+
+        // ---- right column: key versions + leveller -----------------------------------------------
+        for (auto* c : std::initializer_list<juce::Component*> { &versionBox, &addVersionButton, &semitoneBox, &prepareButton,
+                                                                &deleteButton, &levellerButton, &targetSlider })
+            addAndMakeVisible (c);
+        for (auto* c : { &versionBox, &semitoneBox })
+        {
+            c->setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
+            c->setColour (juce::ComboBox::outlineColourId, ui::col::line);
+            c->setColour (juce::ComboBox::textColourId, ui::col::text);
+        }
+        refreshVersions();
+        versionBox.onChange = [this]
+        {
+            if (! owner.selectKeyVersion (versionBox.getSelectedId() - 2))
+                refreshVersions();
+        };
+
+        const auto baseKey = juce::String (song.key);
+        for (int st = -6; st <= 6; ++st)
+        {
+            if (st == 0) continue;
+            juce::String text = (st > 0 ? "+" : "") + juce::String (st);
+            if (baseKey.isNotEmpty()) text << "   ->   " << juce::String (pbc::transposeKeyName (song.key, st));
+            semitoneBox.addItem (text, st + 100);
+        }
+        semitoneBox.setSelectedId (102, juce::dontSendNotification);
+
+        addVersionButton.setText ("AGGIUNGI FILE IN ALTRA TONALITA'...");
+        addVersionButton.onClick = [this] { owner.addKeyVersionFromFiles(); };
+        prepareButton.setText ("PREPARA");
+        prepareButton.onClick = [this] { owner.startTranspose (semitoneBox.getSelectedId() - 100); refreshVersions(); };
+        deleteButton.setText ("ELIMINA VERSIONI TRASPOSTE");
+        deleteButton.onClick = [this] { owner.deleteGeneratedVersions(); refreshVersions(); };
+
+        levellerButton.setToggleable (true);
+        levellerButton.setOn (owner.settings.levellerOn);
+        levellerButton.setText (owner.settings.levellerOn ? "ATTIVO" : "SPENTO");
+        levellerButton.onClick = [this]
+        {
+            owner.settings.levellerOn = ! owner.settings.levellerOn;
+            levellerButton.setOn (owner.settings.levellerOn);
+            levellerButton.setText (owner.settings.levellerOn ? "ATTIVO" : "SPENTO");
+            owner.applyLeveller();
+        };
+        targetSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        targetSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 18);
+        targetSlider.setRange (-24.0, -12.0, 0.5);
+        targetSlider.setTextValueSuffix (" LUFS");
+        targetSlider.setValue (owner.settings.levellerTarget, juce::dontSendNotification);
+        targetSlider.setColour (juce::Slider::trackColourId, ui::col::accent);
+        targetSlider.setColour (juce::Slider::thumbColourId, ui::col::text);
+        targetSlider.setColour (juce::Slider::backgroundColourId, ui::col::line);
+        targetSlider.setColour (juce::Slider::textBoxTextColourId, ui::col::textDim);
+        targetSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        targetSlider.onValueChange = [this]
+        {
+            owner.settings.levellerTarget = (float) targetSlider.getValue();
+            owner.applyLeveller();
+        };
+
+        startTimerHz (4);
+        setSize (900, 520);
+    }
+
+    void refreshVersions()
+    {
+        const auto& song = owner.getEngine().getSong();
+        versionBox.clear (juce::dontSendNotification);
+        versionBox.addItem ("Originale" + (song.key.empty() ? juce::String() : "  (" + juce::String (song.key) + ")"), 1);
+        for (size_t i = 0; i < song.versions.size(); ++i)
+        {
+            const auto& v = song.versions[i];
+            juce::String text (v.key);
+            if (v.generated) text << "   (preparata " << (v.semitones > 0 ? "+" : "") << v.semitones << ")";
+            else text << "   (file)";
+            versionBox.addItem (text, (int) i + 2);
+        }
+        versionBox.setSelectedId (song.activeVersion + 2, juce::dontSendNotification);
+        lastVersionCount = (int) song.versions.size();
+        lastActive = song.activeVersion;
+    }
+
+    void timerCallback() override
+    {
+        const auto& song = owner.getEngine().getSong();
+        if ((int) song.versions.size() != lastVersionCount || song.activeVersion != lastActive)
+            refreshVersions();
+        const bool busy = owner.isTransposing();
+        prepareButton.setText (busy ? "IN CORSO..." : "PREPARA");
+        prepareButton.setEnabled (! busy && ! song.isEmpty());
+        addVersionButton.setEnabled (! song.isEmpty());
+        versionBox.setEnabled (! owner.getEngine().isPlaying());
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (ui::col::bg);
+        auto header = [&] (const juce::String& text, int y)
+        {
+            g.setColour (ui::col::accent);
+            g.setFont (ui::font (10.5f, true));
+            g.drawText (text, 20, y, leftW - 40, 14, juce::Justification::centredLeft, false);
+            g.setColour (ui::col::line);
+            g.fillRect (20, y + 17, leftW - 40, 1);
+        };
+        auto label = [&] (const juce::String& text, int y)
+        {
+            g.setColour (ui::col::textDim);
+            g.setFont (ui::font (12.0f));
+            g.drawText (text, 20, y, 140, 24, juce::Justification::centredLeft, false);
+        };
+
+        header ("BRANO", 16);
+        label ("Titolo", 40);
+        label ("Tonalita'", 70);
+        label ("BPM", 100);
+        label ("Inizio battuta 1 (s)", 130);
+
+        header ("TIMECODE (LTC)", 210);
+        label ("Uscita", 234);
+        label ("Frame rate", 264);
+
+        const int rx = 470;
+        auto headerR = [&] (const juce::String& text, int y)
+        {
+            g.setColour (ui::col::accent);
+            g.setFont (ui::font (10.5f, true));
+            g.drawText (text, rx, y, getWidth() - rx - 20, 14, juce::Justification::centredLeft, false);
+            g.setColour (ui::col::line);
+            g.fillRect (rx, y + 17, getWidth() - rx - 20, 1);
+        };
+        auto labelR = [&] (const juce::String& text, int y)
+        {
+            g.setColour (ui::col::textDim);
+            g.setFont (ui::font (12.0f));
+            g.drawText (text, rx, y, 100, 24, juce::Justification::centredLeft, false);
+        };
+        auto noteR = [&] (const juce::String& text, int y, int h)
+        {
+            g.setColour (ui::col::textDim.withAlpha (0.8f));
+            g.setFont (ui::font (11.0f));
+            g.drawFittedText (text, rx, y, getWidth() - rx - 20, h, juce::Justification::topLeft, 4);
+        };
+        g.setColour (ui::col::line);
+        g.fillRect (rx - 25, 16, 1, getHeight() - 32);
+
+        headerR ("TONALITA'", 16);
+        labelR ("Versione", 40);
+        labelR ("Trasponi", 112);
+        noteR ("Le versioni preparate vengono calcolate in background prima del culto: dal vivo il Mac "
+               "legge file normali. Batteria, click e guida restano originali; le voci mantengono il timbro. "
+               "Sono file FLAC in una cartella cache che puoi eliminare quando vuoi.", 184, 60);
+
+        headerR ("LEVELLER CLICK / GUIDA", 264);
+        labelR ("Leveller", 288);
+        labelR ("Target", 318);
+        noteR ("Guadagno fisso per brano, misurato all'import (LUFS integrati, picco max -1 dBTP). "
+               "Si applica alle tracce Click e Guida: clicca sul nome di una traccia nel mixer per cambiarne il tipo.", 352, 60);
+
+        header ("CLICK", 312);
+        label ("Accent", 336);
+        label ("1/4", 366);
+        label ("1/8", 396);
+        label ("1/16", 426);
+    }
+
+    void resized() override
+    {
+        const int x = 170, w = leftW - x - 20;
+        titleEditor.setBounds (x, 40, w, 24);
+        keyEditor.setBounds (x, 70, 80, 24);
+        bpmEditor.setBounds (x, 100, 80, 24);
+        offsetEditor.setBounds (x, 130, 80, 24);
+        applyButton.setBounds (x, 164, 170, 30);
+        ltcChannelBox.setBounds (x, 234, 150, 24);
+        ltcRateBox.setBounds (x, 264, 150, 24);
+        accentSlider.setBounds (x, 336, w, 24);
+        quarterSlider.setBounds (x, 366, w, 24);
+        eighthSlider.setBounds (x, 396, w, 24);
+        sixteenthSlider.setBounds (x, 426, w, 24);
+        audioButton.setBounds (20, getHeight() - 52, 210, 32);
+
+        const int rx = 470 + 100, rw = getWidth() - rx - 20;
+        versionBox.setBounds (rx, 40, rw, 24);
+        addVersionButton.setBounds (470, 72, getWidth() - 470 - 20, 28);
+        semitoneBox.setBounds (rx, 112, rw - 110, 24);
+        prepareButton.setBounds (rx + rw - 100, 110, 100, 28);
+        deleteButton.setBounds (470, 146, getWidth() - 470 - 20, 28);
+        levellerButton.setBounds (rx, 288, 90, 24);
+        targetSlider.setBounds (rx, 318, rw, 24);
+    }
+
+private:
+    MainComponent& owner;
+    juce::TextEditor titleEditor, keyEditor, bpmEditor, offsetEditor;
+    juce::ComboBox ltcChannelBox, ltcRateBox;
+    juce::Slider accentSlider, quarterSlider, eighthSlider, sixteenthSlider;
+    ui::IconButton applyButton, audioButton;
+    juce::ComboBox versionBox, semitoneBox;
+    ui::IconButton addVersionButton, prepareButton, deleteButton, levellerButton;
+    juce::Slider targetSlider;
+    int lastVersionCount = -1, lastActive = -2;
+    static constexpr int leftW = 445; // left column (song, LTC, click); right column from x = 470
+};
+} // namespace
+
+// ---------------------------------------------------------------------------------------------
+
+MainComponent::MainComponent()
+{
+    deviceManager.initialise (0, 64, nullptr, true); // opens every output the card has (built-in Mac: 2)
+    deviceManager.addChangeListener (this);
+    setWantsKeyboardFocus (true);
+
+    addAndMakeVisible (setlistPanel);
+    addAndMakeVisible (sectionBar);
+    addAndMakeVisible (timeline);
+    addAndMakeVisible (mixer);
+    for (auto* b : { &keyButton, &padButton, &rewindButton, &playButton, &fadeButton, &editButton, &menuButton,
+                     &followButton, &zoomOutButton, &zoomInButton, &fitButton })
+        addAndMakeVisible (b);
+
+    padButton.setToggleable (true);
+    padButton.setOnColour (juce::Colour (0xff8fb8ff));
+    keyButton.setToggleable (true);
+    keyButton.setOnColour (juce::Colour (0xffd4a72c)); // lit when the song is transposed
+    keyButton.onClick = [this] { showKeyMenu(); };
+    editButton.setToggleable (true);
+    editButton.setOnColour (ui::col::warn);
+    followButton.setToggleable (true);
+    followButton.setOn (true);
+    followButton.setFontSize (10.0f);
+    fitButton.setFontSize (10.0f);
+    zoomOutButton.setFontSize (14.0f);
+    zoomInButton.setFontSize (14.0f);
+
+    padButton.onClick = [this]
+    {
+        if (padButton.isOn() && ! engine.hasPad())
+        {
+            padButton.setOn (false);
+            choosePad(); // no pad yet: pick one first
+            return;
+        }
+        engine.setPadPlaying (padButton.isOn());
+    };
+    rewindButton.onClick = [this] { engine.stop(); repaint(); };
+    playButton.onClick = [this] { togglePlay(); };
+    fadeButton.setToggleable (true);
+    fadeButton.setOnColour (ui::col::warn);
+    fadeButton.onClick = [this]
+    {
+        if (juce::ModifierKeys::currentModifiers.isShiftDown())
+            engine.fadeOutAndStop (4.0);     // shift: fade everything and stop
+        else if (engine.isSequenceFaded())
+            engine.fadeInSequence();         // back where it is
+        else
+            engine.fadeOutSequence (4.0);    // the click goes on
+    };
+    editButton.onClick = [this] { timeline.setEditMode (editButton.isOn()); };
+    menuButton.onClick = [this] { showMenu(); };
+    followButton.onClick = [this] { timeline.setFollow (followButton.isOn()); };
+    zoomOutButton.onClick = [this] { timeline.zoomBy (1.0 / 1.4); };
+    zoomInButton.onClick = [this] { timeline.zoomBy (1.4); };
+    fitButton.onClick = [this] { timeline.zoomToFit(); };
+
+    mixer.onGuideChannel = [this] (int ch) { settings.guideChannel = ch; saveAppSettings(); };
+    mixer.onClickSubdivision = [this] (int i) { settings.clickSubdivision = i; applyClickLevels(); saveAppSettings(); };
+    timeline.onLoopsChanged = [this] { mixer.rebuild(); };
+    timeline.onAddLoops = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Loop (shaker, tamburello, percussioni...)", lastFolder,
+                                                       "*.wav;*.mp3;*.aif;*.aiff;*.flac;*.m4a");
+        juce::Component::SafePointer<MainComponent> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems, [safe] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr) return;
+            juce::StringArray msg;
+            for (const auto& f : fc.getResults())
+            {
+                const auto r = safe->engine.addLoopLane (f);
+                msg.add (f.getFileNameWithoutExtension() + ": " + r.message);
+                safe->lastFolder = f.getParentDirectory();
+            }
+            if (! msg.isEmpty()) safe->transientStatus = msg.joinIntoString ("  -  ");
+            safe->mixer.rebuild();
+            safe->timeline.resized();
+            safe->timeline.repaint();
+        });
+    };
+    sectionBar.onBlockClicked = [this] (int k)
+    {
+        if (engine.isPlaying())
+            engine.requestBlockJump (k);
+        else
+            engine.locateBlock (k);
+    };
+    sectionBar.onArrangementEdited = [this] { repaint (headerBounds()); };
+    timeline.onStructureChanged = [this]
+    {
+        engine.songForEditing().userEditedStructure = true; // the analysis won't overwrite it any more
+        sectionBar.repaint();
+    };
+    timeline.onGridChanged = [this] { sectionBar.songChanged(); repaint (headerBounds()); };
+
+    setlistPanel.onSongChosen = [this] (const juce::String& id) { loadSongById (id); };
+    setlistPanel.onImportMultitrack = [this] { chooseFiles(); };
+    setlistPanel.onNewEmptySong = [this] { askEmptySong(); };
+    setlistPanel.onSongRemovedFromLibrary = [this] (const juce::String& id)
+    {
+        if (id == currentSongId) currentSongId.clear();
+        if (id == queuedSongId) queuedSongId.clear();
+        analysisQueue.removeString (id);
+    };
+    setlistPanel.onSetlistSwitched = [this] { saveAppSettings(); };
+
+    library.loadAll();
+    loadAppSettings();
+
+    setSize (1440, 860);
+    startTimerHz (30);
+}
+
+MainComponent::~MainComponent()
+{
+    deviceManager.removeChangeListener (this);
+    stopTimer();
+    syncCurrentSong();
+    saveAppSettings();
+    modelDownload.reset();
+    analyzer.reset();
+    transposer.reset();
+    peakBuilder.reset();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layout and painting
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::resized()
+{
+    auto r = getLocalBounds();
+
+    // header buttons, right aligned
+    const int bh = 44, by = (headerH - bh) / 2;
+    int x = getWidth() - 12;
+    auto place = [&] (ui::IconButton& b, int w, int gapAfter)
+    {
+        x -= w;
+        b.setBounds (x, by, w, bh);
+        x -= gapAfter;
+    };
+    place (menuButton, 50, 8);
+    place (editButton, 66, 20);
+    place (fadeButton, 54, 8);
+    place (playButton, 86, 8);
+    place (rewindButton, 54, 8);
+    place (padButton, 66, 8);
+    place (keyButton, 96, 0);
+
+    r.removeFromTop (headerH);
+
+    auto footer = r.removeFromBottom (footerH);
+    int fx = footer.getRight() - 10;
+    auto fplace = [&] (ui::IconButton& b, int w)
+    {
+        fx -= w;
+        b.setBounds (fx, footer.getY() + 3, w, footer.getHeight() - 6);
+        fx -= 6;
+    };
+    fplace (fitButton, 64);
+    fplace (zoomInButton, 30);
+    fplace (zoomOutButton, 30);
+    fplace (followButton, 60);
+
+    setlistPanel.setBounds (r.removeFromLeft (SetlistPanel::preferredWidth));
+    sectionBar.setBounds (r.removeFromTop (SectionBar::preferredHeight));
+    mixer.setBounds (r.removeFromBottom (MixerComponent::preferredHeight));
+    timeline.setBounds (r);
+}
+
+void MainComponent::paint (juce::Graphics& g)
+{
+    g.fillAll (ui::col::bg);
+
+    const auto& song = engine.getSong();
+    const double t = engine.positionSeconds();
+
+    // header background
+    g.setColour (ui::col::panel);
+    g.fillRect (headerBounds());
+    g.setColour (ui::col::line);
+    g.fillRect (0, headerH - 1, getWidth(), 1);
+
+    // tempo block
+    const auto bpm = song.tempo.initialBpm();
+    const juce::String bpmText = std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String ((int) std::lround (bpm))
+                                                                         : juce::String (bpm, 1);
+    g.setColour (ui::col::text);
+    g.setFont (ui::font (24.0f, true));
+    g.drawText (bpmText, 12, 12, 78, 30, juce::Justification::centred, false);
+    g.setColour (ui::col::line);
+    g.fillRect (26, 43, 50, 1);
+    g.setColour (ui::col::textDim);
+    g.setFont (ui::font (14.0f, true));
+    g.drawText (juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator),
+                12, 47, 78, 20, juce::Justification::centred, false);
+
+    // clock block
+    const double bar = song.tempo.secondsToBar (t);
+    const int barInt = (int) std::floor (bar);
+    const int beat = (int) std::floor ((bar - barInt) * song.tempo.beatsPerBar()) + 1;
+    const double total = song.sections.empty() ? 0.0 : song.tempo.barToSeconds (song.totalBars());
+    const double startSec = song.sections.empty() ? 0.0 : song.tempo.barToSeconds (song.sections.front().startBar);
+
+    g.setColour (ui::col::panelHi);
+    g.fillRoundedRectangle (104.0f, 10.0f, 214.0f, 60.0f, 8.0f);
+    g.setColour (ui::col::text);
+    g.setFont (ui::mono (30.0f));
+    g.drawText (formatClock (t), 112, 12, 200, 34, juce::Justification::centredLeft, false);
+    g.setColour (ui::col::textDim);
+    g.setFont (ui::mono (11.5f));
+    g.drawText ("BAR " + juce::String (barInt + 1) + "." + juce::String (beat)
+                    + (total > 0.0 ? "   -" + formatShort (engine.remainingSeconds()) : juce::String()),
+                114, 47, 196, 16, juce::Justification::centredLeft, false);
+    juce::ignoreUnused (startSec);
+
+    // title block
+    const int titleX = 336;
+    const int titleRight = playButton.getX() > 0 ? keyButton.getX() - 16 : getWidth() - 400;
+    g.setColour (ui::col::text);
+    g.setFont (ui::font (21.0f, true));
+    const juce::String title = song.title.empty() ? juce::String ("Nessun brano") : juce::String (song.title);
+    g.drawText (title, titleX, 14, juce::jmax (80, titleRight - titleX), 28, juce::Justification::centredLeft, true);
+
+    g.setColour (ui::col::textDim);
+    g.setFont (ui::font (12.5f));
+    juce::String sub;
+    if (! song.currentKey().empty())
+    {
+        sub << juce::String (song.currentKey());
+        if (song.activeVersion >= 0)
+        {
+            const auto& v = song.versions[(size_t) song.activeVersion];
+            sub << (v.generated ? juce::String (" (trasposta ") + (v.semitones > 0 ? "+" : "") + juce::String (v.semitones) + ")"
+                                : juce::String (" (versione)"));
+        }
+        sub << "   -   ";
+    }
+    sub << bpmText << " BPM";
+    if (song.isEmpty()) sub << "   -   canzone vuota (click e pad)";
+    else sub << "   -   " << juce::String (engine.numStems()) << " tracce";
+    g.drawText (sub, titleX, 44, juce::jmax (80, titleRight - titleX), 18, juce::Justification::centredLeft, true);
+
+    // live indicator
+    if (engine.isPlaying())
+    {
+        g.setColour (engine.isFading() ? ui::col::warn : ui::col::accent);
+        g.fillEllipse (titleX, 66.0f, 6.0f, 6.0f);
+    }
+
+    // footer
+    const auto fb = footerBounds();
+    g.setColour (ui::col::panel);
+    g.fillRect (fb);
+    g.setColour (ui::col::line);
+    g.fillRect (fb.getX(), fb.getY(), fb.getWidth(), 1);
+    g.setColour (ui::col::textDim);
+    g.setFont (ui::font (11.0f));
+    auto status = engine.statusMessage();
+    if (transposer != nullptr)
+        status = transposeLabel + ": " + juce::String (juce::roundToInt (transposer->progress() * 100.0f)) + "%";
+    else if (analyzer != nullptr)
+    {
+        const auto* ls = library.findSong (analyzer->songId());
+        status = "Analisi " + (ls != nullptr ? juce::String (ls->song.title) : juce::String()) + ": " + analyzer->stage() + "  "
+               + juce::String (juce::roundToInt (analyzer->progress() * 100.0f)) + "%";
+    }
+    else if (modelDownload != nullptr)
+        status = "Download del modello per la guida...";
+    else if (status.isEmpty())
+        status = transientStatus;
+    g.drawText (engine.deviceDescription() + (status.isNotEmpty() ? "     -     " + status : juce::String()),
+                fb.getX() + 12, fb.getY(), fb.getWidth() - 320, fb.getHeight(), juce::Justification::centredLeft, true);
+}
+
+bool MainComponent::keyPressed (const juce::KeyPress& k)
+{
+    if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'Z' || k.getKeyCode() == 'z'))
+    {
+        if (k.getModifiers().isShiftDown()) redo(); else undo();
+        return true;
+    }
+    if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'Y' || k.getKeyCode() == 'y'))
+    {
+        redo();
+        return true;
+    }
+    if (timeline.isEditMode() && (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey))
+        return timeline.deleteSelectedSection();
+
+    if (k == juce::KeyPress::spaceKey)
+    {
+        togglePlay();
+        return true;
+    }
+    if (k == juce::KeyPress::homeKey)
+    {
+        engine.stop();
+        return true;
+    }
+
+    if (k.getKeyCode() == juce::KeyPress::pageDownKey) { queueRelative (+1); return true; }
+    if (k.getKeyCode() == juce::KeyPress::pageUpKey)   { queueRelative (-1); return true; }
+    if (timeline.isEditMode() && (k.getKeyCode() == juce::KeyPress::leftKey || k.getKeyCode() == juce::KeyPress::rightKey))
+    {
+        // nudge the grid: 10 ms, 1 ms with shift
+        const double step = k.getModifiers().isShiftDown() ? 0.001 : 0.010;
+        timeline.nudgeGrid (k.getKeyCode() == juce::KeyPress::rightKey ? step : -step);
+        return true;
+    }
+
+    const auto c = k.getTextCharacter();
+    if ((c == 'l' || c == 'L') && ! k.getModifiers().isCommandDown())
+    {
+        engine.toggleBlockLoop (engine.currentBlock()); // loop on/off for the block being played
+        return true;
+    }
+    if (timeline.isEditMode() && (c == 'p' || c == 'P') && ! k.getModifiers().isCommandDown())
+    {
+        timeline.addPartAtPlayhead();
+        return true;
+    }
+    if (c >= '1' && c <= '9' && ! k.getModifiers().isAnyModifierKeyDown())
+    {
+        const int index = (int) (c - '1'); // block of the arrangement
+        if ((size_t) index < engine.playBlocks().size())
+        {
+            if (engine.isPlaying())
+                engine.requestBlockJump (index);
+            else
+                engine.locateBlock (index);
+        }
+        return true;
+    }
+    return false;
+}
+
+void MainComponent::togglePlay()
+{
+    if (engine.isPlaying())
+        engine.pause();
+    else
+        engine.play();
+}
+
+void MainComponent::timerCallback()
+{
+    engine.housekeeping();
+
+    if (! engine.isPlaying())
+    {
+        if (queuedSongId.isNotEmpty())
+        {
+            const auto q = queuedSongId;
+            queuedSongId.clear();
+            loadSongById (q);
+        }
+        if (pendingAnalysis != nullptr)
+        {
+            auto r = std::move (pendingAnalysis);
+            onAnalysisDone (std::move (*r));
+        }
+    }
+    if (autosaveTicks % 6 == 0)
+        trackUndo();
+    if (! engine.isPlaying() && pendingKeyVersion != -2)
+    {
+        const int v = pendingKeyVersion;
+        pendingKeyVersion = -2;
+        selectKeyVersion (v);
+    }
+    updateKeyButton();
+    fadeButton.setOn (engine.isSequenceFaded());
+    if (engine.generatedGuideActive() != lastGuideStrip) // arrangement on/off: the generated guide strip comes and goes
+    {
+        lastGuideStrip = engine.generatedGuideActive();
+        mixer.rebuild();
+    }
+    if (++autosaveTicks >= 30) // about once a second: save what changed (title, mixer, structure...)
+    {
+        autosaveTicks = 0;
+        syncCurrentSong();
+        saveAppSettings();
+    }
+    setlistPanel.setCurrent (currentSongId, queuedSongId);
+    timeline.tick();
+    sectionBar.tick();
+    mixer.tick();
+
+    playButton.setIcon (engine.isPlaying() ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
+    playButton.setOn (engine.isPlaying());
+
+    const double t = engine.positionSeconds();
+    const juce::String key = formatClock (t) + (engine.isPlaying() ? "|p" : "|s") + (engine.isFading() ? "|f" : "|n");
+    if (key != lastHeaderKey)
+    {
+        lastHeaderKey = key;
+        repaint (headerBounds());
+    }
+
+    const juce::String footerKey = engine.statusMessage() + engine.deviceDescription() + transientStatus
+        + (transposer != nullptr ? juce::String (juce::roundToInt (transposer->progress() * 100.0f)) : juce::String())
+        + (analyzer != nullptr ? analyzer->stage() + juce::String (juce::roundToInt (analyzer->progress() * 100.0f)) : juce::String())
+        + (modelDownload != nullptr ? "dl" : "");
+    if (footerKey != lastFooterKey)
+    {
+        lastFooterKey = footerKey;
+        repaint (footerBounds());
+    }
+
+    // keep the keyboard shortcuts working unless a dialog / text field has the focus
+    if (juce::Component::getCurrentlyModalComponent() == nullptr && ! hasKeyboardFocus (true))
+        if (auto* peer = getPeer())
+            if (peer->isFocused())
+                grabKeyboardFocus();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Menu and dialogs
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::showMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (30, juce::String ("Annulla") + "    (" + juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons() + ")", ! undoStack.empty() || changing);
+    m.addItem (31, juce::String ("Ripeti") + "    (" + juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0).getTextDescriptionWithIcons() + ")", ! redoStack.empty());
+    m.addSeparator();
+    m.addItem (1, "Importa multitraccia...");
+    m.addItem (2, "Canzone vuota...");
+    m.addItem (3, "Carica pad...");
+    m.addSeparator();
+    const bool hasSong = currentSongId.isNotEmpty() && ! engine.getSong().isEmpty();
+    m.addItem (6, "Rianalizza griglia (click) e struttura (guida)", hasSong && analyzer == nullptr);
+    juce::PopupMenu lang;
+    for (auto [id, code, name] : { std::tuple<int, const char*, const char*> { 20, "auto", "Automatica" },
+                                   { 21, "en", "Inglese" }, { 22, "it", "Italiano" } })
+        lang.addItem (id, name, true, settings.guideLanguage == code);
+    m.addSubMenu ("Lingua della guida", lang);
+    if (! GuideAnalyzer::speechRecognitionAvailable())
+        m.addItem (7, "Riconoscimento guida non incluso in questa build", false);
+    else if (GuideAnalyzer::defaultModelFile().existsAsFile())
+        m.addItem (7, "Modello per la guida: installato", false, true);
+    else
+        m.addItem (7, "Scarica modello per la guida (" + juce::String (GuideAnalyzer::modelSizeMB) + " MB)...", modelDownload == nullptr);
+    m.addSeparator();
+    m.addItem (9, "Uscite: ogni traccia mono su un'uscita (1, 2, 3...)", hasSong);
+    m.addSeparator();
+    m.addItem (40, "Kit voce guida (cartella dei tuoi annunci)..." + juce::String (engine.hasGuideKit() ? "   - " + juce::String (engine.guideKitCues().size()) + " annunci" : juce::String()));
+    m.addItem (41, "Guida generata in questa canzone", currentSongId.isNotEmpty(), engine.getSong().generatedGuide);
+    m.addItem (4, "Impostazioni...");
+    m.addItem (5, "Impostazioni audio...");
+    m.addItem (8, "Apri cartella libreria");
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (menuButton), [this] (int r)
+    {
+        switch (r)
+        {
+            case 1: chooseFiles(); break;
+            case 2: askEmptySong(); break;
+            case 3: choosePad(); break;
+            case 4: showSettings(); break;
+            case 5: showAudioSettings(); break;
+            case 6:
+            {
+                if (! engine.getSong().userEditedStructure) { startAnalysis (currentSongId, true); break; }
+                auto opts = juce::MessageBoxOptions().withTitle ("Rianalizza")
+                                .withMessage ("Hai gia' modificato la struttura di questa canzone. Vuoi sostituirla con quella letta dalla guida?")
+                                .withButton ("Sostituisci").withButton ("Solo la griglia").withButton ("Annulla")
+                                .withAssociatedComponent (this);
+                juce::AlertWindow::showAsync (opts, [this] (int b)
+                {
+                    if (b == 1) engine.songForEditing().userEditedStructure = false;
+                    if (b == 1 || b == 2) startAnalysis (currentSongId, true);
+                });
+                break;
+            }
+            case 7: downloadModel(); break;
+            case 30: undo(); break;
+            case 40: chooseGuideKit(); break;
+            case 41:
+                engine.setGeneratedGuide (! engine.getSong().generatedGuide);
+                mixer.rebuild();
+                if (engine.getSong().generatedGuide && ! engine.hasGuideKit())
+                    chooseGuideKit();
+                break;
+            case 9:
+            {
+                const int numOut = engine.getNumOutputChannels();
+                for (int i = 0; i < engine.numStems(); ++i)
+                    engine.setStemMonoOutput (i, i % juce::jmax (1, numOut));
+                mixer.rebuild();
+                transientStatus = juce::String (engine.numStems()) + " tracce mono sulle uscite 1-" + juce::String (juce::jmin (engine.numStems(), numOut))
+                                + (engine.numStems() > numOut ? " (la scheda ha solo " + juce::String (numOut) + " uscite: alcune condivise)" : juce::String());
+                break;
+            }
+            case 31: redo(); break;
+            case 8: library.rootFolder().startAsProcess(); break;
+            case 20: settings.guideLanguage = "auto"; break;
+            case 21: settings.guideLanguage = "en"; break;
+            case 22: settings.guideLanguage = "it"; break;
+            default: break;
+        }
+    });
+}
+
+void MainComponent::showSettings()
+{
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned (new SettingsPanel (*this));
+    o.dialogTitle = "Impostazioni";
+    o.componentToCentreAround = this;
+    o.dialogBackgroundColour = ui::col::bg;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    o.launchAsync();
+}
+
+void MainComponent::showAudioSettings()
+{
+    auto* selector = new juce::AudioDeviceSelectorComponent (deviceManager, 0, 0, 2, 64, false, false, true, false);
+    selector->setSize (520, 460);
+
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned (selector);
+    o.dialogTitle = "Impostazioni audio";
+    o.componentToCentreAround = this;
+    o.dialogBackgroundColour = ui::col::bg;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    o.launchAsync();
+}
+
+void MainComponent::chooseFiles()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Scegli le tracce (WAV, MP3, FLAC, AIFF)", lastFolder, "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.m4a");
+    const auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                            | juce::FileBrowserComponent::canSelectMultipleItems;
+
+    chooser->launchAsync (chooserFlags, [this] (const juce::FileChooser& fc)
+    {
+        const auto files = fc.getResults();
+        if (! files.isEmpty())
+        {
+            lastFolder = files.getReference (0).getParentDirectory();
+            askSongDetails (files);
+        }
+    });
+}
+
+void MainComponent::askSongDetails (const juce::Array<juce::File>& files)
+{
+    auto* w = new juce::AlertWindow ("Nuovo brano",
+                                     "BPM e battuta 1 vengono dalla traccia click, la struttura dalla guida: poi puoi allineare e modificare tutto in EDIT.\n"
+                                     "Il BPM qui serve solo se il multitraccia non ha il click.",
+                                     juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("title", lastFolder.getFileName(), "Titolo:");
+    w->addTextEditor ("key", "", "Tonalita' (facoltativa):");
+    w->addTextEditor ("bpm", "", "BPM se non c'e' il click:");
+    w->addButton ("Apri", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    w->enterModalState (true,
+                        juce::ModalCallbackFunction::create ([this, w, files] (int result)
+                        {
+                            if (result == 1)
+                            {
+                                loadSongFromFiles (files, w->getTextEditorContents ("title"),
+                                                   w->getTextEditorContents ("bpm").getDoubleValue(), 0.0,
+                                                   w->getTextEditorContents ("key").trim());
+                            }
+                        }),
+                        true);
+}
+
+void MainComponent::askEmptySong()
+{
+    auto* w = new juce::AlertWindow ("Canzone vuota", "Solo BPM, click e pad: dai un nome al brano che devi suonare.",
+                                     juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("title", "Nuovo brano", "Titolo:");
+    w->addTextEditor ("bpm", juce::String (settings.lastBpm), "BPM:");
+    w->addButton ("Crea", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    w->enterModalState (true,
+                        juce::ModalCallbackFunction::create ([this, w] (int result)
+                        {
+                            if (result == 1)
+                                loadEmptySong (w->getTextEditorContents ("title"),
+                                               w->getTextEditorContents ("bpm").getDoubleValue());
+                        }),
+                        true);
+}
+
+void MainComponent::choosePad()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Scegli il pad (loop WAV, MP3, FLAC)", lastFolder, "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.m4a");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+    {
+        const auto file = fc.getResult();
+        if (! file.existsAsFile())
+            return;
+
+        lastFolder = file.getParentDirectory();
+        const auto result = engine.loadPad (file);
+        if (result.ok)
+        {
+            padButton.setOn (true);
+            engine.setPadPlaying (true);
+        }
+        repaint (footerBounds());
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loading songs
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::buildDefaultSections (pbc::Song& song)
+{
+    // Placeholder structure until the user (or the guide) decides: whatever comes before bar 1 is a
+    // count-in, then 8-bar blocks named after a typical order. Fix them in EDIT mode.
+    song.sections.clear();
+    const int first = (int) std::floor (song.tempo.secondsToBar (0.0) + 1e-6);
+    const int last = juce::jmax (first + 1, (int) std::ceil (song.tempo.secondsToBar (juce::jmax (1.0, song.lengthSeconds)) - 1e-6));
+
+    if (first < 0)
+    {
+        pbc::Section s;
+        s.startBar = first;
+        s.lengthBars = -first;
+        song.sections.push_back (s);
+    }
+    for (int bar = juce::jmax (0, first); bar < last; bar += 8)
+    {
+        pbc::Section s;
+        s.startBar = bar;
+        s.lengthBars = juce::jmin (8, last - bar);
+        song.sections.push_back (s);
+    }
+    const int firstMain = first < 0 ? 1 : 0;
+    const int numMain = (int) song.sections.size() - firstMain;
+    if (first < 0)
+        pbc::setSectionPart (song, 0, pbc::CountIn);
+    for (int i = 0; i < numMain; ++i)
+        pbc::setSectionPart (song, firstMain + i, pbc::guessedPartForIndex (i, numMain));
+}
+
+juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
+                                               double bpm, double firstBarSeconds, const juce::String& key)
+{
+    bpm = juce::jlimit (30.0, 300.0, bpm > 0.0 ? bpm : 120.0);
+    firstBarSeconds = juce::jmax (0.0, firstBarSeconds);
+
+    pbc::Song song;
+    song.title = (title.trim().isEmpty() ? juce::String ("Nuovo brano") : title.trim()).toStdString();
+    song.tempo = pbc::TempoMap (bpm, { 4, 4 }, firstBarSeconds);
+    song.key = key.toStdString();
+
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    for (const auto& f : files)
+    {
+        pbc::Track t;
+        t.name = f.getFileNameWithoutExtension().toStdString();
+        t.file = f.getFullPathName().toStdString();
+        t.outputPair = 0; // all stems to outputs 1-2 until routed in the mixer (saved with the song)
+        t.role = (int) pbc::guessTrackRole (t.name); // click / guide / drums / vocals / music
+        song.tracks.push_back (t);
+
+        if (std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (f) })
+            song.lengthSeconds = juce::jmax (song.lengthSeconds, (double) r->lengthInSamples / r->sampleRate);
+    }
+    // stems in a sensible order: click and guide first (like the original app)
+    std::stable_sort (song.tracks.begin(), song.tracks.end(), [] (const pbc::Track& x, const pbc::Track& y)
+    {
+        auto rank = [] (int role) { return role == (int) pbc::TrackRole::Click ? 0 : role == (int) pbc::TrackRole::Guide ? 1 : 2; };
+        return rank (x.role) < rank (y.role);
+    });
+    buildDefaultSections (song);
+
+    const auto id = addToLibrary (song);
+    loadSongById (id);
+    startAnalysis (id);
+    return id;
+}
+
+void MainComponent::loadEmptySong (const juce::String& title, double bpm)
+{
+    bpm = juce::jlimit (30.0, 300.0, bpm > 0.0 ? bpm : 100.0);
+    settings.lastBpm = bpm;
+
+    pbc::Song song;
+    song.title = (title.trim().isEmpty() ? juce::String ("Nuova canzone") : title.trim()).toStdString();
+    song.tempo = pbc::TempoMap (bpm, { 4, 4 }, 0.0);
+    song.analysed = true; // no tracks: click, pad and the generated guide
+    song.generatedGuide = true;
+    loadSongById (addToLibrary (song));
+}
+
+juce::String MainComponent::addToLibrary (const pbc::Song& song)
+{
+    const auto id = library.addSong (song);
+    if (auto* sl = library.findSetlist (setlistPanel.currentSetlistId()))
+    {
+        sl->songIds.add (id);
+        library.saveSetlist (*sl);
+    }
+    setlistPanel.refresh();
+    return id;
+}
+
+void MainComponent::syncCurrentSong()
+{
+    if (currentSongId.isNotEmpty() && library.findSong (currentSongId) != nullptr)
+        if (library.updateSong (currentSongId, engine.getSong()))
+            setlistPanel.refresh(); // title / key / BPM may have changed
+}
+
+void MainComponent::loadSongById (const juce::String& id)
+{
+    auto* ls = library.findSong (id);
+    if (ls == nullptr)
+        return;
+    if (id == currentSongId)
+    {
+        queuedSongId.clear();
+        return;
+    }
+    if (engine.isPlaying())
+    {
+        queuedSongId = id; // loads as soon as the current song stops
+        transientStatus = "Prossima: " + juce::String (ls->song.title) + " (parte quando fermi)";
+        setlistPanel.setCurrent (currentSongId, queuedSongId);
+        return;
+    }
+
+    syncCurrentSong();
+    pendingAnalysis.reset();
+    peakBuilder.reset();
+
+    const pbc::Song song = ls->song;
+    const auto result = engine.loadSong (song, lastFolder);
+    currentSongId = id;
+    queuedSongId.clear();
+    ++songSerial;
+    transientStatus = result.ok ? juce::String() : result.message;
+    engine.setClickEnabled (song.isEmpty()); // multitracks carry their own click: opt in from the mixer
+    afterSongLoaded (result.message, result.ok, song.isEmpty());
+    timeline.setClickOnsets (clickOnsets.count (id) ? clickOnsets[id] : std::vector<double>());
+    timeline.zoomToFit();
+    resetUndo();
+    mixer.rebuild(); // the generated guide strip depends on the song
+    if (result.ok && ! song.isEmpty())
+        startPeaks (engine.getSong());
+    setlistPanel.setCurrent (currentSongId, queuedSongId);
+    saveAppSettings();
+
+    if (! song.analysed && ! song.isEmpty())
+        startAnalysis (id);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Undo / redo
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::resetUndo()
+{
+    undoStack.clear();
+    redoStack.clear();
+    stableJson = liveJson = Library::songToJson (engine.getSong());
+    changing = false;
+}
+
+void MainComponent::trackUndo()
+{
+    if (currentSongId.isEmpty())
+        return;
+    const auto json = Library::songToJson (engine.getSong());
+    const auto now = juce::Time::getMillisecondCounter();
+    if (json != liveJson)
+    {
+        if (! changing) // first change after a quiet moment: the state before it is one undo step
+        {
+            undoStack.push_back (stableJson);
+            if (undoStack.size() > 200) undoStack.erase (undoStack.begin());
+            redoStack.clear();
+            changing = true;
+        }
+        liveJson = json;
+        lastChangeMs = now;
+    }
+    else if (changing && now - lastChangeMs > 700)
+    {
+        changing = false;
+        stableJson = liveJson;
+    }
+}
+
+void MainComponent::restoreSnapshot (const juce::String& json)
+{
+    const auto restored = Library::songFromVar (juce::JSON::parse (json));
+    const auto& cur = engine.getSong();
+
+    // same audio files and key version: replaced in place (also while playing, unless the grid changes)
+    bool sameAudio = restored.tracks.size() == cur.tracks.size() && restored.activeVersion == cur.activeVersion
+                     && restored.versions.size() == cur.versions.size();
+    for (size_t i = 0; sameAudio && i < cur.tracks.size(); ++i)
+        sameAudio = restored.tracks[i].file == cur.tracks[i].file && restored.tracks[i].active == cur.tracks[i].active
+                 && restored.fileForTrack (i) == cur.fileForTrack (i);
+
+    bool sameLoops = restored.loopLanes.size() == cur.loopLanes.size();
+    for (size_t i = 0; sameLoops && i < cur.loopLanes.size(); ++i)
+        sameLoops = restored.loopLanes[i].file == cur.loopLanes[i].file;
+
+    if (sameAudio)
+    {
+        engine.songForEditing() = restored;
+        if (! sameLoops) engine.prepareLoops();
+        engine.notifyStructureChanged();
+        engine.reapplyMixFromSong();
+        mixer.rebuild();
+        timeline.repaint();
+        sectionBar.songChanged();
+    }
+    else
+    {
+        const auto result = engine.loadSong (restored, lastFolder);
+        ++songSerial;
+        afterSongLoaded (result.message, result.ok, restored.isEmpty());
+        if (result.ok && ! restored.isEmpty())
+            startPeaks (engine.getSong());
+    }
+    stableJson = liveJson = Library::songToJson (engine.getSong());
+    changing = false;
+    syncCurrentSong();
+    repaint();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transpose button
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::updateKeyButton()
+{
+    const auto& song = engine.getSong();
+    juce::String text;
+    if (transposer != nullptr && transposeSongId == currentSongId)
+        text = juce::String (juce::roundToInt (transposer->progress() * 100.0f)) + "%";
+    else if (song.activeVersion >= 0 && song.versions[(size_t) song.activeVersion].generated)
+    {
+        const int st = song.versions[(size_t) song.activeVersion].semitones;
+        text = (song.currentKey().empty() ? juce::String ("TONO") : juce::String (song.currentKey()))
+             + "  " + (st > 0 ? "+" : "") + juce::String (st);
+    }
+    else
+        text = song.currentKey().empty() ? juce::String ("TONO") : "TONO " + juce::String (song.currentKey());
+    keyButton.setText (text);
+    keyButton.setOn (song.activeVersion >= 0);
+    keyButton.setEnabled (! song.isEmpty() && currentSongId.isNotEmpty());
+}
+
+void MainComponent::showKeyMenu()
+{
+    const auto& song = engine.getSong();
+    if (song.isEmpty())
+        return;
+    const juce::String original (song.key);
+    const bool busy = transposer != nullptr;
+
+    juce::PopupMenu m;
+    m.addSectionHeader ("TONALITA'");
+    m.addItem (1, (original.isEmpty() ? juce::String ("Originale") : original + "   (originale)"), true, song.activeVersion < 0);
+    for (size_t i = 0; i < song.versions.size(); ++i)
+    {
+        const auto& v = song.versions[i];
+        juce::String t (v.key);
+        t << (v.generated ? juce::String ("   (") + (v.semitones > 0 ? "+" : "") + juce::String (v.semitones) + ")" : juce::String ("   (file)"));
+        m.addItem (10 + (int) i, t, true, song.activeVersion == (int) i);
+    }
+
+    m.addSeparator();
+    m.addSectionHeader (busy ? "TRASPONI  (in preparazione: " + juce::String (juce::roundToInt (transposer->progress() * 100.0f)) + "%)"
+                             : juce::String ("TRASPONI  (si prepara in 1-3 minuti, poi suona come un file normale)"));
+    auto addSt = [&] (int st)
+    {
+        juce::String t = (st > 0 ? "+" : "") + juce::String (st);
+        if (original.isNotEmpty()) t << "    " << juce::String (pbc::transposeKeyName (song.key, st));
+        bool ready = false;
+        for (const auto& v : song.versions) if (v.generated && v.semitones == st) ready = true;
+        if (ready) t << "    - pronta";
+        m.addItem (100 + st, t, ready || ! busy);
+    };
+    for (int st = 1; st <= 6; ++st) addSt (st);
+    m.addSeparator();
+    for (int st = -1; st >= -6; --st) addSt (st);
+
+    bool anyGenerated = false;
+    for (const auto& v : song.versions) anyGenerated |= v.generated;
+    m.addSeparator();
+    if (busy) m.addItem (3, "Annulla la preparazione");
+    m.addItem (2, "Elimina versioni trasposte (libera spazio)", anyGenerated && ! engine.isPlaying());
+
+    juce::Component::SafePointer<MainComponent> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (keyButton), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& self = *safe;
+        const auto& s = self.engine.getSong();
+        if (r == 1) self.selectKeyVersion (-1);
+        else if (r == 2) self.deleteGeneratedVersions();
+        else if (r == 3) { self.transposer.reset(); self.transposeLabel.clear(); self.autoSelectSongId.clear(); self.transientStatus = "Preparazione annullata"; }
+        else if (r >= 10 && r < 50) self.selectKeyVersion (r - 10);
+        else if (r >= 94 && r <= 106)
+        {
+            const int st = r - 100;
+            for (size_t i = 0; i < s.versions.size(); ++i)
+                if (s.versions[i].generated && s.versions[i].semitones == st)
+                {
+                    self.selectKeyVersion ((int) i);
+                    return;
+                }
+            self.autoSelectSongId = self.currentSongId;
+            self.autoSelectSemitones = st;
+            self.startTranspose (st);
+        }
+    });
+}
+
+void MainComponent::undo()
+{
+    trackUndo();
+    if (changing) { changing = false; stableJson = liveJson; }
+    if (undoStack.empty())
+    {
+        transientStatus = "Niente da annullare";
+        return;
+    }
+    const auto target = undoStack.back();
+    const auto& tempoNow = engine.getSong().tempo;
+    const auto tempoThen = Library::songFromVar (juce::JSON::parse (target)).tempo;
+    if (engine.isPlaying() && (std::abs (tempoNow.initialBpm() - tempoThen.initialBpm()) > 1e-9
+                               || std::abs (tempoNow.firstBarSeconds() - tempoThen.firstBarSeconds()) > 1e-9))
+    {
+        transientStatus = "Ferma la riproduzione per annullare una modifica della griglia";
+        return;
+    }
+    undoStack.pop_back();
+    redoStack.push_back (stableJson);
+    restoreSnapshot (target);
+    transientStatus = "Annullato";
+}
+
+void MainComponent::redo()
+{
+    trackUndo();
+    if (changing) { changing = false; stableJson = liveJson; }
+    if (redoStack.empty())
+    {
+        transientStatus = "Niente da ripetere";
+        return;
+    }
+    const auto target = redoStack.back();
+    if (engine.isPlaying())
+    {
+        const auto tempoThen = Library::songFromVar (juce::JSON::parse (target)).tempo;
+        if (std::abs (engine.getSong().tempo.firstBarSeconds() - tempoThen.firstBarSeconds()) > 1e-9
+            || std::abs (engine.getSong().tempo.initialBpm() - tempoThen.initialBpm()) > 1e-9)
+        {
+            transientStatus = "Ferma la riproduzione per ripetere una modifica della griglia";
+            return;
+        }
+    }
+    redoStack.pop_back();
+    undoStack.push_back (stableJson);
+    restoreSnapshot (target);
+    transientStatus = "Ripetuto";
+}
+
+void MainComponent::chooseGuideKit()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Cartella con gli annunci (Intro, Strofa, Coro, Bridge, 1, 2, 3, 4...)",
+                                                   settings.guideKitFolder.isNotEmpty() ? juce::File (settings.guideKitFolder) : lastFolder);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [safe] (const juce::FileChooser& fc)
+    {
+        if (safe == nullptr || fc.getResult() == juce::File()) return;
+        auto& self = *safe;
+        const auto folder = fc.getResult().isDirectory() ? fc.getResult() : fc.getResult().getParentDirectory();
+        const auto r = self.engine.loadGuideKit (folder);
+        self.transientStatus = "Kit guida: " + r.message + (r.ok ? " (" + self.engine.guideKitCues().joinIntoString (", ") + ")" : juce::String());
+        if (r.ok)
+        {
+            self.settings.guideKitFolder = folder.getFullPathName();
+            self.saveAppSettings();
+        }
+        self.mixer.rebuild();
+    });
+}
+
+void MainComponent::queueRelative (int direction)
+{
+    const auto from = queuedSongId.isNotEmpty() ? queuedSongId : currentSongId;
+    const auto next = setlistPanel.nextSongInSetlist (from, direction);
+    if (next.isNotEmpty())
+        loadSongById (next);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Analysis: grid from the click, structure from the guide
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::startAnalysis (const juce::String& songId, bool force)
+{
+    auto* ls = library.findSong (songId);
+    if (ls == nullptr || ls->song.isEmpty())
+        return;
+    if (songId == currentSongId)
+        syncCurrentSong();
+    if (force)
+        ls->song.analysed = false;
+    if (ls->song.analysed)
+        return;
+    if (analyzer != nullptr)
+    {
+        analysisQueue.addIfNotAlreadyThere (songId);
+        return;
+    }
+
+    juce::File click, guide;
+    const auto& song = ls->song;
+    for (size_t i = 0; i < song.tracks.size(); ++i)
+    {
+        const auto role = (pbc::TrackRole) song.tracks[i].role;
+        const juce::File f (juce::String (song.tracks[i].file)); // the original key
+        if (role == pbc::TrackRole::Click && ! click.existsAsFile()) click = f;
+        if (role == pbc::TrackRole::Guide && ! guide.existsAsFile()) guide = f;
+    }
+
+    juce::Component::SafePointer<MainComponent> safe (this);
+    analyzer = std::make_unique<GuideAnalyzer> (songId, click, guide, GuideAnalyzer::defaultModelFile(), settings.guideLanguage,
+                                                [safe] (GuideAnalyzer::Result r)
+    {
+        juce::MessageManager::callAsync ([safe, r = std::move (r)]() mutable
+        {
+            if (safe != nullptr)
+                safe->onAnalysisDone (std::move (r));
+        });
+    });
+    analyzer->startThread (juce::Thread::Priority::low);
+}
+
+juce::String MainComponent::applyAnalysisToSong (pbc::Song& song, const GuideAnalyzer::Result& r)
+{
+    juce::StringArray msg;
+    if (r.gridOk)
+    {
+        song.tempo = pbc::tempoMapFromGrid (r.grid);
+        juce::String g = "griglia dal click " + juce::String (r.grid.bpm, 1) + " BPM "
+                       + juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator);
+        if (! r.grid.changes.empty()) g << " (" << (int) r.grid.changes.size() << " cambi di tempo)";
+        if (! r.grid.accentFound) g << " - battuta 1 da verificare";
+        msg.add (g);
+    }
+
+    bool structured = false;
+    if (! song.userEditedStructure)
+    {
+        if (r.transcribed)
+        {
+            const auto marks = pbc::cueMarksFromWords (r.words, song.tempo);
+            structured = pbc::applyCueStructure (song, marks);
+            msg.add (structured ? "struttura dalla guida: " + juce::String ((int) song.sections.size()) + " parti"
+                                : juce::String ("nessuna parte riconosciuta nella guida"));
+        }
+        if (! structured)
+            buildDefaultSections (song);
+    }
+    song.fitSectionsToAudio();
+    song.analysed = true;
+    if (r.note.isNotEmpty())
+        msg.add (r.note);
+    return msg.joinIntoString ("  -  ");
+}
+
+void MainComponent::onAnalysisDone (GuideAnalyzer::Result r)
+{
+    if (analyzer != nullptr && analyzer->songId() == r.songId)
+        analyzer.reset();
+
+    clickOnsets[r.songId] = r.onsets;
+
+    if (r.songId == currentSongId)
+    {
+        if (engine.isPlaying())
+        {
+            pendingAnalysis = std::make_unique<GuideAnalyzer::Result> (std::move (r)); // never move the grid under a live song
+            return;
+        }
+        const auto message = applyAnalysisToSong (engine.songForEditing(), r);
+        engine.notifyStructureChanged();
+        timeline.setClickOnsets (r.onsets);
+        timeline.songChanged();
+        timeline.zoomToFit();
+        sectionBar.songChanged();
+        transientStatus = juce::String (engine.getSong().title) + ": " + message;
+        syncCurrentSong();
+        repaint();
+    }
+    else if (auto* ls = library.findSong (r.songId))
+    {
+        pbc::Song song = ls->song;
+        transientStatus = juce::String (song.title) + ": " + applyAnalysisToSong (song, r);
+        library.updateSong (r.songId, song);
+        setlistPanel.refresh();
+    }
+
+    while (! analysisQueue.isEmpty() && analyzer == nullptr)
+    {
+        const auto next = analysisQueue[0];
+        analysisQueue.remove (0);
+        startAnalysis (next);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Speech model download (once, about 57 MB)
+// ---------------------------------------------------------------------------------------------
+
+struct MainComponent::ModelDownload : public juce::URL::DownloadTaskListener
+{
+    explicit ModelDownload (MainComponent& o) : owner (&o) {}
+    void finished (juce::URL::DownloadTask*, bool success) override
+    {
+        auto safe = owner;
+        juce::MessageManager::callAsync ([safe, success]
+        {
+            if (safe == nullptr) return;
+            auto& self = *safe;
+            const auto target = GuideAnalyzer::defaultModelFile();
+            const auto part = target.getSiblingFile (target.getFileName() + ".part");
+            const bool ok = success && part.getSize() > 10 * 1024 * 1024 && part.moveFileTo (target);
+            part.deleteFile();
+            self.modelDownload.reset();
+            self.transientStatus = ok ? "Modello per la guida installato" : "Download del modello non riuscito";
+            if (ok && self.currentSongId.isNotEmpty() && ! self.engine.getSong().userEditedStructure && ! self.engine.getSong().isEmpty())
+                self.startAnalysis (self.currentSongId, true);
+        });
+    }
+    juce::Component::SafePointer<MainComponent> owner;
+    std::unique_ptr<juce::URL::DownloadTask> task;
+};
+
+void MainComponent::downloadModel()
+{
+    if (modelDownload != nullptr)
+        return;
+    const auto target = GuideAnalyzer::defaultModelFile();
+    target.getParentDirectory().createDirectory();
+    const auto part = target.getSiblingFile (target.getFileName() + ".part");
+    part.deleteFile();
+
+    modelDownload = std::make_unique<ModelDownload> (*this);
+    modelDownload->task = juce::URL (GuideAnalyzer::modelUrl())
+                              .downloadToFile (part, juce::URL::DownloadTaskOptions().withListener (modelDownload.get()));
+    if (modelDownload->task == nullptr)
+    {
+        modelDownload.reset();
+        transientStatus = "Download non disponibile: scarica " + GuideAnalyzer::modelUrl() + " in " + target.getFullPathName();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// App settings (impostazioni.json in the library folder)
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::saveAppSettings()
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("ltcChannel", settings.ltcChannel);
+    o->setProperty ("ltcRateIndex", settings.ltcRateIndex);
+    o->setProperty ("clickAccent", settings.clickAccent);
+    o->setProperty ("clickQuarter", settings.clickQuarter);
+    o->setProperty ("clickEighth", settings.clickEighth);
+    o->setProperty ("clickSixteenth", settings.clickSixteenth);
+    o->setProperty ("levellerOn", settings.levellerOn);
+    o->setProperty ("levellerTarget", settings.levellerTarget);
+    o->setProperty ("guideLanguage", settings.guideLanguage);
+    o->setProperty ("guideKitFolder", settings.guideKitFolder);
+    o->setProperty ("guideChannel", settings.guideChannel);
+    o->setProperty ("clickSubdivision", settings.clickSubdivision);
+    o->setProperty ("lastBpm", settings.lastBpm);
+    o->setProperty ("setlist", setlistPanel.currentSetlistId());
+    o->setProperty ("song", currentSongId);
+    o->setProperty ("lastFolder", lastFolder.getFullPathName());
+    const juce::var v (o);
+    const auto json = juce::JSON::toString (v, true);
+    if (json != lastSavedSettings)
+    {
+        library.saveSettings (v);
+        lastSavedSettings = json;
+    }
+}
+
+// The built-in English guide (female voice): extracted once to the app data folder.
+static juce::File builtInGuideKit()
+{
+    const auto dir = Library::appDataFolder().getChildFile ("Guide - English Female");
+    for (int i = 0; i < GuideKitData::namedResourceListSize; ++i)
+    {
+        const auto name = GuideKitData::namedResourceList[i];
+        const auto file = dir.getChildFile (GuideKitData::getNamedResourceOriginalFilename (name));
+        int size = 0;
+        const char* data = GuideKitData::getNamedResource (name, size);
+        if (data != nullptr && (! file.existsAsFile() || file.getSize() != size))
+        {
+            dir.createDirectory();
+            file.replaceWithData (data, (size_t) size);
+        }
+    }
+    return dir;
+}
+
+void MainComponent::loadAppSettings()
+{
+    const auto v = library.loadSettings();
+    if (v.isObject())
+    {
+        auto get = [&] (const char* k, const juce::var& def) { return v.hasProperty (k) ? v[k] : def; };
+        settings.ltcChannel = (int) get ("ltcChannel", settings.ltcChannel);
+        settings.ltcRateIndex = (int) get ("ltcRateIndex", settings.ltcRateIndex);
+        settings.clickAccent = (float) get ("clickAccent", settings.clickAccent);
+        settings.clickQuarter = (float) get ("clickQuarter", settings.clickQuarter);
+        settings.clickEighth = (float) get ("clickEighth", settings.clickEighth);
+        settings.clickSixteenth = (float) get ("clickSixteenth", settings.clickSixteenth);
+        settings.levellerOn = (bool) get ("levellerOn", settings.levellerOn);
+        settings.levellerTarget = (float) get ("levellerTarget", settings.levellerTarget);
+        settings.guideLanguage = get ("guideLanguage", settings.guideLanguage).toString();
+        settings.guideKitFolder = get ("guideKitFolder", settings.guideKitFolder).toString();
+        settings.guideChannel = (int) get ("guideChannel", settings.guideChannel);
+        settings.clickSubdivision = juce::jlimit (0, 2, (int) get ("clickSubdivision", settings.clickSubdivision));
+        mixer.clickSubdivision = settings.clickSubdivision;
+        applyClickLevels();
+        engine.setGuideChannel (settings.guideChannel);
+        if (settings.guideKitFolder.isNotEmpty())
+            engine.loadGuideKit (juce::File (settings.guideKitFolder));
+        settings.lastBpm = (double) get ("lastBpm", settings.lastBpm);
+        const juce::File folder (get ("lastFolder", juce::String()).toString());
+        if (folder.isDirectory()) lastFolder = folder;
+        setlistPanel.selectSetlist (get ("setlist", juce::String()).toString());
+        const auto song = get ("song", juce::String()).toString();
+        if (library.findSong (song) != nullptr)
+            loadSongById (song);
+    }
+    else
+        setlistPanel.refresh();
+
+    if (! engine.hasGuideKit())
+    {
+        const auto kit = builtInGuideKit();
+        if (engine.loadGuideKit (kit).ok)
+            settings.guideKitFolder = kit.getFullPathName();
+        mixer.rebuild();
+    }
+}
+
+void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    mixer.rebuild(); // card or channel count changed: refresh the output selectors
+}
+
+void MainComponent::afterSongLoaded (const juce::String&, bool ok, bool)
+{
+    juce::ignoreUnused (ok);
+    applyLtcSettings();
+    applyClickLevels();
+    engine.setLeveller (settings.levellerOn, settings.levellerTarget, settings.levellerCeiling);
+    timeline.setStemPeaks ({});
+    timeline.songChanged();
+    sectionBar.songChanged();
+    mixer.rebuild();
+    repaint();
+}
+
+void MainComponent::startPeaks (const pbc::Song& song)
+{
+    juce::StringArray paths;
+    std::vector<int> trackIndexes;
+    for (size_t i = 0; i < song.tracks.size(); ++i)
+        if (song.tracks[i].active)
+        {
+            juce::String path (song.fileForTrack (i));
+            if (! juce::File::isAbsolutePath (path))
+                path = lastFolder.getChildFile (path).getFullPathName();
+            paths.add (path);
+            trackIndexes.push_back ((int) i);
+        }
+
+    // loudness is measured for every stem, so changing a stem's role later needs no new analysis
+    std::vector<bool> measure (trackIndexes.size(), true);
+    const int serial = songSerial;
+
+    juce::Component::SafePointer<MainComponent> safe (this);
+    peakBuilder = std::make_unique<PeakBuilder> (paths, measure, [safe, trackIndexes, serial] (StemPeaks data, std::vector<StemLoudness> loud)
+    {
+        juce::MessageManager::callAsync ([safe, data = std::move (data), loud = std::move (loud), trackIndexes, serial]() mutable
+        {
+            if (safe == nullptr || safe->songSerial != serial)
+                return;
+            for (size_t k = 0; k < loud.size() && k < trackIndexes.size(); ++k)
+                safe->engine.setTrackLoudness (trackIndexes[k], loud[k].lufs, loud[k].truePeak);
+            safe->mixer.refreshLabels();
+            safe->timeline.setStemPeaks (std::move (data));
+        });
+    });
+    peakBuilder->startThread (juce::Thread::Priority::low);
+}
+
+void MainComponent::applyLeveller()
+{
+    engine.setLeveller (settings.levellerOn, settings.levellerTarget, settings.levellerCeiling);
+    mixer.refreshLabels();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Key versions
+// ---------------------------------------------------------------------------------------------
+
+juce::File MainComponent::transposeCacheFolder()
+{
+    return Library::appDataFolder().getChildFile ("Trasposte");
+}
+
+void MainComponent::reloadCurrentSong (const juce::String& message)
+{
+    const auto song = engine.getSong();
+    peakBuilder.reset();
+    const auto result = engine.loadSong (song, lastFolder);
+    ++songSerial;
+    afterSongLoaded (result.message, result.ok, song.isEmpty());
+    transientStatus = message.isNotEmpty() ? message : result.message;
+    if (result.ok && ! song.isEmpty())
+        startPeaks (engine.getSong());
+}
+
+bool MainComponent::selectKeyVersion (int versionIndex)
+{
+    if (engine.isPlaying())
+    {
+        pendingKeyVersion = versionIndex; // never swap the audio under a live song
+        transientStatus = "La tonalita' cambia quando fermi la riproduzione";
+        return false;
+    }
+    auto& song = engine.songForEditing();
+    if (versionIndex >= (int) song.versions.size())
+        return false;
+    if (song.activeVersion == versionIndex)
+        return true;
+    song.activeVersion = versionIndex;
+    reloadCurrentSong ("Tonalita' " + juce::String (song.currentKey()));
+    return true;
+}
+
+void MainComponent::addKeyVersionFromFiles()
+{
+    if (engine.getSong().isEmpty())
+        return;
+    chooser = std::make_unique<juce::FileChooser> ("Scegli le tracce nell'altra tonalita'", lastFolder,
+                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.m4a");
+    const int chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                           | juce::FileBrowserComponent::canSelectMultipleItems;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    chooser->launchAsync (chooserFlags, [safe] (const juce::FileChooser& fc)
+    {
+        if (safe == nullptr || fc.getResults().isEmpty())
+            return;
+        const auto files = fc.getResults();
+
+        auto* w = new juce::AlertWindow ("Nuova tonalita'", "Che tonalita' sono questi file? (es. E, F#m, Bb)",
+                                         juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor ("key", "", "Tonalita'");
+        w->addButton ("Aggiungi", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, files] (int r)
+        {
+            const auto key = w->getTextEditorContents ("key").trim();
+            if (safe == nullptr || r != 1 || key.isEmpty())
+                return;
+
+            auto& song = safe->engine.songForEditing();
+            std::vector<std::string> trackNames, fileNames;
+            for (const auto& t : song.tracks) trackNames.push_back (t.name);
+            for (const auto& f : files) fileNames.push_back (f.getFileName().toStdString());
+            const auto match = pbc::matchFilesToTracks (trackNames, fileNames);
+
+            pbc::KeyVersion v;
+            v.key = key.toStdString();
+            juce::StringArray missing;
+            for (size_t i = 0; i < song.tracks.size(); ++i)
+            {
+                v.files.push_back (match[i] >= 0 ? files[match[i]].getFullPathName().toStdString() : std::string());
+                if (match[i] < 0 && song.tracks[i].active && pbc::roleIsTransposed ((pbc::TrackRole) song.tracks[i].role))
+                    missing.add (juce::String (song.tracks[i].name));
+            }
+            song.versions.push_back (v);
+            safe->transientStatus = "Aggiunta la tonalita' " + key
+                + (missing.isEmpty() ? juce::String() : " - mancano (useranno l'originale): " + missing.joinIntoString (", "));
+            safe->repaint();
+        }), true);
+    });
+}
+
+void MainComponent::startTranspose (int semitones)
+{
+    const auto& song = engine.getSong();
+    if (transposer != nullptr || song.isEmpty() || semitones == 0)
+        return;
+
+    for (const auto& v : song.versions)
+        if (v.generated && v.semitones == semitones)
+        {
+            transientStatus = "Questa versione esiste gia'";
+            return;
+        }
+
+    const auto keyName = song.key.empty() ? juce::String (semitones > 0 ? "+" : "") + juce::String (semitones)
+                                          : juce::String (pbc::transposeKeyName (song.key, semitones));
+    const auto folder = transposeCacheFolder().getChildFile (
+        juce::File::createLegalFileName (juce::String (song.title) + " [" + (semitones > 0 ? "+" : "") + juce::String (semitones) + "]"));
+
+    Transposer::Job job;
+    job.semitones = semitones;
+    job.outFolder = folder;
+    for (const auto& t : song.tracks)
+    {
+        const auto role = (pbc::TrackRole) t.role;
+        juce::File in;
+        if (t.active && pbc::roleIsTransposed (role))
+        {
+            const juce::String path (t.file); // always from the original recording
+            in = juce::File::isAbsolutePath (path) ? juce::File (path) : lastFolder.getChildFile (path);
+        }
+        job.inputs.add (in);
+        job.formants.add (role == pbc::TrackRole::Vocals);
+        job.outputNames.add (juce::String (t.name));
+    }
+
+    const int serial = songSerial;
+    transposeSongId = currentSongId;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    transposeLabel = "Trasposizione in " + keyName;
+    transposer = std::make_unique<Transposer> (job, [safe, serial, semitones, folder] (bool ok, juce::String msg, juce::StringArray outs)
+    {
+        juce::MessageManager::callAsync ([safe, ok, msg, outs, serial, semitones, folder]
+        {
+            if (safe != nullptr)
+                safe->finishTranspose (ok, msg, outs, serial, semitones, folder);
+        });
+    });
+    transposer->startThread (juce::Thread::Priority::low); // never competes with the audio
+}
+
+void MainComponent::finishTranspose (bool ok, const juce::String& message, const juce::StringArray& outputs,
+                                     int serial, int semitones, const juce::File& folder)
+{
+    transposer.reset();
+    transposeLabel.clear();
+    if (! ok)
+    {
+        transientStatus = message;
+        return;
+    }
+    juce::ignoreUnused (serial);
+    // the song may have been changed meanwhile: the version goes to the song it was made from
+    pbc::Song* target = nullptr;
+    pbc::Song librarySong;
+    if (transposeSongId == currentSongId)
+        target = &engine.songForEditing();
+    else if (auto* ls = library.findSong (transposeSongId))
+    {
+        librarySong = ls->song;
+        target = &librarySong;
+    }
+    if (target == nullptr)
+    {
+        folder.deleteRecursively();
+        return;
+    }
+    auto& song = *target;
+    pbc::KeyVersion v;
+    v.key = song.key.empty() ? std::string ((semitones > 0 ? "+" : "") + std::to_string (semitones))
+                             : pbc::transposeKeyName (song.key, semitones);
+    v.semitones = semitones;
+    v.generated = true;
+    v.cacheFolder = folder.getFullPathName().toStdString();
+    for (const auto& o : outputs)
+        v.files.push_back (o.toStdString());
+    song.versions.push_back (v);
+    if (target == &librarySong)
+        library.updateSong (transposeSongId, librarySong);
+    transientStatus = "Versione in " + juce::String (v.key) + " pronta";
+    if (target != &librarySong && autoSelectSongId == currentSongId && autoSelectSemitones == semitones)
+        selectKeyVersion ((int) song.versions.size() - 1); // while playing: as soon as it stops
+    autoSelectSongId.clear();
+}
+
+void MainComponent::deleteGeneratedVersions()
+{
+    if (engine.isPlaying())
+    {
+        transientStatus = "Ferma la riproduzione prima di eliminare le versioni";
+        return;
+    }
+    transposer.reset(); // cancels a running render (its folder is removed)
+
+    auto& song = engine.songForEditing();
+    const bool activeWasGenerated = song.activeVersion >= 0 && song.versions[(size_t) song.activeVersion].generated;
+    std::vector<pbc::KeyVersion> kept;
+    int newActive = -1, removed = 0;
+    for (size_t i = 0; i < song.versions.size(); ++i)
+    {
+        if (song.versions[i].generated)
+        {
+            juce::File (juce::String (song.versions[i].cacheFolder)).deleteRecursively();
+            ++removed;
+            continue;
+        }
+        if ((int) i == song.activeVersion) newActive = (int) kept.size();
+        kept.push_back (song.versions[i]);
+    }
+    song.versions = kept;
+    song.activeVersion = newActive;
+    const auto msg = juce::String (removed) + " versioni trasposte eliminate";
+    if (activeWasGenerated)
+        reloadCurrentSong (msg);
+    else
+        transientStatus = msg;
+}
+
+void MainComponent::applyTempo (double bpm, double firstBarSeconds)
+{
+    if (engine.isPlaying())
+        return;
+    auto& song = engine.songForEditing();
+    song.tempo.setInitialBpm (bpm);
+    song.tempo.setFirstBarSeconds (firstBarSeconds);
+    engine.notifyStructureChanged();
+    timeline.songChanged();
+    sectionBar.songChanged();
+    repaint();
+}
+
+void MainComponent::applyLtcSettings()
+{
+    static const pbc::LtcRate rates[] = { pbc::LtcRate::Fps24, pbc::LtcRate::Fps25,
+                                          pbc::LtcRate::Fps2997Drop, pbc::LtcRate::Fps30 };
+    engine.setLtc (settings.ltcChannel, rates[juce::jlimit (0, 3, settings.ltcRateIndex)], 0.5f);
+}
+
+void MainComponent::applyClickLevels()
+{
+    // 1/8 and 1/16 add the subdivisions (at their own level if set in the settings, else a softer default)
+    const int sub = settings.clickSubdivision;
+    const float eighth = sub >= 1 ? (settings.clickEighth > 0.0f ? settings.clickEighth : 0.5f) : 0.0f;
+    const float sixteenth = sub >= 2 ? (settings.clickSixteenth > 0.0f ? settings.clickSixteenth : 0.35f) : 0.0f;
+    engine.setClickLevels (settings.clickAccent, settings.clickQuarter, eighth, sixteenth);
+}

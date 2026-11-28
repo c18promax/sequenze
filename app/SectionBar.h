@@ -1,0 +1,60 @@
+#pragma once
+#include "AudioEngine.h"
+#include "Ui.h"
+#include <functional>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+// Row of numbered block chips in playing order (click = jump) with a status card on the left
+// and the arrangement on the right. The blocks can be edited: drag to reorder, right-click to
+// duplicate / remove / insert, "+" to add. Editing "Originale" makes a new arrangement first.
+class SectionBar : public juce::Component
+{
+public:
+    explicit SectionBar (AudioEngine& e);
+
+    std::function<void (int)> onBlockClicked;      // index in the playing order
+    std::function<void()> onArrangementEdited;      // for undo / save / repaint
+
+    void songChanged() { scrollX = 0; lastKey = {}; resized(); repaint(); }
+    void tick();
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    static constexpr int preferredHeight = 62;
+
+private:
+    static constexpr int cardW = 210;
+    static constexpr int chipW = 128;
+    static constexpr int gap = 6;
+    static constexpr int arrW = 150;
+
+    int chipIndexAt (int x) const;      // -1 none, numBlocks = the "+" chip
+    float chipX (int i) const { return (float) (cardW + 12) + (float) i * (float) (chipW + gap) - scrollX; }
+    int chipsRight() const { return getWidth() - arrW - 8; }
+    void clampScroll();
+    juce::String cardTitle() const, cardMain() const, cardSub() const;
+    juce::String blockName (int blockIndex) const;
+    juce::Rectangle<float> loopIconBounds (int blockIndex) const;
+    static void drawLoopIcon (juce::Graphics&, juce::Rectangle<float>, bool on);
+    static bool blinkOn();
+
+    void showArrangementMenu();
+    void showBlockMenu (int blockIndex);
+    void addSectionMenu (juce::PopupMenu& m, int baseId) const;
+    // edits on the active arrangement (makes one from "Originale" if needed)
+    void editBlocks (std::function<int (std::vector<int>& ids)> edit); // returns the cursor shift
+    void askArrangementName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);
+
+    AudioEngine& engine;
+    ui::IconButton arrangementButton { ui::IconButton::Icon::None, "ORIGINALE" };
+    float scrollX = 0.0f;
+    juce::String lastKey;
+    int lastCurrent = -2;
+    int dragFrom = -1, dropAt = -1;
+    bool dragging = false;
+};

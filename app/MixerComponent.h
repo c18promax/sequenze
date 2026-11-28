@@ -1,0 +1,96 @@
+#pragma once
+#include "AudioEngine.h"
+#include "Ui.h"
+#include <juce_gui_basics/juce_gui_basics.h>
+
+// One channel strip: dB readout, fader + meter, M / S, output selector, name.
+class MixerStrip : public juce::Component
+{
+public:
+    struct Config
+    {
+        juce::String name;
+        juce::String sub;                 // small second line under the name (e.g. "Mono")
+        bool hasMute = true, hasSolo = true, hasOutput = true;
+        juce::StringArray outputs;
+        int outputIndex = 0;
+        juce::Colour accent = ui::col::accent;
+        bool master = false;
+        float initialDb = 0.0f;
+        juce::StringArray choices;        // small row of buttons (e.g. click 1/4 1/8 1/16)
+        int choiceIndex = 0;
+    };
+
+    explicit MixerStrip (const Config& c);
+
+    std::function<void (float)> onGain;
+    std::function<void (bool)> onMute, onSolo;
+    std::function<void (int)> onOutput;
+    std::function<void (int)> onChoice;
+    void setChoice (int index);
+
+    void setMeter (float linearPeak) { meter.setLevel (linearPeak); }
+    void setMuted (bool m) { muteButton.setOn (m); }
+    void setSolo (bool on) { soloButton.setOn (on); }
+    void setSub (const juce::String& text, juce::Colour colour)
+    {
+        if (text == cfg.sub && colour == subColour) return;
+        const bool relayout = text.isEmpty() != cfg.sub.isEmpty();
+        cfg.sub = text;
+        subColour = colour;
+        if (relayout) resized();
+        repaint();
+    }
+    std::function<void()> onNameClicked;    // click on the name: role menu
+    void mouseUp (const juce::MouseEvent&) override;
+    float getDb() const { return fader.getDb(); }
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+    static constexpr int stripWidth = 78;
+
+private:
+    Config cfg;
+    ui::Fader fader;
+    ui::LevelMeter meter;
+    ui::IconButton muteButton { ui::IconButton::Icon::None, "M" }, soloButton { ui::IconButton::Icon::None, "S" };
+    juce::ComboBox outputBox;
+    juce::String dbString;
+    juce::Colour subColour = ui::col::textDim;
+    juce::OwnedArray<ui::IconButton> choiceButtons;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixerStrip)
+};
+
+// Live mixer: one strip per active stem (scrolls horizontally if needed) plus Click, Pad and Master.
+class MixerComponent : public juce::Component
+{
+public:
+    explicit MixerComponent (AudioEngine& e);
+
+    void rebuild();   // after a song is loaded
+    void refreshLabels(); // role / leveller line under each stem name
+    std::function<void (int)> onGuideChannel; // saved in the app settings
+    std::function<void (int)> onClickSubdivision; // 0 = 1/4, 1 = 1/8, 2 = 1/16
+    int clickSubdivision = 0;
+    void tick();      // ~30 Hz: meters
+    void resized() override;
+    void paint (juce::Graphics&) override;
+
+    static constexpr int preferredHeight = 250;
+
+private:
+    class Container : public juce::Component {};
+
+    AudioEngine& engine;
+    juce::Viewport viewport;
+    Container container;
+    juce::OwnedArray<MixerStrip> stemStrips, loopStrips;
+    std::unique_ptr<MixerStrip> clickStrip, guideStrip, padStrip, masterStrip;
+    float clickDb = 0.0f, padDb = 0.0f, guideDb = 0.0f;
+    bool guideMuted = false;
+    bool clickMuted = false, padMuted = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixerComponent)
+};

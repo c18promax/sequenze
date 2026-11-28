@@ -1,0 +1,165 @@
+#pragma once
+#include "AudioEngine.h"
+#include "GuideAnalyzer.h"
+#include "Library.h"
+#include "SetlistPanel.h"
+#include "MixerComponent.h"
+#include "Peaks.h"
+#include "SectionBar.h"
+#include "TimelineComponent.h"
+#include "Transposer.h"
+#include "Ui.h"
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+struct AppSettings
+{
+    int ltcChannel = -1;      // -1 = off, otherwise 0-based output
+    int ltcRateIndex = 1;     // 0: 24, 1: 25, 2: 29.97 DF, 3: 30
+    float clickAccent = 1.0f, clickQuarter = 0.7f, clickEighth = 0.0f, clickSixteenth = 0.0f;
+    int clickSubdivision = 0; // 0 = 1/4, 1 = 1/8, 2 = 1/16 (buttons on the click strip)
+    double lastBpm = 100.0;
+    double lastFirstBar = 0.0;
+    bool levellerOn = true;
+    float levellerTarget = -18.0f;  // LUFS for click / guide stems
+    float levellerCeiling = -1.0f;  // dBTP
+    juce::String guideLanguage = "auto"; // whisper language: auto, en, it
+    juce::String guideKitFolder;        // spoken cues for the generated guide
+    int guideChannel = 1;
+};
+
+class MainComponent : public juce::Component,
+                      private juce::Timer,
+                      private juce::ChangeListener
+{
+public:
+    MainComponent();
+    ~MainComponent() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    // ---- used by the settings panel and by tests ----------------------------------------------------
+    AudioEngine& getEngine() { return engine; }
+    AppSettings settings;
+    void applyLtcSettings();
+    void applyClickLevels();
+    void applyTempo (double bpm, double firstBarSeconds); // only while stopped
+    void showAudioSettings();
+
+    // Adds the multitrack to the library and the current setlist, loads it and starts the analysis.
+    juce::String loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
+                                    double bpm, double firstBarSeconds, const juce::String& key = {});
+    void loadEmptySong (const juce::String& title, double bpm);
+    void applyLeveller();
+
+    // ---- library / setlist ----------------------------------------------------------------------------
+    Library& getLibrary() { return library; }
+    void loadSongById (const juce::String& id);       // while playing: queued, loads when stopped
+    juce::String currentSong() const { return currentSongId; }
+    void syncCurrentSong();                            // engine -> library (saves if changed)
+    void startAnalysis (const juce::String& songId, bool force = false);
+    bool isAnalysing() const { return analyzer != nullptr; }
+    void saveAppSettings();
+
+    // ---- general undo / redo of the current song (structure, grid, parts, title, key, mixer) -----
+    void undo();
+    void redo();
+
+    // ---- key versions --------------------------------------------------------------------------------
+    bool selectKeyVersion (int versionIndex);          // -1 = original; only while stopped
+    void addKeyVersionFromFiles();                     // files recorded in another key
+    void startTranspose (int semitones);               // prepared (offline) transposition
+    void deleteGeneratedVersions();
+    bool isTransposing() const { return transposer != nullptr; }
+    static juce::File transposeCacheFolder();
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void chooseFiles();
+    void askSongDetails (const juce::Array<juce::File>& files);
+    void askEmptySong();
+    void choosePad();
+    void startPeaks (const pbc::Song& song);
+    void showMenu();
+    void showSettings();
+    void toggleEdit();
+    void togglePlay();
+    void afterSongLoaded (const juce::String& message, bool ok, bool emptySong);
+    void timerCallback() override;
+
+    juce::Rectangle<int> headerBounds() const { return { 0, 0, getWidth(), headerH }; }
+    juce::Rectangle<int> footerBounds() const { return { 0, getHeight() - footerH, getWidth(), footerH }; }
+
+    static constexpr int headerH = 80;
+    static constexpr int footerH = 28;
+
+    juce::AudioDeviceManager deviceManager; // declared first: outlives the engine
+    AudioEngine engine { deviceManager };
+    Library library;
+    SetlistPanel setlistPanel { library };
+    SectionBar sectionBar { engine };
+    TimelineComponent timeline { engine };
+    MixerComponent mixer { engine };
+    std::unique_ptr<PeakBuilder> peakBuilder;
+    std::unique_ptr<Transposer> transposer;
+    juce::String transposeLabel, transientStatus, transposeSongId;
+    juce::String currentSongId, queuedSongId;
+    std::unique_ptr<GuideAnalyzer> analyzer;
+    juce::StringArray analysisQueue;
+    std::unique_ptr<GuideAnalyzer::Result> pendingAnalysis; // for the current song, applied when stopped
+    std::map<juce::String, std::vector<double>> clickOnsets;  // per song, this session
+    int autosaveTicks = 0;
+    // undo: snapshots (JSON) of the song; changes made close together (a fader move) are one step
+    std::vector<juce::String> undoStack, redoStack;
+    juce::String stableJson, liveJson;
+    juce::uint32 lastChangeMs = 0;
+    bool changing = false;
+    void trackUndo();
+    void resetUndo();
+    void restoreSnapshot (const juce::String& json);
+
+    // transpose button in the header
+    void showKeyMenu();
+    void updateKeyButton();
+    int pendingKeyVersion = -2;        // chosen while playing: applied when stopped (-2 = none)
+    int autoSelectSemitones = 0;       // prepared version to select as soon as it is ready
+    juce::String autoSelectSongId;
+    juce::String lastSavedSettings;
+
+    struct ModelDownload;
+    std::unique_ptr<ModelDownload> modelDownload;
+    void downloadModel();
+
+    juce::String addToLibrary (const pbc::Song& song); // + current setlist, returns the id
+    void onAnalysisDone (GuideAnalyzer::Result r);
+    juce::String applyAnalysisToSong (pbc::Song& song, const GuideAnalyzer::Result& r);
+    static void buildDefaultSections (pbc::Song& song);
+    void loadAppSettings();
+    void queueRelative (int direction);
+    void chooseGuideKit();
+    bool lastGuideStrip = false;
+    int songSerial = 0;
+    void finishTranspose (bool ok, const juce::String& message, const juce::StringArray& outputs,
+                          int serial, int semitones, const juce::File& folder);
+    void reloadCurrentSong (const juce::String& message);
+
+    ui::IconButton padButton { ui::IconButton::Icon::None, "PAD" };
+    ui::IconButton keyButton { ui::IconButton::Icon::None, "TONO" };
+    ui::IconButton rewindButton { ui::IconButton::Icon::Rewind };
+    ui::IconButton playButton { ui::IconButton::Icon::Play };
+    ui::IconButton fadeButton { ui::IconButton::Icon::Fade };
+    ui::IconButton editButton { ui::IconButton::Icon::None, "EDIT" };
+    ui::IconButton menuButton { ui::IconButton::Icon::Menu };
+    ui::IconButton followButton { ui::IconButton::Icon::None, "SEGUI" };
+    ui::IconButton zoomOutButton { ui::IconButton::Icon::None, "-" };
+    ui::IconButton zoomInButton { ui::IconButton::Icon::None, "+" };
+    ui::IconButton fitButton { ui::IconButton::Icon::None, "ADATTA" };
+
+    juce::String lastHeaderKey, lastFooterKey;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::File lastFolder;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
+};

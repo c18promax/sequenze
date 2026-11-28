@@ -1,0 +1,982 @@
+// End-to-end test of AudioEngine with a fake audio device (no sound card needed).
+// It writes small synthetic stems, plays them through the real callback and checks the output:
+// routing, gain, mute, solo, master, click, LTC and the bar-quantised section jump.
+#include "AudioEngine.h"
+#include "Parts.h"
+#include "Transposer.h"
+#include "Library.h"
+#include "GuideAnalyzer.h"
+#include <cmath>
+#include <cstdio>
+#include <juce_events/juce_events.h>
+
+namespace
+{
+int failures = 0;
+#define CHECK(cond) do { if (! (cond)) { ++failures; std::printf ("FAIL line %d: %s\n", __LINE__, #cond); } } while (0)
+#define CHECK_NEAR(a, b, eps) do { const double va = (a), vb = (b); if (std::abs (va - vb) > (eps)) { ++failures; \
+    std::printf ("FAIL line %d: %s = %.5f, expected %.5f\n", __LINE__, #a, va, vb); } } while (0)
+
+constexpr double sr = 48000.0;
+constexpr int blockSize = 512;
+constexpr int numOut = 8;
+
+class FakeDevice : public juce::AudioIODevice
+{
+public:
+    FakeDevice() : juce::AudioIODevice ("fake", "fake") { active.setRange (0, numOut, true); }
+    juce::StringArray getOutputChannelNames() override { juce::StringArray a; for (int i = 0; i < numOut; ++i) a.add (juce::String (i + 1)); return a; }
+    juce::StringArray getInputChannelNames() override { return {}; }
+    juce::Array<double> getAvailableSampleRates() override { return { sr }; }
+    juce::Array<int> getAvailableBufferSizes() override { return { blockSize }; }
+    int getDefaultBufferSize() override { return blockSize; }
+    juce::String open (const juce::BigInteger&, const juce::BigInteger&, double, int) override { return {}; }
+    void close() override {}
+    bool isOpen() override { return true; }
+    void start (juce::AudioIODeviceCallback*) override {}
+    void stop() override {}
+    bool isPlaying() override { return true; }
+    juce::String getLastError() override { return {}; }
+    int getCurrentBufferSizeSamples() override { return blockSize; }
+    double getCurrentSampleRate() override { return sr; }
+    int getCurrentBitDepth() override { return 32; }
+    juce::BigInteger getActiveOutputChannels() const override { return active; }
+    juce::BigInteger getActiveInputChannels() const override { return {}; }
+    int getOutputLatencyInSamples() override { return 0; }
+    int getInputLatencyInSamples() override { return 0; }
+private:
+    juce::BigInteger active;
+};
+
+// constant-value stereo file; if sectionLevels is given, the value depends on the section (bar / 4)
+void writeWav (const juce::File& f, double seconds, std::function<float (double)> valueAt, double rate = sr)
+{
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), rate, 2, 24, {}, 0));
+    const int total = (int) (seconds * rate);
+    juce::AudioBuffer<float> b (2, 4096);
+    for (int pos = 0; pos < total; pos += 4096)
+    {
+        const int n = juce::jmin (4096, total - pos);
+        for (int i = 0; i < n; ++i)
+        {
+            const float v = valueAt ((double) (pos + i) / rate);
+            b.setSample (0, i, v);
+            b.setSample (1, i, v);
+        }
+        w->writeFromAudioSampleBuffer (b, 0, n);
+    }
+}
+
+struct Capture
+{
+    std::vector<std::vector<float>> ch = std::vector<std::vector<float>> (numOut);
+    size_t size() const { return ch[0].size(); }
+};
+
+void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+
+void render (AudioEngine& e, Capture& cap, double seconds)
+{
+    const int blocks = (int) (seconds * sr / blockSize);
+    std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+    float* ptrs[numOut];
+    for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+
+    for (int b = 0; b < blocks; ++b)
+    {
+        e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+        for (int i = 0; i < numOut; ++i)
+            cap.ch[(size_t) i].insert (cap.ch[(size_t) i].end(), buf[(size_t) i].begin(), buf[(size_t) i].end());
+        pump (9); // roughly real time; also runs the engine's jump timer
+    }
+}
+
+double meanAbs (const std::vector<float>& v, size_t from, size_t to)
+{
+    double s = 0.0;
+    for (size_t i = from; i < to && i < v.size(); ++i) s += std::abs (v[i]);
+    return to > from ? s / (double) (to - from) : 0.0;
+}
+
+pbc::Song makeSong (const std::vector<juce::File>& files, const std::vector<int>& pairs)
+{
+    pbc::Song s;
+    s.title = "test";
+    s.tempo = pbc::TempoMap (120.0); // 1 bar = 2 s
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        pbc::Track t;
+        t.name = "stem" + std::to_string (i);
+        t.file = files[i].getFullPathName().toStdString();
+        t.outputPair = pairs[i];
+        s.tracks.push_back (t);
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        pbc::Section sec;
+        sec.startBar = i * 4;
+        sec.lengthBars = 4;
+        s.sections.push_back (sec);
+    }
+    pbc::setSectionPart (s, 0, pbc::Intro);
+    pbc::setSectionPart (s, 1, pbc::Strofa);
+    pbc::setSectionPart (s, 2, pbc::Ritornello);
+    return s;
+}
+
+// ---- LTC decoding of captured audio (same idea as the unit test in test_main.cpp) ----------
+std::vector<pbc::Timecode> decodeLtc (const std::vector<float>& s, pbc::LtcRate rate)
+{
+    const double T = sr / (pbc::ltcFramesPerSecond (rate) * 80.0);
+    std::vector<size_t> cross;
+    for (size_t i = 1; i < s.size(); ++i)
+        if ((s[i - 1] > 0.0f) != (s[i] > 0.0f)) cross.push_back (i);
+
+    std::vector<uint8_t> bits;
+    for (size_t k = 0; k + 1 < cross.size();)
+    {
+        const double d = (double) cross[k + 1] - (double) cross[k];
+        if (d > 0.75 * T) { bits.push_back (0); k += 1; }
+        else
+        {
+            if (k + 2 >= cross.size()) break;
+            const double d2 = (double) cross[k + 2] - (double) cross[k + 1];
+            if (d2 > 0.75 * T) { k += 1; continue; }
+            bits.push_back (1);
+            k += 2;
+        }
+    }
+
+    static const uint8_t sync[16] = { 0,0,1,1, 1,1,1,1, 1,1,1,1, 1,1,0,1 };
+    std::vector<pbc::Timecode> out;
+    for (size_t idx = 64; idx + 16 <= bits.size();)
+    {
+        bool match = true;
+        for (size_t j = 0; j < 16 && match; ++j) match = (bits[idx + j] == sync[j]);
+        if (! match) { ++idx; continue; }
+        std::array<uint8_t, 80> frame {};
+        for (size_t j = 0; j < 80; ++j) frame[j] = bits[idx - 64 + j];
+        out.push_back (pbc::parseLtcFrameBits (frame));
+        idx += 80;
+    }
+    return out;
+}
+} // namespace
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("pbc_engine_test");
+    dir.deleteRecursively(); // a previous run may have been interrupted
+    dir.createDirectory();
+
+    // stems: A = 0.5 constant, B = 0.2 constant, M = marker (0.1 / 0.2 / 0.3 per 4-bar section)
+    const auto fileA = dir.getChildFile ("A.wav"), fileB = dir.getChildFile ("B.wav"), fileM = dir.getChildFile ("M.wav");
+    writeWav (fileA, 30.0, [] (double) { return 0.5f; });
+    writeWav (fileB, 30.0, [] (double) { return 0.2f; });
+    writeWav (fileM, 30.0, [] (double t) { return t < 8.0 ? 0.1f : (t < 16.0 ? 0.2f : 0.3f); });
+
+    juce::AudioDeviceManager dm; // no device opened: the engine is driven by hand
+    FakeDevice device;
+
+    // ---- 1. mixer ---------------------------------------------------------------------------------
+    {
+        AudioEngine e (dm);
+        const auto r = e.loadSong (makeSong ({ fileA, fileB }, { 0, 1 }), dir);
+        CHECK (r.ok);
+        e.audioDeviceAboutToStart (&device);
+        pump (700); // let the readers fill their buffers
+        e.setMasterGainDb (0.0f);
+        e.play();
+
+        Capture c;
+        render (e, c, 0.5);
+        CHECK_NEAR (meanAbs (c.ch[0], 4000, 20000), 0.5, 0.01);  // A on outputs 1-2
+        CHECK_NEAR (meanAbs (c.ch[1], 4000, 20000), 0.5, 0.01);
+        CHECK_NEAR (meanAbs (c.ch[2], 4000, 20000), 0.2, 0.01);  // B on outputs 3-4
+        CHECK_NEAR (meanAbs (c.ch[3], 4000, 20000), 0.2, 0.01);
+        CHECK_NEAR (meanAbs (c.ch[4], 4000, 20000), 0.0, 0.001);
+
+        // gain -6 dB on B
+        e.setStemGainDb (1, -6.0f);
+        Capture c2;
+        render (e, c2, 0.3);
+        CHECK_NEAR (meanAbs (c2.ch[2], 8000, 14000), 0.2 * std::pow (10.0, -6.0 / 20.0), 0.005);
+
+        // mute A
+        e.setStemMute (0, true);
+        Capture c3;
+        render (e, c3, 0.3);
+        CHECK_NEAR (meanAbs (c3.ch[0], 8000, 14000), 0.0, 0.001);
+        CHECK (! e.isStemAudible (0) && e.isStemAudible (1));
+
+        // solo A while muted -> still muted; unmute + solo A silences B
+        e.setStemMute (0, false);
+        e.setStemSolo (0, true);
+        Capture c4;
+        render (e, c4, 0.3);
+        CHECK_NEAR (meanAbs (c4.ch[0], 8000, 14000), 0.5, 0.01);
+        CHECK_NEAR (meanAbs (c4.ch[2], 8000, 14000), 0.0, 0.001);
+        e.setStemSolo (0, false);
+
+        // master -6 dB scales everything
+        e.setMasterGainDb (-6.0f);
+        Capture c5;
+        render (e, c5, 0.3);
+        CHECK_NEAR (meanAbs (c5.ch[0], 8000, 14000), 0.5 * std::pow (10.0, -6.0 / 20.0), 0.01);
+
+        // meters saw something
+        CHECK (e.takeStemPeak (0) > 0.3f);
+        CHECK (e.takeMasterPeak() > 0.1f);
+
+        // pause keeps the position, stop rewinds
+        e.pause();
+        const double pausedAt = e.positionSeconds();
+        CHECK (pausedAt > 1.0);
+        Capture c6;
+        render (e, c6, 0.2);
+        CHECK_NEAR (meanAbs (c6.ch[0], 0, c6.size()), 0.0, 0.0001);
+        CHECK_NEAR (e.positionSeconds(), pausedAt, 0.0001);
+        e.stop();
+        CHECK_NEAR (e.positionSeconds(), 0.0, 0.0001);
+        e.audioDeviceStopped();
+    }
+
+    // ---- 2. click (mono, one output) and LTC on their own outputs -------------------------------------
+    {
+        AudioEngine e (dm);
+        e.loadSong (makeSong ({ fileA }, { 0 }), dir);
+        e.audioDeviceAboutToStart (&device);
+        pump (500);
+        e.setClickLevels (1.0f, 0.7f, 0.0f, 0.0f);
+        e.setClickChannel (5);      // output 6 only
+        e.setClickEnabled (true);
+        e.setLtc (7, pbc::LtcRate::Fps25, 0.5f); // output 8
+        e.play();
+
+        Capture c;
+        render (e, c, 2.2);
+        double clickPeak = 0.0, otherClick = 0.0;
+        for (float v : c.ch[5]) clickPeak = std::max (clickPeak, (double) std::abs (v));
+        for (int ch : { 2, 3, 4 })
+            for (float v : c.ch[(size_t) ch]) otherClick = std::max (otherClick, (double) std::abs (v));
+        CHECK (clickPeak > 0.4);            // clicks on output 6
+        CHECK (otherClick < 1.0e-6);        // and nowhere else: mono, single output
+        CHECK_NEAR (meanAbs (c.ch[6], 0, c.size()), 0.0, 1.0e-6);
+
+        const auto frames = decodeLtc (c.ch[7], pbc::LtcRate::Fps25);
+        CHECK (frames.size() > 40);
+        for (size_t i = 1; i < frames.size(); ++i)
+            CHECK (pbc::timecodeToFrames (frames[i], pbc::LtcRate::Fps25) == pbc::timecodeToFrames (frames[i - 1], pbc::LtcRate::Fps25) + 1);
+
+        // click gain / disable
+        e.setClickEnabled (false);
+        Capture c2;
+        render (e, c2, 0.5);
+        double after = 0.0;
+        for (float v : c2.ch[5]) after = std::max (after, (double) std::abs (v));
+        CHECK (after < 1.0e-6);
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 3. section jump: quantised to the bar line, LTC follows --------------------------------------
+    {
+        AudioEngine e (dm);
+        e.loadSong (makeSong ({ fileM }, { 0 }), dir);
+        e.audioDeviceAboutToStart (&device);
+        pump (700);
+        e.setLtc (7, pbc::LtcRate::Fps25, 0.5f);
+        e.play();
+
+        Capture c;
+        render (e, c, 2.5);               // now at ~2.5 s: inside bar 2 of section 0 (value 0.1)
+        CHECK_NEAR (meanAbs (c.ch[0], 20000, 100000), 0.1, 0.005);
+        const auto before = c.size();
+
+        e.requestJump (2);                // -> section 2 (value 0.3), starts at bar 8 = 16 s
+        CHECK (e.pendingJumpSection() == 2);
+        render (e, c, 3.2);               // run past the next bar line (4.0 s)
+
+        // find the first sample that carries the new section value
+        size_t switchAt = 0;
+        for (size_t i = before; i < c.size(); ++i)
+            if (std::abs (c.ch[0][i] - 0.3f) < 0.002f) { switchAt = i; break; }
+        CHECK (switchAt > 0);
+        const double switchSec = (double) switchAt / sr;
+        std::printf ("jump became audible at %.4f s (bar line at 4.0000 s)\n", switchSec);
+        CHECK (switchSec >= 3.99 && switchSec <= 4.01);       // lands on the bar line (cross-fade <= 128 samples)
+
+        // before the line: old section; after it: new section, no pops (smooth values only)
+        CHECK_NEAR (meanAbs (c.ch[0], (size_t) (3.5 * sr), (size_t) (3.95 * sr)), 0.1, 0.005);
+        CHECK_NEAR (meanAbs (c.ch[0], (size_t) (4.2 * sr), (size_t) (5.5 * sr)), 0.3, 0.005);
+        float maxStep = 0.0f;
+        for (size_t i = before + 1; i < c.size(); ++i)
+            maxStep = std::max (maxStep, std::abs (c.ch[0][i] - c.ch[0][i - 1]));
+        CHECK (maxStep < 0.01f);
+
+        // the song position jumped too: 16 s + (time since the bar line)
+        CHECK_NEAR (e.positionSeconds(), 16.0 + (c.size() / sr - 4.0), 0.05);
+        CHECK (e.currentSectionIndex() == 2);
+        CHECK (e.pendingJumpSection() == -1);
+
+        // LTC: before the jump it follows the timeline, after it restarts from the new position
+        const auto frames = decodeLtc (c.ch[7], pbc::LtcRate::Fps25);
+        CHECK (frames.size() > 100);
+        bool sawJump = false;
+        for (size_t i = 1; i < frames.size(); ++i)
+        {
+            const auto a = pbc::timecodeToFrames (frames[i - 1], pbc::LtcRate::Fps25);
+            const auto b = pbc::timecodeToFrames (frames[i], pbc::LtcRate::Fps25);
+            if (b != a + 1)
+            {
+                sawJump = true;
+                CHECK_NEAR ((double) a / 25.0, 4.0, 0.1);      // last frame before: ~4 s of timeline
+                CHECK_NEAR ((double) b / 25.0, 16.0, 0.1);     // first frame after: 16 s (start of section 3)
+            }
+        }
+        CHECK (sawJump);
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 4. fade out --------------------------------------------------------------------------------------
+    {
+        AudioEngine e (dm);
+        e.loadSong (makeSong ({ fileA }, { 0 }), dir);
+        e.audioDeviceAboutToStart (&device);
+        pump (500);
+        e.play();
+        Capture c;
+        render (e, c, 0.3);
+        e.fadeOutAndStop (1.0);
+        render (e, c, 1.4);
+        CHECK_NEAR (meanAbs (c.ch[0], (size_t) (0.3 * sr), (size_t) (0.35 * sr)), 0.5, 0.03);      // just after the request
+        CHECK_NEAR (meanAbs (c.ch[0], (size_t) (0.3 * sr + 0.5 * sr), (size_t) (0.3 * sr + 0.55 * sr)), 0.25, 0.06); // half way
+        CHECK_NEAR (meanAbs (c.ch[0], (size_t) (1.45 * sr), c.size()), 0.0, 0.001);                // silent at the end
+        e.housekeeping();
+        CHECK (! e.isPlaying());
+        CHECK_NEAR (e.positionSeconds(), 0.0, 0.0001);
+        e.audioDeviceStopped();
+    }
+
+    // ---- 5. files at other sample rates / MP3 are converted automatically (device at 48 kHz) ---------------
+    {
+        const auto f441 = dir.getChildFile ("M441.wav"), f96 = dir.getChildFile ("M96.wav"), fMp3 = dir.getChildFile ("sine.mp3");
+        auto marker = [] (double t) { return t < 8.0 ? 0.1f : (t < 16.0 ? 0.2f : 0.3f); };
+        writeWav (f441, 30.0, marker, 44100.0);
+        writeWav (f96, 30.0, marker, 96000.0);
+        const auto wavSine = dir.getChildFile ("sine.wav");
+        writeWav (wavSine, 6.0, [] (double t) { return (float) (0.5 * std::sin (2.0 * 3.14159265358979 * 1000.0 * t)); }, 44100.0);
+        const int rc = std::system (("ffmpeg -loglevel error -y -i \"" + wavSine.getFullPathName().toStdString() + "\" -b:a 192k \"" + fMp3.getFullPathName().toStdString() + "\"").c_str());
+        CHECK (rc == 0 && fMp3.existsAsFile());
+
+        for (const auto& file : { f441, f96 })
+        {
+            AudioEngine e (dm);
+            const auto r = e.loadSong (makeSong ({ file }, { 0 }), dir);
+            CHECK (r.ok);
+            e.audioDeviceAboutToStart (&device);
+            pump (700);
+            e.locate ((int64_t) (7.0 * sr)); // 1 s before the 8 s marker change
+            e.play();
+            Capture c;
+            render (e, c, 2.0);
+            CHECK_NEAR (meanAbs (c.ch[0], (size_t) (0.2 * sr), (size_t) (0.9 * sr)), 0.1, 0.002);
+            CHECK_NEAR (meanAbs (c.ch[0], (size_t) (1.1 * sr), (size_t) (1.9 * sr)), 0.2, 0.002);
+            size_t at = 0;
+            for (size_t i = 0; i < c.size(); ++i)
+                if (c.ch[0][i] > 0.15f) { at = i; break; }
+            std::printf ("%s: marker change at %.4f s (expected 1.0000)\n", file.getFileName().toRawUTF8(), (double) at / sr);
+            CHECK_NEAR ((double) at / sr, 1.0, 0.002);
+            e.stop();
+            e.audioDeviceStopped();
+        }
+
+        {
+            AudioEngine e (dm);
+            const auto r = e.loadSong (makeSong ({ fMp3 }, { 0 }), dir);
+            CHECK (r.ok);
+            e.audioDeviceAboutToStart (&device);
+            pump (700);
+            e.play();
+            Capture c;
+            render (e, c, 2.0);
+            double sq = 0.0;
+            const size_t a = (size_t) (0.5 * sr), b = (size_t) (1.9 * sr);
+            for (size_t i = a; i < b; ++i) sq += (double) c.ch[0][i] * c.ch[0][i];
+            const double rms = std::sqrt (sq / (double) (b - a));
+            std::printf ("mp3 1 kHz sine: rms %.4f (expected 0.3536)\n", rms);
+            CHECK_NEAR (rms, 0.3536, 0.015);
+            e.stop();
+            e.audioDeviceStopped();
+        }
+    }
+
+    // ---- 6. LUFS leveller: click / guide stems brought to the target, music stems untouched ----------------
+    {
+        const auto fClick = dir.getChildFile ("Click.wav"), fBass = dir.getChildFile ("Bass.wav");
+        const double amp = std::pow (10.0, -30.0 / 20.0); // stereo 1 kHz at -30 dBFS = -30 LUFS
+        auto sine = [amp] (double t) { return (float) (amp * std::sin (2.0 * 3.14159265358979 * 1000.0 * t)); };
+        writeWav (fClick, 10.0, sine);
+        writeWav (fBass, 10.0, sine);
+
+        auto song = makeSong ({ fClick, fBass }, { 0, 1 });
+        song.tracks[0].name = "Click";
+        song.tracks[1].name = "Bass";
+        for (auto& t : song.tracks) t.role = (int) pbc::guessTrackRole (t.name);
+        CHECK (song.tracks[0].role == (int) pbc::TrackRole::Click && song.tracks[1].role == (int) pbc::TrackRole::Music);
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.setLeveller (true, -18.0f, -1.0f);
+        CHECK (e.stemLevellerPending (0) && ! e.stemLevellerPending (1));
+
+        // the import analysis (same meter the app uses) reports the click loudness
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (fClick));
+            juce::AudioBuffer<float> b (2, (int) r->lengthInSamples);
+            r->read (&b, 0, b.getNumSamples(), 0, true, true);
+            pbc::LoudnessMeter m (r->sampleRate, 2);
+            m.process (b.getArrayOfReadPointers(), b.getNumSamples());
+            std::printf ("click measured %.2f LUFS, %.2f dBTP\n", m.integratedLufs(), m.truePeakDb());
+            CHECK_NEAR (m.integratedLufs(), -30.0, 0.1);
+            e.setTrackLoudness (0, (float) m.integratedLufs(), (float) m.truePeakDb());
+        }
+        CHECK_NEAR (e.stemLevellerDb (0), 12.0, 0.15);
+        CHECK_NEAR (e.stemLevellerDb (1), 0.0, 1e-6);
+
+        e.audioDeviceAboutToStart (&device);
+        pump (500);
+        e.play();
+        Capture c;
+        render (e, c, 1.0);
+        auto rms = [&] (int ch) { double q = 0; size_t a = (size_t) (0.3 * sr), b = c.size(); for (size_t i = a; i < b; ++i) q += (double) c.ch[(size_t) ch][i] * c.ch[(size_t) ch][i]; return std::sqrt (q / (double) (b - a)); };
+        const double clickDb = 20.0 * std::log10 (rms (0) / (amp / std::sqrt (2.0)));
+        const double bassDb = 20.0 * std::log10 (rms (2) / (amp / std::sqrt (2.0)));
+        std::printf ("leveller: click +%.2f dB, bass %+.2f dB\n", clickDb, bassDb);
+        CHECK_NEAR (clickDb, 12.0, 0.2);
+        CHECK_NEAR (bassDb, 0.0, 0.1);
+
+        e.setLeveller (false, -18.0f, -1.0f); // switch off -> back to the file level
+        Capture c2;
+        render (e, c2, 0.6);
+        double q = 0; for (size_t i = (size_t) (0.2 * sr); i < c2.size(); ++i) q += (double) c2.ch[0][i] * c2.ch[0][i];
+        CHECK_NEAR (20.0 * std::log10 (std::sqrt (q / (double) (c2.size() - (size_t) (0.2 * sr))) / (amp / std::sqrt (2.0))), 0.0, 0.2);
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 7. prepared transposition: pitch moves, timing and length don't --------------------------------
+    {
+        const auto fIn = dir.getChildFile ("Keys.wav"), fOut = dir.getChildFile ("Keys_up2.flac");
+        // 1 s of silence, then 440 Hz until 6 s, then silence again until 8 s
+        writeWav (fIn, 8.0, [] (double t) { return (t >= 1.0 && t < 6.0) ? (float) (0.4 * std::sin (2.0 * 3.14159265358979 * 440.0 * t)) : 0.0f; });
+
+        juce::String err;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const bool ok = Transposer::transposeFile (fIn, fOut, 2, false, [] (float) { return true; }, err);
+        std::printf ("transpose 8 s stereo: %.2f s of CPU\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0);
+        CHECK (ok);
+
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> a (fm.createReaderFor (fIn)), b (fm.createReaderFor (fOut));
+        CHECK (b != nullptr);
+        if (b != nullptr)
+        {
+            CHECK (b->lengthInSamples == a->lengthInSamples);
+            juce::AudioBuffer<float> buf (2, (int) b->lengthInSamples);
+            b->read (&buf, 0, buf.getNumSamples(), 0, true, true);
+            const float* x = buf.getReadPointer (0);
+
+            // frequency by zero crossings between 2 s and 5 s
+            int crossings = 0;
+            for (int i = (int) (2.0 * sr) + 1; i < (int) (5.0 * sr); ++i)
+                if ((x[i - 1] <= 0.0f) != (x[i] <= 0.0f)) ++crossings;
+            const double freq = crossings / 2.0 / 3.0;
+            std::printf ("transposed tone %.2f Hz (expected %.2f)\n", freq, 440.0 * std::pow (2.0, 2.0 / 12.0));
+            CHECK_NEAR (freq, 493.88, 1.0);
+
+            // onset still at 1.0 s
+            int onset = 0;
+            for (int i = 0; i < buf.getNumSamples(); ++i) if (std::abs (x[i]) > 0.1f) { onset = i; break; }
+            std::printf ("onset at %.4f s (expected 1.0000)\n", onset / sr);
+            CHECK_NEAR (onset / sr, 1.0, 0.015);
+
+            // level preserved (within 1 dB)
+            double q = 0; for (int i = (int) (2.0 * sr); i < (int) (5.0 * sr); ++i) q += (double) x[i] * x[i];
+            CHECK_NEAR (20.0 * std::log10 (std::sqrt (q / (3.0 * sr)) / (0.4 / std::sqrt (2.0))), 0.0, 1.0);
+        }
+    }
+
+    // ---- 8. library: songs and setlists survive a restart ------------------------------------------------
+    {
+        const auto root = dir.getChildFile ("Lib");
+        juce::String idA, idB, setId;
+        {
+            Library lib (root);
+            lib.loadAll();
+            pbc::Song a;
+            a.title = "Grande e' il Signore";
+            a.key = "D";
+            a.lengthSeconds = 245.5;
+            a.analysed = true;
+            a.tempo = pbc::TempoMap (72.0, { 4, 4 }, 3.27);
+            a.tempo.addTempoChange (64.0, 76.0);
+            pbc::Track t; t.name = "Click"; t.file = "/x/Click.wav"; t.role = 1; t.gainDb = -3.5f; t.outputPair = 2; t.measuredLufs = -26.0f;
+            a.tracks.push_back (t);
+            pbc::Section sc; sc.startBar = -1; sc.lengthBars = 1; a.sections.push_back (sc);
+            sc.startBar = 0; sc.lengthBars = 8; a.sections.push_back (sc);
+            pbc::setSectionPart (a, 0, pbc::CountIn);
+            pbc::setSectionPart (a, 1, pbc::Intro);
+            pbc::KeyVersion kv; kv.key = "E"; kv.files = { "/x/Click_E.wav" }; a.versions.push_back (kv); a.activeVersion = 0;
+            idA = lib.addSong (a);
+            pbc::Song b; b.title = "Canzone vuota"; b.tempo = pbc::TempoMap (100.0);
+            idB = lib.addSong (b);
+            setId = lib.addSetlist ("Domenica");
+            lib.findSetlist (setId)->songIds = { idB, idA };
+            lib.saveSetlist (*lib.findSetlist (setId));
+            CHECK (! lib.updateSong (idA, a)); // nothing changed: no write
+            a.title = "Grande e' il Signore (live)";
+            CHECK (lib.updateSong (idA, a));
+        }
+        Library lib (root);
+        lib.loadAll();
+        CHECK (lib.songs().size() == 2 && lib.setlists().size() == 1);
+        const auto* a = lib.findSong (idA);
+        CHECK (a != nullptr);
+        if (a != nullptr)
+        {
+            const auto& s2 = a->song;
+            CHECK (s2.title == "Grande e' il Signore (live)" && s2.key == "D" && std::abs (s2.lengthSeconds - 245.5) < 1e-9);
+            CHECK (std::abs (s2.tempo.initialBpm() - 72.0) < 1e-9 && std::abs (s2.tempo.firstBarSeconds() - 3.27) < 1e-9);
+            CHECK (s2.tempo.tempoChanges().size() == 1 && std::abs (s2.tempo.tempoChanges()[0].bpm - 76.0) < 1e-9);
+            CHECK (s2.tracks.size() == 1 && s2.tracks[0].gainDb == -3.5f && s2.tracks[0].outputPair == 2 && s2.tracks[0].role == 1);
+            CHECK (s2.sections.size() == 2 && s2.sections[0].name == "Count-in" && s2.sections[1].startBar == 0 && s2.sections[1].name == "Intro");
+            CHECK (s2.versions.size() == 1 && s2.activeVersion == 0 && s2.fileForTrack (0) == "/x/Click_E.wav");
+            CHECK (Library::songToJson (s2) == Library::songToJson (Library::songFromVar (Library::songToVar (s2))));
+        }
+        CHECK ((lib.setlists()[0].name == "Domenica" && lib.setlists()[0].songIds == juce::StringArray (idB, idA)));
+        lib.removeSong (idB);
+        Library lib2 (root);
+        lib2.loadAll();
+        CHECK ((lib2.songs().size() == 1 && lib2.setlists()[0].songIds == juce::StringArray (idA)));
+    }
+
+    // ---- 9. analysis thread: grid from a click WAV ---------------------------------------------------------
+    {
+        const auto fClick = dir.getChildFile ("ClickTrack.wav");
+        // 2 bars of count-in at 76 BPM 4/4, bar 1 of the click at 1.5 s; accent = higher, louder
+        writeWav (fClick, 40.0, [] (double t)
+        {
+            const double beat = 60.0 / 76.0;
+            if (t < 1.5) return 0.0f;
+            const double k = std::floor ((t - 1.5) / beat);
+            const double dt = t - 1.5 - k * beat;
+            if (dt > 0.03) return 0.0f;
+            const bool acc = ((int) k % 4) == 0;
+            return (float) ((acc ? 0.8 : 0.45) * std::exp (-dt / 0.006) * std::sin (2.0 * 3.14159265358979 * (acc ? 2000.0 : 1200.0) * dt));
+        });
+        std::atomic<bool> finished { false };
+        GuideAnalyzer::Result res;
+        GuideAnalyzer an ("x", fClick, {}, {}, "auto", [&] (GuideAnalyzer::Result r) { res = std::move (r); finished = true; });
+        an.startThread();
+        for (int i = 0; i < 300 && ! finished; ++i) juce::Thread::sleep (20);
+        CHECK (finished.load());
+        std::printf ("analysis: grid %d bpm %.3f first %.4f, note '%s'\n", res.gridOk, res.grid.bpm, res.grid.firstDownbeat, res.note.toRawUTF8());
+        CHECK (res.gridOk && std::abs (res.grid.bpm - 76.0) < 0.03 && std::abs (res.grid.firstDownbeat - 1.5) < 0.002);
+        CHECK (res.onsets.size() > 40 && ! res.transcribed);
+    }
+
+    // ---- 10. mono outputs: a stereo stem summed on one output ---------------------------------------------
+    {
+        const auto f = dir.getChildFile ("Mono.wav");
+        writeWav (f, 4.0, [] (double) { return 0.3f; });
+        AudioEngine e (dm);
+        e.loadSong (makeSong ({ f }, { 0 }), dir);
+        e.setStemMonoOutput (0, 3);
+        e.audioDeviceAboutToStart (&device);
+        pump (500);
+        e.play();
+        Capture c;
+        render (e, c, 1.0);
+        const auto a = (size_t) (0.3 * sr), b = (size_t) (0.9 * sr);
+        std::printf ("mono out: ch1 %.3f ch2 %.3f ch4 %.3f\n", meanAbs (c.ch[0], a, b), meanAbs (c.ch[1], a, b), meanAbs (c.ch[3], a, b));
+        CHECK_NEAR (meanAbs (c.ch[3], a, b), 0.3, 0.002);
+        CHECK_NEAR (meanAbs (c.ch[0], a, b), 0.0, 1e-6);
+        CHECK_NEAR (meanAbs (c.ch[2], a, b), 0.0, 1e-6);
+        CHECK (e.getSong().tracks[0].monoOutput == 3);
+        e.setStemMonoOutput (0, -1); // back to the stereo pair 1-2
+        Capture c2;
+        render (e, c2, 0.5);
+        CHECK_NEAR (meanAbs (c2.ch[0], (size_t) (0.2 * sr), (size_t) (0.45 * sr)), 0.3, 0.002);
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 11. arrangement: blocks played in a new order, automatic jumps exactly at block ends -------------
+    {
+        const auto f = dir.getChildFile ("Blocks.wav");
+        writeWav (f, 16.0, [] (double t) { return 0.1f * (float) (1 + (int) (t / 4.0)); }); // 4 s per block: 0.1 .. 0.4
+        auto song = makeSong ({ f }, { 0 });
+        song.sections.clear();
+        for (int i = 0; i < 4; ++i) { pbc::Section sc; sc.startBar = i * 2; sc.lengthBars = 2; song.sections.push_back (sc); }
+        song.ensureSectionIds();
+        auto& arr = song.editableArrangement(); // A C C B
+        const int A = song.sections[0].id, B = song.sections[1].id, C = song.sections[2].id;
+        arr.blocks = { A, C, C, B };
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        pump (600);
+        CHECK (e.playBlocks().size() == 4);
+        e.play();
+
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (18.0 * sr / blockSize); ++b)
+        {
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            c.ch[0].insert (c.ch[0].end(), buf[0].begin(), buf[0].end());
+            e.housekeeping();
+            pump (9);
+        }
+        auto lvl = [&] (double a, double b) { return meanAbs (c.ch[0], (size_t) (a * sr), (size_t) (b * sr)); };
+        std::printf ("arrangement: %.3f %.3f %.3f %.3f  after end %.4f, playing %d\n",
+                     lvl (0.5, 3.5), lvl (4.5, 7.5), lvl (8.5, 11.5), lvl (12.5, 15.5), lvl (16.2, 17.5), (int) e.isPlaying());
+        CHECK_NEAR (lvl (0.5, 3.5), 0.1, 0.002);
+        CHECK_NEAR (lvl (4.5, 7.5), 0.3, 0.002);
+        CHECK_NEAR (lvl (8.5, 11.5), 0.3, 0.002);
+        CHECK_NEAR (lvl (12.5, 15.5), 0.2, 0.002);
+        CHECK_NEAR (lvl (16.2, 17.5), 0.0, 1e-6);   // stopped at the end of the last block
+        CHECK (! e.isPlaying());
+        // the jump lands on the block boundary (within the 128-sample cross-fade)
+        size_t at = 0;
+        for (size_t i = (size_t) (3.5 * sr); i < c.ch[0].size(); ++i) if (c.ch[0][i] > 0.2f) { at = i; break; }
+        std::printf ("first jump at %.4f s (expected 4.0000)\n", (double) at / sr);
+        CHECK_NEAR ((double) at / sr, 4.0, 0.004);
+        e.audioDeviceStopped();
+    }
+
+    // ---- 12. loop: a block repeats from its start until the loop is switched off ---------------------------
+    {
+        const auto f = dir.getChildFile ("Blocks.wav");
+        writeWav (f, 16.0, [] (double t) { return 0.1f * (float) (1 + (int) (t / 4.0)); });
+        auto song = makeSong ({ f }, { 0 });
+        song.sections.clear();
+        for (int i = 0; i < 4; ++i) { pbc::Section sc; sc.startBar = i * 2; sc.lengthBars = 2; song.sections.push_back (sc); }
+        AudioEngine e (dm);
+        e.loadSong (song, dir);          // "Originale": A B C D
+        e.audioDeviceAboutToStart (&device);
+        pump (600);
+        e.toggleBlockLoop (1);           // B in loop, set before starting
+        e.play();
+
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (17.0 * sr / blockSize); ++b)
+        {
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            c.ch[0].insert (c.ch[0].end(), buf[0].begin(), buf[0].end());
+            e.housekeeping();
+            pump (9);
+        }
+        auto lvl = [&] (double a, double b) { return meanAbs (c.ch[0], (size_t) (a * sr), (size_t) (b * sr)); };
+        std::printf ("repeat: %.3f | %.3f %.3f | %.3f\n", lvl (0.5, 3.5), lvl (4.5, 7.5), lvl (8.5, 11.5), lvl (12.5, 15.5));
+        CHECK_NEAR (lvl (0.5, 3.5), 0.1, 0.002);   // A
+        CHECK_NEAR (lvl (4.5, 7.5), 0.2, 0.002);   // B
+        CHECK_NEAR (lvl (8.5, 11.5), 0.2, 0.002);  // B once more (repeat)
+        CHECK_NEAR (lvl (12.5, 15.5), 0.3, 0.002); // then C: the repeat switched itself off
+        CHECK (! e.isBlockLooped (1));
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 13. guide at the junctions: the right announcement, taken from before the target ---------------
+    {
+        // spoken cues (1.5 s long) that start in the second-to-last bar: before 4 s "B" (0.2),
+        // before 8 s "C" (0.3), before 12 s "D" (0.4); silence elsewhere. 2 s per bar, 2 bars per section.
+        const auto f = dir.getChildFile ("GuideCues.wav");
+        writeWav (f, 16.0, [] (double t)
+        {
+            for (int k = 1; k <= 3; ++k)
+                if (t >= 4.0 * k - 2.5 && t < 4.0 * k - 1.0) return 0.1f * (float) (k + 1);
+            return 0.0f;
+        });
+        auto song = makeSong ({ f }, { 0 });
+        song.tracks[0].name = "Guide";
+        song.tracks[0].role = (int) pbc::TrackRole::Guide;
+        song.sections.clear();
+        for (int i = 0; i < 4; ++i) { pbc::Section sc; sc.startBar = i * 2; sc.lengthBars = 2; song.sections.push_back (sc); }
+        song.ensureSectionIds();
+        auto& arr = song.editableArrangement();
+        arr.blocks = { song.sections[0].id, song.sections[2].id, song.sections[2].id, song.sections[1].id }; // A C C B
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        pump (600);
+        e.play();
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (16.0 * sr / blockSize); ++b)
+        {
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            c.ch[0].insert (c.ch[0].end(), buf[0].begin(), buf[0].end());
+            e.housekeeping();
+            pump (9);
+        }
+        auto lvl = [&] (double a, double b2) { return meanAbs (c.ch[0], (size_t) (a * sr), (size_t) (b2 * sr)); };
+        // cue heard before each block, and silence where nothing should be said
+        const double at[4] = { 1.5, 5.5, 9.5, 13.5 }, expected[4] = { 0.3, 0.3, 0.2, 0.3 };
+        std::printf ("guide at junctions:");
+        for (int i = 0; i < 4; ++i)
+        {
+            const double v = lvl (at[i] + 0.1, at[i] + 1.4);
+            std::printf (" %.3f", v);
+            CHECK_NEAR (v, expected[i], 0.001);
+            CHECK_NEAR (lvl (at[i] - 1.3, at[i] - 0.1), 0.0, 0.001);       // before the cue: silent
+        }
+        std::printf ("\n");
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 13b. repeat in "Originale": the repeated block is announced, then the natural next one ------------
+    {
+        const auto f = dir.getChildFile ("GuideCues2.wav");
+        writeWav (f, 16.0, [] (double t)
+        {
+            for (int k = 1; k <= 3; ++k)
+                if (t >= 4.0 * k - 2.5 && t < 4.0 * k - 1.0) return 0.1f * (float) (k + 1);
+            return 0.0f;
+        });
+        auto song = makeSong ({ f }, { 0 });
+        song.tracks[0].name = "GUIDA_64_SS";
+        song.tracks[0].role = (int) pbc::guessTrackRole (song.tracks[0].name);
+        song.sections.clear();
+        for (int i = 0; i < 4; ++i) { pbc::Section sc; sc.startBar = i * 2; sc.lengthBars = 2; song.sections.push_back (sc); }
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        pump (600);
+        e.play();
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (12.0 * sr / blockSize); ++b)
+        {
+            if (b == (int) (4.5 * sr / blockSize)) e.toggleBlockLoop (1); // repeat pressed while B plays, before its cue
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            c.ch[0].insert (c.ch[0].end(), buf[0].begin(), buf[0].end());
+            e.housekeeping();
+            pump (9);
+        }
+        auto lvl = [&] (double a, double b2) { return meanAbs (c.ch[0], (size_t) (a * sr), (size_t) (b2 * sr)); };
+        std::printf ("repeat + guide: before repeat %.3f (want 0.2), second pass %.3f (want 0.3)\n", lvl (5.6, 6.9), lvl (9.6, 10.9));
+        CHECK_NEAR (lvl (5.6, 6.9), 0.2, 0.001);
+        CHECK_NEAR (lvl (9.6, 10.9), 0.3, 0.001);
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 14. generated guide (empty song): count-in and announcements from the user's files ---------------
+    {
+        const auto kitDir = dir.getChildFile ("Kit");
+        kitDir.createDirectory();
+        auto burst = [] (double len) { return [len] (double t) { return t < len ? (float) (0.5 * std::sin (2.0 * 3.14159265358979 * 300.0 * t)) : 0.0f; }; };
+        for (auto n : { "1", "2", "3", "4" }) writeWav (kitDir.getChildFile (juce::String (n) + ".wav"), 0.12, burst (0.1), 44100.0);
+        writeWav (kitDir.getChildFile ("Strofa.wav"), 0.4, burst (0.3), 44100.0);
+        writeWav (kitDir.getChildFile ("leggimi.wav"), 0.4, burst (0.3), 44100.0); // not a cue: ignored
+
+        pbc::Song song;
+        song.title = "Vuota";
+        song.tempo = pbc::TempoMap (120.0, { 4, 4 }, 2.0);
+        song.generatedGuide = true;
+        auto add = [&] (int start, int len, int part) { pbc::Section sc; sc.startBar = start; sc.lengthBars = len; song.sections.push_back (sc); pbc::setSectionPart (song, (int) song.sections.size() - 1, part); };
+        add (-1, 1, pbc::CountIn); add (0, 2, pbc::Intro); add (2, 2, pbc::Strofa);
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        const auto kr = e.loadGuideKit (kitDir);
+        std::printf ("kit: %s (%s)\n", kr.message.toRawUTF8(), e.guideKitCues().joinIntoString (", ").toRawUTF8());
+        CHECK (kr.ok && e.guideKitCues().size() == 5 && e.generatedGuideActive());
+        e.setGuideChannel (3);
+        pump (300);
+        e.housekeeping();
+        e.play();
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (11.0 * sr / blockSize); ++b)
+        {
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            c.ch[3].insert (c.ch[3].end(), buf[3].begin(), buf[3].end());
+            e.housekeeping();
+            pump (5);
+        }
+        std::vector<double> onsets;
+        double lastOn = -1.0;
+        for (size_t i = 0; i < c.ch[3].size(); ++i)
+            if (std::abs (c.ch[3][i]) > 0.02f)
+            {
+                const double t = (double) i / sr;
+                if (t - lastOn > 0.25) onsets.push_back (t);
+                lastOn = t;
+            }
+        std::printf ("generated guide onsets:");
+        for (double t : onsets) std::printf (" %.3f", t);
+        std::printf ("  playing %d\n", (int) e.isPlaying());
+        const double want[5] = { 0.0, 0.5, 1.0, 1.5, 4.0 };
+        CHECK (onsets.size() == 5);
+        for (size_t i = 0; i < onsets.size() && i < 5; ++i) CHECK_NEAR (onsets[i], want[i], 0.003);
+        CHECK (! e.isPlaying()); // the empty song ended with its last block (10 s)
+        e.audioDeviceStopped();
+    }
+
+    // ---- 15. fade of the sequence: stems fade, the click goes on, a chosen block brings them back ---------
+    {
+        const auto f = dir.getChildFile ("Seq.wav");
+        writeWav (f, 30.0, [] (double) { return 0.25f; });
+        auto song = makeSong ({ f }, { 0 });
+        song.sections.clear();
+        for (int i = 0; i < 5; ++i) { pbc::Section sc; sc.startBar = i * 2; sc.lengthBars = 2; song.sections.push_back (sc); }
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+
+        e.setClickEnabled (true);
+        e.setClickChannel (2);
+        e.audioDeviceAboutToStart (&device);
+        pump (600);
+        e.play();
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (12.0 * sr / blockSize); ++b)
+        {
+            if (b == (int) (1.0 * sr / blockSize)) e.fadeOutSequence (1.0);
+            if (b == (int) (5.3 * sr / blockSize)) e.requestBlockJump (0);   // back to the first block, on the next bar (6 s)
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            for (int ch : { 0, 2 }) c.ch[(size_t) ch].insert (c.ch[(size_t) ch].end(), buf[(size_t) ch].begin(), buf[(size_t) ch].end());
+            e.housekeeping();
+            pump (6);
+        }
+        auto lvl = [&] (int ch, double a, double b) { return meanAbs (c.ch[(size_t) ch], (size_t) (a * sr), (size_t) (b * sr)); };
+        std::printf ("sequence fade: stems %.3f -> %.3f -> %.3f, click %.4f / %.4f, playing %d\n",
+                     lvl (0, 0.2, 0.9), lvl (0, 2.5, 5.5), lvl (0, 6.2, 7.5), lvl (2, 0.0, 2.0), lvl (2, 2.5, 5.5), (int) e.isPlaying());
+        CHECK_NEAR (lvl (0, 0.2, 0.9), 0.25, 0.002);
+        CHECK_NEAR (lvl (0, 2.5, 5.5), 0.0, 1e-4);          // faded
+        CHECK (lvl (2, 2.5, 5.5) > 0.3 * lvl (2, 0.0, 2.0)); // click still there
+        CHECK_NEAR (lvl (0, 6.2, 7.5), 0.25, 0.002);        // back with the chosen block
+        CHECK (e.isPlaying() && ! e.isSequenceFaded());
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 16. loop lanes: fitted to the song tempo, aligned to bar 1, only in the sections that enable them ---
+    {
+        // a 1-bar loop at 100 BPM (2.4 s): a click at its start; the song is 120 BPM (2 s per bar)
+        const auto f = dir.getChildFile ("Shaker 100bpm.wav");
+        writeWav (f, 2.4, [] (double t) { return t < 0.02 ? 0.6f : 0.05f; }, 44100.0);
+        pbc::Song song;
+        song.title = "Loop";
+        song.tempo = pbc::TempoMap (120.0, { 4, 4 }, 0.0);
+        for (int i = 0; i < 3; ++i) { pbc::Section sc; sc.startBar = i * 2; sc.lengthBars = 2; song.sections.push_back (sc); }
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        const auto r = e.addLoopLane (f);
+        std::printf ("loop lane: %s\n", r.message.toRawUTF8());
+        CHECK (r.ok && e.numLoopLanes() == 1);
+        e.toggleLoopCell (1, 0);       // only in the second section (bars 2-3 = 4..8 s)
+        e.setLoopOutput (0, 3, 0);     // mono on output 4
+        pump (300);
+        e.play();
+        Capture c;
+        render (e, c, 10.0);
+        auto lvl = [&] (double a, double b) { return meanAbs (c.ch[3], (size_t) (a * sr), (size_t) (b * sr)); };
+        std::printf ("loop: off %.4f, on %.4f, off %.4f\n", lvl (0.5, 3.9), lvl (4.1, 7.9), lvl (8.1, 9.9));
+        CHECK (lvl (0.5, 3.9) < 1e-4 && lvl (8.1, 9.9) < 1e-4 && lvl (4.1, 7.9) > 0.02);
+        // the loop's own hit falls on the bar lines of the song (4 s and 6 s)
+        for (double bar : { 4.0, 6.0 })
+        {
+            size_t at = 0;
+            for (size_t i = (size_t) ((bar - 0.2) * sr); i < (size_t) ((bar + 0.2) * sr); ++i)
+                if (std::abs (c.ch[3][i]) > 0.15f) { at = i; break; }
+            std::printf ("  loop hit at %.4f s (bar line %.1f)\n", (double) at / sr, bar);
+            CHECK_NEAR ((double) at / sr, bar, 0.01);
+        }
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 17. built-in English kit; in an arrangement the generated guide replaces the guide track ---------
+    {
+        const auto kitDir = juce::File (__FILE__).getParentDirectory().getParentDirectory().getChildFile ("app/guidekit");
+        const auto f = dir.getChildFile ("GuideTrack.wav");
+        writeWav (f, 20.0, [] (double) { return 0.3f; });
+        auto song = makeSong ({ f }, { 0 });
+        song.tracks[0].name = "Guide";
+        song.tracks[0].role = (int) pbc::TrackRole::Guide;
+        song.sections.clear();
+        auto add = [&] (int start, int len, int part) { pbc::Section sc; sc.startBar = start; sc.lengthBars = len; song.sections.push_back (sc); pbc::setSectionPart (song, (int) song.sections.size() - 1, part); };
+        add (0, 2, pbc::Intro); add (2, 2, pbc::Strofa); add (4, 2, pbc::Ritornello);
+        song.ensureSectionIds();
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        const auto kr = e.loadGuideKit (kitDir);
+        std::printf ("built-in kit: %s\n", kr.message.toRawUTF8());
+        CHECK (kr.ok && e.guideKitCues().size() == 44);
+        e.setGuideChannel (3);
+        CHECK (! e.generatedGuideActive());                    // "Original": the song's own guide
+        auto& s2 = e.songForEditing();
+        auto& arr = s2.editableArrangement();                  // Intro, Chorus, Chorus
+        arr.blocks = { s2.sections[0].id, s2.sections[2].id, s2.sections[2].id };
+        e.arrangementChanged (0);
+        e.housekeeping();
+        CHECK (e.generatedGuideActive());
+        pump (300);
+        e.play();
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (6.0 * sr / blockSize); ++b)
+        {
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            for (int ch : { 0, 3 }) c.ch[(size_t) ch].insert (c.ch[(size_t) ch].end(), buf[(size_t) ch].begin(), buf[(size_t) ch].end());
+            e.housekeeping();
+            pump (5);
+        }
+        const double orig = meanAbs (c.ch[0], (size_t) (0.5 * sr), (size_t) (5.5 * sr));
+        double cueAt = -1.0;
+        for (size_t i = 0; i < c.ch[3].size(); ++i) if (std::abs (c.ch[3][i]) > 0.02f) { cueAt = (double) i / sr; break; }
+        std::printf ("arrangement guide: original guide %.4f (muted), generated \"Chorus\" starts at %.3f s (bar 2 = 2.000)\n", orig, cueAt);
+        CHECK (orig < 1e-4);
+        CHECK_NEAR (cueAt, 2.0, 0.01); // announces the chorus on the first beat of the intro's last bar
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    dir.deleteRecursively();
+    if (failures == 0) std::printf ("Engine tests passed.\n");
+    else std::printf ("%d engine check(s) failed.\n", failures);
+    return failures == 0 ? 0 : 1;
+}
