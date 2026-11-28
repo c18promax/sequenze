@@ -186,33 +186,49 @@ public:
         }
     }
 
+    // 0 dB at the top; 0..-24 dB on the upper 53%, -24..-60 below (like a studio console meter)
+    static float scalePos (float db)
+    {
+        if (db >= 0.0f) return 1.0f;
+        if (db >= -24.0f) return 0.47f + 0.53f * (db + 24.0f) / 24.0f;
+        return juce::jmax (0.0f, 0.47f * (db + 60.0f) / 36.0f);
+    }
+
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat();
+        const float barW = 6.0f;
+        auto bar = r.removeFromRight (barW);
+        const float top = bar.getY() + 4.0f, h = bar.getHeight() - 8.0f;
+        auto yFor = [&] (float db) { return top + h * (1.0f - scalePos (db)); };
+
+        // numbers and ticks
+        g.setFont (mono (8.0f));
+        for (int d : { 0, 3, 6, 9, 12, 15, 18, 21, 24, 30, 35, 40, 45, 50, 60 })
+        {
+            const float y = yFor ((float) -d);
+            g.setColour (col::textDim);
+            g.drawText (juce::String (d), juce::Rectangle<float> (r.getX(), y - 5.0f, r.getWidth() - 4.0f, 10.0f),
+                        juce::Justification::centredRight, false);
+            g.setColour (col::textFaint);
+            g.fillRect (r.getRight() - 3.0f, y - 0.5f, 2.5f, 1.0f);
+        }
+
         g.setColour (juce::Colour (0xff0d0e10));
-        g.fillRoundedRectangle (r, 2.0f);
-
-        auto inner = r.reduced (1.0f);
-        const float h = inner.getHeight();
-        auto yFor = [&] (float db) { return inner.getBottom() - h * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f); };
-
-        const float top = yFor (shown);
-        if (top < inner.getBottom())
+        g.fillRoundedRectangle (bar.withTrimmedTop (3.0f).withTrimmedBottom (3.0f), 1.5f);
+        const float yTop = yFor (shown);
+        const float bottom = top + h;
+        if (shown > -60.0f && yTop < bottom)
         {
             juce::ColourGradient grad (col::hot, 0.0f, yFor (0.0f), col::accent, 0.0f, yFor (-18.0f), false);
             grad.addColour (0.25, col::warn);
             g.setGradientFill (grad);
-            g.fillRect (juce::Rectangle<float> (inner.getX(), top, inner.getWidth(), inner.getBottom() - top));
+            g.fillRect (juce::Rectangle<float> (bar.getX() + 1.0f, yTop, barW - 2.0f, bottom - yTop));
         }
-
-        g.setColour (juce::Colour (0xff0d0e10)); // segment gaps
-        for (float y = inner.getBottom() - 3.0f; y > inner.getY(); y -= 3.0f)
-            g.fillRect (inner.getX(), y, inner.getWidth(), 1.0f);
-
-        if (hold > -59.0f)
+        if (hold > -60.0f)
         {
-            g.setColour (hold > -0.5f ? col::hot : col::text.withAlpha (0.85f));
-            g.fillRect (inner.getX(), yFor (hold), inner.getWidth(), 1.5f);
+            g.setColour (hold > -0.5f ? col::hot : col::text.withAlpha (0.7f));
+            g.fillRect (bar.getX() + 1.0f, yFor (hold) - 0.5f, barW - 2.0f, 1.5f);
         }
     }
 
@@ -262,48 +278,55 @@ public:
         return minDb + t * (0.0f - minDb);
     }
 
+    static constexpr float capH = 44.0f;
+
     void paint (juce::Graphics& g) override
     {
         auto area = getLocalBounds().toFloat();
-        const float capH = 26.0f;
         const float trackTop = area.getY() + capH * 0.5f;
         const float trackH = area.getHeight() - capH;
-        const float cx = area.getCentreX();
+        const float cx = area.getCentreX() + 4.0f;
         auto yFor = [&] (float d) { return trackTop + trackH * (1.0f - dbToPos (d)); };
 
-        // groove
-        g.setColour (juce::Colour (0xff0b0c0e));
-        g.fillRoundedRectangle (cx - 2.0f, trackTop, 4.0f, trackH, 2.0f);
+        // thin dark track
+        g.setColour (juce::Colour (0xff070809));
+        g.fillRect (cx - 1.5f, trackTop - 4.0f, 3.0f, trackH + 8.0f);
 
-        // scale
-        g.setFont (font (9.0f));
-        for (float d : { 6.0f, 0.0f, -6.0f, -12.0f, -24.0f, -40.0f })
+        // ticks on the left of the track (longer at 0 dB and every 10 dB)
+        for (float d : { 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -15.0f, -18.0f, -21.0f, -24.0f, -30.0f,
+                         -35.0f, -40.0f, -45.0f, -50.0f, -60.0f })
         {
-            const float y = yFor (d);
-            g.setColour (std::abs (d) < 0.01f ? col::textDim : col::textFaint);
-            g.fillRect (cx - 14.0f, y, 8.0f, 1.0f);
-            g.fillRect (cx + 6.0f, y, 8.0f, 1.0f);
+            const bool major = std::abs (d) < 0.01f || std::fmod (std::abs (d), 10.0f) < 0.01f || d > 0.0f;
+            g.setColour (std::abs (d) < 0.01f ? col::text.withAlpha (0.8f) : col::textFaint);
+            const float len = major ? 9.0f : 6.0f;
+            g.fillRect (cx - 4.0f - len, yFor (d) - 0.5f, len, 1.0f);
         }
 
-        // cap
+        // cap: tall, rounded, translucent grey with grip lines, a white line across
         const float y = yFor (db);
-        const auto cap = juce::Rectangle<float> (cx - 17.0f, y - capH * 0.5f, 34.0f, capH);
-        g.setColour (juce::Colour (0xff3a3f47));
+        const auto cap = juce::Rectangle<float> (cx - 10.0f, y - capH * 0.5f, 20.0f, capH);
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), 4.0f);
+        juce::ColourGradient body (juce::Colour (0xffa9adb3), cap.getX(), cap.getY(), juce::Colour (0xff7d8188), cap.getX(), cap.getBottom(), false);
+        body.addColour (0.5, juce::Colour (0xff92969c));
+        g.setGradientFill (body);
         g.fillRoundedRectangle (cap, 4.0f);
-        g.setColour (juce::Colour (0xff555b65));
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
         g.drawRoundedRectangle (cap.reduced (0.5f), 4.0f, 1.0f);
-        g.setColour (juce::Colour (0xff1d2024));
-        g.fillRect (cap.getX() + 5.0f, cap.getCentreY() - 3.0f, cap.getWidth() - 10.0f, 1.0f);
-        g.fillRect (cap.getX() + 5.0f, cap.getCentreY() + 2.0f, cap.getWidth() - 10.0f, 1.0f);
-        g.setColour (db <= -59.5f ? col::textFaint : accent);
-        g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 0.75f, cap.getWidth() - 6.0f, 1.5f);
+        g.setColour (juce::Colours::black.withAlpha (0.28f));
+        for (float k : { -15.0f, -11.0f, -7.0f, 7.0f, 11.0f, 15.0f })
+            g.fillRect (cap.getX() + 4.0f, cap.getCentreY() + k, cap.getWidth() - 8.0f, 1.0f);
+        g.setColour (db <= -59.5f ? juce::Colours::white.withAlpha (0.4f) : juce::Colours::white);
+        g.fillRect (cap.getX() - 13.0f, cap.getCentreY() - 0.75f, cap.getWidth() + 13.0f, 1.5f);
+        g.setColour (accent.withAlpha (0.9f)); // the strip's colour, a hint on the cap's edge
+        g.fillRect (cap.getRight() - 2.5f, cap.getY() + 6.0f, 1.5f, cap.getHeight() - 12.0f);
     }
 
     void mouseDown (const juce::MouseEvent&) override { startPos = dbToPos (db); }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        const float trackH = (float) getHeight() - 26.0f;
+        const float trackH = (float) getHeight() - capH;
         const float scale = e.mods.isShiftDown() ? 0.2f : 1.0f;
         const float p = startPos - (float) e.getDistanceFromDragStartY() / trackH * scale;
         setDb (snapUnity (posToDb (p)), true);
@@ -327,6 +350,6 @@ inline juce::String dbText (float db)
 {
     if (db <= -59.5f)
         return juce::String (juce::CharPointer_UTF8 ("-\xe2\x88\x9e"));
-    return (db > 0.05f ? "+" : "") + juce::String (db, 1);
+    return ((db > 0.05f ? "+" : "") + juce::String (db, 1)).replaceCharacter ('.', ',');
 }
 } // namespace ui

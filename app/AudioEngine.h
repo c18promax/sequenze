@@ -89,7 +89,7 @@ public:
     // original guide track is muted and the guide is rebuilt from the kit in the order of the arrangement.
     bool generatedGuideActive() const
     {
-        return hasGuideKit() && (song.generatedGuide || (song.activeArrangement >= 0 && ! song.isEmpty()));
+        return hasGuideKit() && (song.generatedGuide || song.isEmpty() || song.activeArrangement >= 0);
     }
     void setGuideGainDb (float db) { guideGain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
     void setGuideChannel (int ch) { guideChannel = juce::jmax (0, ch); }
@@ -159,6 +159,8 @@ public:
         clickAccent = accent; clickQuarter = quarter; clickEighth = eighth; clickSixteenth = sixteenth;
     }
     int getClickChannel() const { return clickChannel.load(); }
+    void setClickSound (int sound) { clickSound = sound; }
+    void setClickAccentOn (bool on) { clickAccentOn = on; }
     float takeClickPeak();
 
     // Pad: independent loop on an output pair (0 = outputs 1-2, 1 = outputs 3-4, ...).
@@ -299,6 +301,8 @@ private:
     std::atomic<bool> guideMuted { false };
     std::atomic<bool> resetVoices { false };
     std::atomic<bool> genGuideOn { false };
+    std::atomic<int> clickSound { 0 };
+    std::atomic<bool> clickAccentOn { true };
     std::atomic<float> guideGain { 1.0f };
     std::atomic<int> guideChannel { 1 };
     std::atomic<float> guidePeak { 0.0f };

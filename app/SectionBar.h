@@ -46,6 +46,9 @@ private:
     void showArrangementMenu();
     void showBlockMenu (int blockIndex);
     void addSectionMenu (juce::PopupMenu& m, int baseId) const;
+    // empty songs: a new part of any type (8 bars, added at the end of the song) can be put anywhere
+    void addNewPartMenu (juce::PopupMenu& m, int baseId) const;
+    int appendNewSection (int part); // returns its id
     // edits on the active arrangement (makes one from "Originale" if needed)
     void editBlocks (std::function<int (std::vector<int>& ids)> edit); // returns the cursor shift
     void askArrangementName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);

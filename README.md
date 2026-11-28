@@ -211,3 +211,10 @@ Nelle canzoni vuote, in EDIT, sotto le sezioni c'è **+ LOOP**: aggiungi shaker,
 Il file `.github/workflows/build.yml` costruisce l'app su GitHub a ogni aggiornamento: per Mac un file `.dmg`, per Windows uno `.zip`.
 Con un tag `vX.Y.Z` le mette in **Releases**, pronte da scaricare.
 Sul Mac, la prima volta: tasto destro su Sequenze > Apri (l'app non è firmata con un account Apple Developer).
+
+## Novità (29 novembre, notte)
+
+- **"+" in fondo ai blocchi** (canzoni vuote): "Parte nuova" con tutti i tipi di parte (Strofa, Coro, Bridge…); ogni parte nuova è lunga 8 battute. Sotto ci sono le parti già fatte da ripetere. Lo stesso vale per "Inserisci prima/dopo" col tasto destro.
+- **Guida sempre attiva nelle canzoni vuote**, anche in quelle create prima di questa versione.
+- **Click: tasto "•••"** sulla striscia del mixer, con suono (Classico, Legnetto, Campanaccio, Bacchette, Hi-hat, Bip digitale), accento sul primo battito acceso o spento, suddivisione 1/4 - 1/8 - 1/16.
+- **Mixer**: tutte le strisce sono allineate. Fader in stile console, con cappuccio alto, linea bianca, tacche e scala del meter 0…60.

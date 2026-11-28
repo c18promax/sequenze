@@ -376,7 +376,7 @@ MainComponent::MainComponent()
     fitButton.onClick = [this] { timeline.zoomToFit(); };
 
     mixer.onGuideChannel = [this] (int ch) { settings.guideChannel = ch; saveAppSettings(); };
-    mixer.onClickSubdivision = [this] (int i) { settings.clickSubdivision = i; applyClickLevels(); saveAppSettings(); };
+    mixer.onClickOptions = [this] (juce::Component& b) { showClickOptions (b); };
     timeline.onLoopsChanged = [this] { mixer.rebuild(); };
     timeline.onAddLoops = [this]
     {
@@ -407,7 +407,7 @@ MainComponent::MainComponent()
         else
             engine.locateBlock (k);
     };
-    sectionBar.onArrangementEdited = [this] { repaint (headerBounds()); };
+    sectionBar.onArrangementEdited = [this] { repaint (headerBounds()); timeline.repaint(); };
     timeline.onStructureChanged = [this]
     {
         engine.songForEditing().userEditedStructure = true; // the analysis won't overwrite it any more
@@ -1514,6 +1514,8 @@ void MainComponent::saveAppSettings()
     o->setProperty ("guideKitFolder", settings.guideKitFolder);
     o->setProperty ("guideChannel", settings.guideChannel);
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
+    o->setProperty ("clickSound", settings.clickSound);
+    o->setProperty ("clickAccentOn", settings.clickAccentOn);
     o->setProperty ("lastBpm", settings.lastBpm);
     o->setProperty ("setlist", setlistPanel.currentSetlistId());
     o->setProperty ("song", currentSongId);
@@ -1564,7 +1566,8 @@ void MainComponent::loadAppSettings()
         settings.guideKitFolder = get ("guideKitFolder", settings.guideKitFolder).toString();
         settings.guideChannel = (int) get ("guideChannel", settings.guideChannel);
         settings.clickSubdivision = juce::jlimit (0, 2, (int) get ("clickSubdivision", settings.clickSubdivision));
-        mixer.clickSubdivision = settings.clickSubdivision;
+        settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
+        settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
         applyClickLevels();
         engine.setGuideChannel (settings.guideChannel);
         if (settings.guideKitFolder.isNotEmpty())
@@ -1889,4 +1892,35 @@ void MainComponent::applyClickLevels()
     const float eighth = sub >= 1 ? (settings.clickEighth > 0.0f ? settings.clickEighth : 0.5f) : 0.0f;
     const float sixteenth = sub >= 2 ? (settings.clickSixteenth > 0.0f ? settings.clickSixteenth : 0.35f) : 0.0f;
     engine.setClickLevels (settings.clickAccent, settings.clickQuarter, eighth, sixteenth);
+    engine.setClickSound (settings.clickSound);
+    engine.setClickAccentOn (settings.clickAccentOn);
+}
+
+void MainComponent::showClickOptions (juce::Component& target)
+{
+    juce::PopupMenu sounds;
+    for (int i = 0; i < pbc::clickSoundCount; ++i)
+        sounds.addItem (10 + i, pbc::clickSoundName (i), true, settings.clickSound == i);
+
+    juce::PopupMenu m;
+    m.addSectionHeader ("CLICK");
+    m.addSubMenu ("Suono: " + juce::String (pbc::clickSoundName (settings.clickSound)), sounds);
+    m.addItem (2, "Accento sul primo battito", true, settings.clickAccentOn);
+    m.addSeparator();
+    m.addSectionHeader ("SUDDIVISIONE");
+    m.addItem (20, "1/4", true, settings.clickSubdivision == 0);
+    m.addItem (21, "1/8", true, settings.clickSubdivision == 1);
+    m.addItem (22, "1/16", true, settings.clickSubdivision == 2);
+
+    juce::Component::SafePointer<MainComponent> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [safe] (int r)
+    {
+        if (safe == nullptr || r == 0) return;
+        auto& st = safe->settings;
+        if (r >= 10 && r < 10 + pbc::clickSoundCount) st.clickSound = r - 10;
+        else if (r == 2) st.clickAccentOn = ! st.clickAccentOn;
+        else if (r >= 20 && r <= 22) st.clickSubdivision = r - 20;
+        safe->applyClickLevels();
+        safe->saveAppSettings();
+    });
 }

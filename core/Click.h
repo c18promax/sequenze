@@ -12,7 +12,12 @@ struct ClickSettings
     float quarter = 0.7f;   // other beats
     float eighth = 0.0f;
     float sixteenth = 0.0f;
+    int sound = 0;          // ClickSound
+    bool accentOn = true;   // false: the first beat sounds like the others
 };
+
+enum ClickSound : int { ClickBeep = 0, ClickWoodblock, ClickCowbell, ClickSticks, ClickHiHat, ClickDigital, clickSoundCount };
+const char* clickSoundName (int sound);
 
 // Synthesised click (no audio files). Stateless: the output depends only on the sample
 // position, so any block splitting and any section jump gives the same result.

@@ -178,7 +178,7 @@ void SectionBar::paint (juce::Graphics& g)
 
         if (i == (int) blocks.size()) // "+" chip
         {
-            if (engine.getSong().sections.empty()) break;
+            if (engine.getSong().sections.empty() && ! engine.getSong().isEmpty()) break;
             g.setColour (ui::col::panelHi);
             g.fillRoundedRectangle (r.withWidth (44.0f), 7.0f);
             g.setColour (ui::col::line);
@@ -289,10 +289,42 @@ void SectionBar::addSectionMenu (juce::PopupMenu& m, int baseId) const
         m.addItem (baseId + (int) i, juce::String (sections[i].name) + "   (" + juce::String (sections[i].lengthBars) + (sections[i].lengthBars == 1 ? " bar)" : " battute)"));
 }
 
+void SectionBar::addNewPartMenu (juce::PopupMenu& m, int baseId) const
+{
+    for (int t = 0; t < pbc::partTypeCount(); ++t)
+        if (t != pbc::CountIn)
+            m.addItem (baseId + t, juce::String (pbc::partInfo (t).name));
+}
+
+int SectionBar::appendNewSection (int part)
+{
+    auto& song = engine.songForEditing();
+    pbc::Section sc;
+    sc.startBar = song.sections.empty() ? 0 : song.sections.back().endBar();
+    sc.lengthBars = 8;
+    song.sections.push_back (sc);
+    pbc::setSectionPart (song, (int) song.sections.size() - 1, part);
+    song.ensureSectionIds();
+    return song.sections.back().id;
+}
+
 void SectionBar::showBlockMenu (int k)
 {
     const int n = (int) engine.playBlocks().size();
     juce::PopupMenu insertAfter, insertBefore;
+    const bool empty = engine.getSong().isEmpty();
+    if (empty)
+    {
+        juce::PopupMenu newAfter, newBefore;
+        addNewPartMenu (newAfter, 3000);
+        addNewPartMenu (newBefore, 4000);
+        insertAfter.addSubMenu ("Parte nuova", newAfter);
+        insertBefore.addSubMenu ("Parte nuova", newBefore);
+        insertAfter.addSeparator();
+        insertBefore.addSeparator();
+        insertAfter.addSectionHeader ("Ripeti una parte");
+        insertBefore.addSectionHeader ("Ripeti una parte");
+    }
     addSectionMenu (insertAfter, 1000);
     addSectionMenu (insertBefore, 2000);
 
@@ -326,6 +358,16 @@ void SectionBar::showBlockMenu (int k)
             self.editBlocks ([k] (std::vector<int>& b) { std::swap (b[(size_t) k], b[(size_t) k - 1]); return 0; });
         else if (r == 4)
             self.editBlocks ([k] (std::vector<int>& b) { std::swap (b[(size_t) k], b[(size_t) k + 1]); return 0; });
+        else if (r >= 3000 && r < 4000)
+        {
+            const int part = r - 3000;
+            self.editBlocks ([&self, k, cur, part] (std::vector<int>& b) { b.insert (b.begin() + k + 1, self.appendNewSection (part)); return k + 1 <= cur ? 1 : 0; });
+        }
+        else if (r >= 4000 && r < 5000)
+        {
+            const int part = r - 4000;
+            self.editBlocks ([&self, k, cur, part] (std::vector<int>& b) { b.insert (b.begin() + k, self.appendNewSection (part)); return k <= cur ? 1 : 0; });
+        }
         else if (r >= 1000 && r < 2000)
         {
             const int id = idOf (r - 1000);
@@ -431,11 +473,26 @@ void SectionBar::mouseDown (const juce::MouseEvent& e)
         if (engine.getSong().sections.empty()) return;
         juce::PopupMenu m;
         m.addSectionHeader ("Aggiungi in fondo");
+        if (engine.getSong().isEmpty())
+        {
+            juce::PopupMenu fresh;
+            addNewPartMenu (fresh, 3000);
+            m.addSubMenu ("Parte nuova", fresh);
+            m.addSeparator();
+            m.addSectionHeader ("Ripeti una parte");
+        }
         addSectionMenu (m, 1000);
         juce::Component::SafePointer<SectionBar> safe (this);
         m.showMenuAsync (juce::PopupMenu::Options(), [safe] (int r)
         {
             if (safe == nullptr || r < 1000) return;
+            if (r >= 3000)
+            {
+                const int part = r - 3000;
+                auto* self = safe.getComponent();
+                safe->editBlocks ([self, part] (std::vector<int>& b) { b.push_back (self->appendNewSection (part)); return 0; });
+                return;
+            }
             const int id = safe->engine.getSong().sections[(size_t) (r - 1000)].id;
             safe->editBlocks ([id] (std::vector<int>& b) { b.push_back (id); return 0; });
         });

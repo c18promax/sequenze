@@ -1592,6 +1592,8 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
             cs.quarter = clickQuarter.load();
             cs.eighth = clickEighth.load();
             cs.sixteenth = clickSixteenth.load();
+            cs.sound = clickSound.load();
+            cs.accentOn = clickAccentOn.load();
 
             juce::FloatVectorOperations::clear (clickScratch.data(), chunk);
             pbc::ClickGenerator::render (song.tempo, cs, sampleRate, pos, clickScratch.data(), chunk);

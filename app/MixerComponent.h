@@ -17,8 +17,7 @@ public:
         juce::Colour accent = ui::col::accent;
         bool master = false;
         float initialDb = 0.0f;
-        juce::StringArray choices;        // small row of buttons (e.g. click 1/4 1/8 1/16)
-        int choiceIndex = 0;
+        bool hasMoreButton = false;       // "..." in the top corner (options menu)
     };
 
     explicit MixerStrip (const Config& c);
@@ -26,8 +25,7 @@ public:
     std::function<void (float)> onGain;
     std::function<void (bool)> onMute, onSolo;
     std::function<void (int)> onOutput;
-    std::function<void (int)> onChoice;
-    void setChoice (int index);
+    std::function<void (juce::Component&)> onMore;
 
     void setMeter (float linearPeak) { meter.setLevel (linearPeak); }
     void setMuted (bool m) { muteButton.setOn (m); }
@@ -58,7 +56,7 @@ private:
     juce::ComboBox outputBox;
     juce::String dbString;
     juce::Colour subColour = ui::col::textDim;
-    juce::OwnedArray<ui::IconButton> choiceButtons;
+    std::unique_ptr<ui::IconButton> moreButton;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixerStrip)
 };
@@ -72,8 +70,7 @@ public:
     void rebuild();   // after a song is loaded
     void refreshLabels(); // role / leveller line under each stem name
     std::function<void (int)> onGuideChannel; // saved in the app settings
-    std::function<void (int)> onClickSubdivision; // 0 = 1/4, 1 = 1/8, 2 = 1/16
-    int clickSubdivision = 0;
+    std::function<void (juce::Component&)> onClickOptions; // "..." on the click strip
     void tick();      // ~30 Hz: meters
     void resized() override;
     void paint (juce::Graphics&) override;

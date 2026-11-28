@@ -27,15 +27,12 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
 {
     addAndMakeVisible (fader);
     addAndMakeVisible (meter);
-    for (int i = 0; i < cfg.choices.size(); ++i)
+    if (cfg.hasMoreButton)
     {
-        auto* b = choiceButtons.add (new ui::IconButton (ui::IconButton::Icon::None, cfg.choices[i]));
-        b->setFontSize (10.0f);
-        b->setToggleable (true);
-        b->setOnColour (cfg.accent);
-        b->setOn (i == cfg.choiceIndex);
-        b->onClick = [this, i] { setChoice (i); if (onChoice) onChoice (i); };
-        addAndMakeVisible (b);
+        moreButton = std::make_unique<ui::IconButton> (ui::IconButton::Icon::None, juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2")));
+        moreButton->setFontSize (9.0f);
+        moreButton->onClick = [this] { if (onMore) onMore (*moreButton); };
+        addAndMakeVisible (*moreButton);
     }
     fader.setAccent (cfg.accent);
     fader.setDb (cfg.initialDb, false);
@@ -88,7 +85,13 @@ void MixerStrip::paint (juce::Graphics& g)
 
     g.setColour (ui::col::text);
     g.setFont (ui::mono (11.0f));
-    g.drawText (dbString, 0, 6, getWidth(), 14, juce::Justification::centred, false);
+    {
+        const auto box = juce::Rectangle<float> (6.0f, 3.0f, (float) getWidth() - (moreButton != nullptr ? 36.0f : 12.0f), 18.0f);
+        g.setColour (juce::Colour (0xff121316));
+        g.fillRoundedRectangle (box, 4.0f);
+        g.setColour (ui::col::text);
+        g.drawText (dbString, box.toNearestInt(), juce::Justification::centred, false);
+    }
 
     auto nameArea = juce::Rectangle<int> (3, getHeight() - (cfg.sub.isEmpty() ? 22 : 32), getWidth() - 6, 14);
     g.setColour (cfg.master ? ui::col::text : ui::col::text.withAlpha (0.92f));
@@ -108,51 +111,31 @@ void MixerStrip::mouseUp (const juce::MouseEvent& e)
         onNameClicked();
 }
 
-void MixerStrip::setChoice (int index)
-{
-    cfg.choiceIndex = index;
-    for (int i = 0; i < choiceButtons.size(); ++i)
-        choiceButtons[i]->setOn (i == index);
-}
-
 void MixerStrip::resized()
 {
+    // the same rows in every strip (empty when a strip has no such control): all faders line up
     auto r = getLocalBounds().reduced (4, 0);
+    if (moreButton != nullptr)
+        moreButton->setBounds (getWidth() - 26, 3, 22, 16);
     r.removeFromTop (24);
+    r.removeFromBottom (34);                         // name + second line
 
-    const int bottomNames = cfg.sub.isEmpty() ? 24 : 34;
-    r.removeFromBottom (bottomNames);
-
+    auto outRow = r.removeFromBottom (22);
     if (cfg.hasOutput)
-    {
-        outputBox.setBounds (r.removeFromBottom (22).reduced (2, 0));
-        r.removeFromBottom (4);
-    }
-    if (! choiceButtons.isEmpty())
-    {
-        auto row = r.removeFromBottom (20);
-        const int w = row.getWidth() / choiceButtons.size();
-        for (auto* b : choiceButtons)
-            b->setBounds (row.removeFromLeft (w).reduced (1, 0));
-        r.removeFromBottom (4);
-    }
-    if (cfg.hasMute || cfg.hasSolo)
-    {
-        auto row = r.removeFromBottom (24);
-        if (cfg.hasMute && cfg.hasSolo)
-        {
-            muteButton.setBounds (row.removeFromLeft (row.getWidth() / 2).reduced (2, 0));
-            soloButton.setBounds (row.reduced (2, 0));
-        }
-        else if (cfg.hasMute)
-        {
-            muteButton.setBounds (row.reduced (10, 0));
-        }
-        r.removeFromBottom (4);
-    }
+        outputBox.setBounds (outRow.reduced (2, 0));
+    r.removeFromBottom (4);
 
-    meter.setBounds (r.removeFromLeft (9).reduced (0, 4));
-    r.removeFromLeft (2);
+    auto row = r.removeFromBottom (24);
+    if (cfg.hasMute && cfg.hasSolo)
+    {
+        muteButton.setBounds (row.removeFromLeft (row.getWidth() / 2).reduced (2, 0));
+        soloButton.setBounds (row.reduced (2, 0));
+    }
+    else if (cfg.hasMute)
+        muteButton.setBounds (row.reduced (10, 0));
+    r.removeFromBottom (4);
+
+    meter.setBounds (r.removeFromRight (juce::jmin (28, r.getWidth() / 2 - 4)).reduced (0, 2));
     fader.setBounds (r);
 }
 
@@ -242,8 +225,7 @@ void MixerComponent::rebuild()
         c.outputs = monoNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getClickChannel(), c.outputs.size() - 1);
         c.accent = ui::col::warn;
-        c.choices = { "1/4", "1/8", "1/16" };
-        c.choiceIndex = clickSubdivision;
+        c.hasMoreButton = true;
         clickStrip = std::make_unique<MixerStrip> (c);
         clickStrip->setMuted (! engine.isClickEnabled());
         clickMuted = ! engine.isClickEnabled();
@@ -251,7 +233,7 @@ void MixerComponent::rebuild()
         clickStrip->onGain = [this] (float db) { clickDb = db; engine.setClickGainDb (db); };
         clickStrip->onMute = [this] (bool m) { clickMuted = m; engine.setClickEnabled (! m); };
         clickStrip->onOutput = [this] (int ch) { engine.setClickChannel (ch); };
-        clickStrip->onChoice = [this] (int i) { clickSubdivision = i; if (onClickSubdivision) onClickSubdivision (i); };
+        clickStrip->onMore = [this] (juce::Component& b) { if (onClickOptions) onClickOptions (b); };
     }
     // loop lanes (shaker, tambourine...): like stems, mono or stereo outputs
     for (int i = 0; i < engine.numLoopLanes(); ++i)

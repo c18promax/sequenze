@@ -828,8 +828,41 @@ static void testLoops()
     CHECK (s.sections[0].loopMask == 0b1);
 }
 
+static void testClickSounds()
+{
+    const TempoMap t (120.0, { 4, 4 }, 0.0); // a beat every 0.5 s
+    const double sr = 48000.0;
+    for (int sound = 0; sound < clickSoundCount; ++sound)
+    {
+        ClickSettings cs;
+        cs.sound = sound;
+        std::vector<float> whole (96000, 0.0f), split (96000, 0.0f);
+        ClickGenerator::render (t, cs, sr, 0, whole.data(), 96000);
+        for (int pos = 0; pos < 96000; pos += 333) // any block split gives the same samples
+            ClickGenerator::render (t, cs, sr, pos, split.data() + pos, std::min (333, 96000 - pos));
+        double e = 0.0, diff = 0.0;
+        for (size_t i = 0; i < whole.size(); ++i) { e += whole[i] * whole[i]; diff += std::fabs (whole[i] - split[i]); }
+        CHECK (e > 1.0 && diff < 1e-3);
+        // a hit on every beat, silence before the first one ends... and nothing between beats
+        float mid = 0.0f;
+        for (size_t i = 12000; i < 23000; ++i) mid = std::max (mid, std::fabs (whole[i]));
+        CHECK (mid < 1e-4);
+        CHECK (std::string (clickSoundName (sound)).size() > 2);
+    }
+    // accent off: the first beat is the same as the others
+    ClickSettings on, off;
+    off.accentOn = false;
+    std::vector<float> a (48000, 0.0f), b (48000, 0.0f);
+    ClickGenerator::render (t, on, sr, 0, a.data(), 48000);
+    ClickGenerator::render (t, off, sr, 0, b.data(), 48000);
+    double d1 = 0.0, dSame = 0.0;
+    for (int i = 0; i < 1000; ++i) { d1 += std::fabs (a[(size_t) i] - b[(size_t) i]); dSame += std::fabs (b[(size_t) i] - b[(size_t) (24000 + i)]); }
+    CHECK (d1 > 1.0 && dSame < 1e-3);
+}
+
 int main()
 {
+    testClickSounds();
     testLoops();
     testGuideCues();
     testArrangement();

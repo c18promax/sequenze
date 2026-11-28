@@ -17,7 +17,9 @@ struct AppSettings
     int ltcChannel = -1;      // -1 = off, otherwise 0-based output
     int ltcRateIndex = 1;     // 0: 24, 1: 25, 2: 29.97 DF, 3: 30
     float clickAccent = 1.0f, clickQuarter = 0.7f, clickEighth = 0.0f, clickSixteenth = 0.0f;
-    int clickSubdivision = 0; // 0 = 1/4, 1 = 1/8, 2 = 1/16 (buttons on the click strip)
+    int clickSubdivision = 0; // 0 = 1/4, 1 = 1/8, 2 = 1/16 ("..." on the click strip)
+    int clickSound = 0;       // pbc::ClickSound
+    bool clickAccentOn = true;
     double lastBpm = 100.0;
     double lastFirstBar = 0.0;
     bool levellerOn = true;
@@ -140,6 +142,7 @@ private:
     void queueRelative (int direction);
     void chooseGuideKit();
     bool lastGuideStrip = false;
+    void showClickOptions (juce::Component& target);
     int songSerial = 0;
     void finishTranspose (bool ok, const juce::String& message, const juce::StringArray& outputs,
                           int serial, int semitones, const juce::File& folder);
