@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-if(NOT DEFINED PBC_VERSION)
+if(NOT PBC_VERSION)
     set(PBC_VERSION "0.9.0")
 endif()
 project(PlaybackCustom VERSION 0.1.0 LANGUAGES C CXX)
