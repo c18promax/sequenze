@@ -1,6 +1,6 @@
 # Builds Sequenze for Mac and Windows on GitHub's computers.
 # Every push: the apps are attached to the run (Actions tab, "Artifacts").
-# A tag like v0.9.1: a Release with the .dmg (Mac) and the .zip (Windows) to download.
+# Every push to main also publishes a Release (v0.9.N) with the .dmg (Mac) and the .zip (Windows).
 name: Build
 
 on:
@@ -20,7 +20,7 @@ jobs:
 
       - name: Version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "PBC_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV; else echo "PBC_VERSION=0.9.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "PBC_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV; else echo "PBC_VERSION=0.9.$((GITHUB_RUN_NUMBER + 2))" >> $GITHUB_ENV; fi
 
       - name: Configure
         run: >
@@ -48,9 +48,13 @@ jobs:
           path: Sequenze-*-mac.dmg
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ env.PBC_VERSION }}
+          name: Sequenze ${{ env.PBC_VERSION }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
           files: Sequenze-*-mac.dmg
 
   windows:
@@ -61,7 +65,7 @@ jobs:
       - name: Version
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "PBC_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV; else echo "PBC_VERSION=0.9.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "PBC_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV; else echo "PBC_VERSION=0.9.$((GITHUB_RUN_NUMBER + 2))" >> $GITHUB_ENV; fi
 
       - name: Configure
         run: cmake -S . -B build -DPBC_BUILD_APP=ON -DPBC_VERSION=${{ env.PBC_VERSION }}
@@ -82,7 +86,11 @@ jobs:
           path: Sequenze-*-windows.zip
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ env.PBC_VERSION }}
+          name: Sequenze ${{ env.PBC_VERSION }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
           files: Sequenze-*-windows.zip
