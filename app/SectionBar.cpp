@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "SectionBar.h"
 #include "Parts.h"
 
@@ -218,7 +219,7 @@ void SectionBar::paint (juce::Graphics& g)
 
         g.setColour (juce::Colours::white.withAlpha (isCurrent ? 0.85f : 0.55f));
         g.setFont (ui::font (10.5f, true));
-        g.drawText (juce::String (i + 1) + "   " + juce::String (sections[(size_t) sec].lengthBars) + (sections[(size_t) sec].lengthBars == 1 ? " bar" : " bt"),
+        g.drawText (juce::String (i + 1) + "   " + juce::String (sections[(size_t) sec].lengthBars) + " bt",
                     (int) r.getX() + 10, (int) r.getY() + 5, 80, 12, juce::Justification::centredLeft, false);
         const bool looped = engine.isBlockLooped (i);
         if (looped && blinkOn()) // repeat on: the whole block blinks, visible at a glance
@@ -286,7 +287,7 @@ void SectionBar::addSectionMenu (juce::PopupMenu& m, int baseId) const
 {
     const auto& sections = engine.getSong().sections;
     for (size_t i = 0; i < sections.size(); ++i)
-        m.addItem (baseId + (int) i, juce::String (sections[i].name) + "   (" + juce::String (sections[i].lengthBars) + (sections[i].lengthBars == 1 ? " bar)" : " battute)"));
+        m.addItem (baseId + (int) i, juce::String (sections[i].name) + "   (" + juce::String (sections[i].lengthBars) + (sections[i].lengthBars == 1 ? " battuta)" : " battute)"));
 }
 
 void SectionBar::addNewPartMenu (juce::PopupMenu& m, int baseId) const
@@ -294,6 +295,42 @@ void SectionBar::addNewPartMenu (juce::PopupMenu& m, int baseId) const
     for (int t = 0; t < pbc::partTypeCount(); ++t)
         if (t != pbc::CountIn)
             m.addItem (baseId + t, juce::String (pbc::partInfo (t).name));
+}
+
+void SectionBar::structureEdited()
+{
+    engine.notifyStructureChanged();
+    lastKey = {};
+    clampScroll();
+    repaint();
+    if (onArrangementEdited) onArrangementEdited();
+}
+
+void SectionBar::addLengthMenu (juce::PopupMenu& m, int baseId, int current)
+{
+    for (int b : { 1, 2, 4, 6, 8, 12, 16, 24, 32 })
+        m.addItem (baseId + b, juce::String (b) + (b == 1 ? " battuta" : " battute"), true, b == current);
+    m.addSeparator();
+    m.addItem (baseId, "Altro...");
+}
+
+void SectionBar::askLength (int sectionIndex)
+{
+    const auto& secs = engine.getSong().sections;
+    if (sectionIndex < 0 || (size_t) sectionIndex >= secs.size()) return;
+    auto* w = new juce::AlertWindow ("Lunghezza di " + juce::String (secs[(size_t) sectionIndex].name), {},
+                                     juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("bars", juce::String (secs[(size_t) sectionIndex].lengthBars), "Battute:");
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<SectionBar> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, sectionIndex] (int r)
+    {
+        if (safe == nullptr || r != 1) return;
+        const int bars = w->getTextEditorContents ("bars").getIntValue();
+        if (safe->engine.songForEditing().setSectionLength (sectionIndex, bars))
+            safe->structureEdited();
+    }), true);
 }
 
 int SectionBar::appendNewSection (int part)
@@ -332,7 +369,14 @@ void SectionBar::showBlockMenu (int k)
     m.addSectionHeader (juce::String (k + 1) + ". " + blockName (k));
     m.addItem (5, "Ripeti una volta", true, engine.isBlockLooped (k));
     m.addItem (1, "Duplica (ripeti subito dopo)");
-    m.addItem (2, "Togli dall'arrangiamento", n > 1);
+    m.addItem (2, empty ? "Elimina" : "Togli dall'arrangiamento", n > 1);
+    if (empty && k >= 0 && k < n)
+    {
+        juce::PopupMenu len;
+        const int sec = engine.playBlocks()[(size_t) k].section;
+        addLengthMenu (len, 6000, engine.getSong().sections[(size_t) sec].lengthBars);
+        m.addSubMenu ("Lunghezza", len);
+    }
     m.addSeparator();
     m.addSubMenu ("Inserisci dopo", insertAfter);
     m.addSubMenu ("Inserisci prima", insertBefore);
@@ -350,6 +394,34 @@ void SectionBar::showBlockMenu (int k)
         auto idOf = [&] (int sectionIndex) { return sections[(size_t) sectionIndex].id; };
 
         if (r == 5) { self.engine.toggleBlockLoop (k); self.lastKey = {}; self.repaint(); return; }
+        if (r >= 6000 && r < 7000)
+        {
+            const int sec = self.engine.playBlocks()[(size_t) k].section;
+            if (r == 6000) self.askLength (sec);
+            else if (self.engine.songForEditing().setSectionLength (sec, r - 6000)) self.structureEdited();
+            return;
+        }
+        if (r == 2 && self.engine.getSong().isEmpty())
+        {
+            // empty song: the part goes away (from the timeline too) unless the arrangement plays it again
+            const int sec = self.engine.playBlocks()[(size_t) k].section;
+            const int id = sections[(size_t) sec].id;
+            if (self.engine.getSong().activeArrangement < 0) // file order: the part itself goes
+            {
+                if (self.engine.songForEditing().deleteSectionRipple (sec))
+                    self.structureEdited();
+                return;
+            }
+            self.editBlocks ([k, cur] (std::vector<int>& b) { b.erase (b.begin() + k); return k < cur ? -1 : 0; });
+            auto& song = self.engine.songForEditing();
+            bool used = false;
+            for (const auto& a : song.arrangements)
+                used |= std::find (a.blocks.begin(), a.blocks.end(), id) != a.blocks.end();
+            const int idx = song.sectionIndexById (id);
+            if (! used && idx >= 0 && song.deleteSectionRipple (idx))
+                self.structureEdited();
+            return;
+        }
         if (r == 1)
             self.editBlocks ([k, cur] (std::vector<int>& b) { b.insert (b.begin() + k + 1, b[(size_t) k]); return k + 1 <= cur ? 1 : 0; });
         else if (r == 2)

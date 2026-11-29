@@ -45,6 +45,9 @@ public:
     void requestJump (int sectionIndex);
     void locate (int64_t samplePosition);  // only while stopped
     void notifyStructureChanged();         // call after editing sections: cancels a pending jump
+    // Empty songs: a new tempo, also while playing (the playhead stays on the same bar).
+    // refitLoops: stretch the loops to the new tempo now (slower: do it when the value settles).
+    bool setSongBpm (double bpm, bool refitLoops = true);
 
     bool isPlaying() const { return playing.load(); }
     bool isFading() const { return fadeTarget.load() < 1.0f; }
@@ -316,6 +319,14 @@ private:
     };
     std::shared_ptr<LoopAudio> loopAudio;
     std::vector<std::shared_ptr<LoopAudio>> oldLoopAudio;
+
+    // the audio thread's copy of the tempo (the click), swapped without locks
+    void publishTempo();
+    std::shared_ptr<pbc::TempoMap> audioTempo;
+    std::atomic<const pbc::TempoMap*> audioTempoPtr { nullptr }, pendingTempoPtr { nullptr };
+    std::atomic<int64_t> pendingRelocate { -1 };
+    std::vector<std::shared_ptr<pbc::TempoMap>> oldTempos;
+    int64_t positionOverride = -1;
     std::atomic<const LoopAudio*> loopAudioPtr { nullptr };
     struct LoopMap { int count = 0; struct R { int64_t start, end; uint32_t mask; } r[64]; int64_t bar0 = 0; };
     LoopMap loopMaps[2];

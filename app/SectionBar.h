@@ -15,6 +15,7 @@ public:
     std::function<void (int)> onBlockClicked;      // index in the playing order
     std::function<void()> onArrangementEdited;      // for undo / save / repaint
 
+    static void addLengthMenu (juce::PopupMenu& m, int baseId, int current); // 1..32 bars + "Altro..."
     void songChanged() { scrollX = 0; lastKey = {}; resized(); repaint(); }
     void tick();
 
@@ -49,6 +50,9 @@ private:
     // empty songs: a new part of any type (8 bars, added at the end of the song) can be put anywhere
     void addNewPartMenu (juce::PopupMenu& m, int baseId) const;
     int appendNewSection (int part); // returns its id
+    // empty songs: parts back to back
+    void structureEdited();
+    void askLength (int sectionIndex);
     // edits on the active arrangement (makes one from "Originale" if needed)
     void editBlocks (std::function<int (std::vector<int>& ids)> edit); // returns the cursor shift
     void askArrangementName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);

@@ -1,4 +1,5 @@
 #include "TimelineComponent.h"
+#include "SectionBar.h"
 #include "Parts.h"
 #include "Ui.h"
 #include <algorithm>
@@ -17,7 +18,8 @@ TimelineComponent::TimelineComponent (AudioEngine& e) : engine (e)
 
 bool TimelineComponent::deleteSelectedSection()
 {
-    if (! editMode || selected < 0 || ! engine.songForEditing().removeSection (selected))
+    auto& sg = engine.songForEditing();
+    if (! editMode || selected < 0 || ! (sg.isEmpty() ? sg.deleteSectionRipple (selected) : sg.removeSection (selected)))
         return false;
     selected = -1;
     edited();
@@ -940,6 +942,14 @@ void TimelineComponent::showEditMenu (int x)
     menu.addItem (3, "Nome personalizzato...", hasSection);
     menu.addSeparator();
     menu.addItem (4, "Elimina sezione", hasSection && sections.size() > 1);
+    const bool empty = song().isEmpty();
+    if (empty && hasSection)
+    {
+        juce::PopupMenu len;
+        SectionBar::addLengthMenu (len, 6000, sections[(size_t) idx].lengthBars);
+        menu.addSeparator();
+        menu.addSubMenu ("Lunghezza", len);
+    }
 
     juce::Component::SafePointer<TimelineComponent> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options(), [safe, idx, splitBar] (int result)
@@ -952,13 +962,33 @@ void TimelineComponent::showEditMenu (int x)
         if (result == 1)       changed = s.splitSectionAtBar (splitBar);
         else if (result == 2)  changed = s.mergeWithNext (idx);
         else if (result == 3)  safe->askCustomName (idx);
-        else if (result == 4)  { changed = s.removeSection (idx); safe->selected = -1; }
+        else if (result == 4)  { changed = s.isEmpty() ? s.deleteSectionRipple (idx) : s.removeSection (idx); safe->selected = -1; }
+        else if (result == 6000) { safe->askLength (idx); return; }
+        else if (result > 6000) changed = s.setSectionLength (idx, result - 6000);
         else if (result >= 200) { safe->addPartAtBar (splitBar, result - 200); return; }
         else if (result >= 100) changed = pbc::setSectionPart (s, idx, result - 100);
 
         if (changed)
             safe->edited();
     });
+}
+
+void TimelineComponent::askLength (int sectionIndex)
+{
+    if (sectionIndex < 0 || (size_t) sectionIndex >= song().sections.size())
+        return;
+    auto* w = new juce::AlertWindow ("Lunghezza di " + juce::String (song().sections[(size_t) sectionIndex].name), {},
+                                     juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("bars", juce::String (song().sections[(size_t) sectionIndex].lengthBars), "Battute:");
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<TimelineComponent> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, sectionIndex] (int r)
+    {
+        if (safe != nullptr && r == 1
+            && safe->engine.songForEditing().setSectionLength (sectionIndex, w->getTextEditorContents ("bars").getIntValue()))
+            safe->edited();
+    }), true);
 }
 
 void TimelineComponent::askCustomName (int sectionIndex)

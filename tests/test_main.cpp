@@ -811,6 +811,29 @@ static void testGuideCues()
     CHECK (guideEventsForBlock (s, blocks, 4, -1, kit, 1000.0).empty());
 }
 
+static void testEmptySongEditing()
+{
+    pbc::Song s;
+    s.tempo = pbc::TempoMap (100.0);
+    auto add = [&] (int start, int len, int part) { pbc::Section sc; sc.startBar = start; sc.lengthBars = len; s.sections.push_back (sc); pbc::setSectionPart (s, (int) s.sections.size() - 1, part); };
+    add (-1, 1, pbc::CountIn); add (0, 8, pbc::Intro); add (8, 8, pbc::Strofa); add (16, 8, pbc::Ritornello);
+    s.ensureSectionIds();
+    auto& a = s.editableArrangement();
+    a.blocks = { s.sections[0].id, s.sections[1].id, s.sections[2].id, s.sections[3].id, s.sections[2].id };
+    // intro of 4: the parts after it move back
+    CHECK (s.setSectionLength (1, 4));
+    CHECK (s.sections[2].startBar == 4 && s.sections[3].startBar == 12 && s.sections[3].endBar() == 20);
+    // delete the verse: the chorus closes the gap, the verse leaves the arrangement
+    const int verse = s.sections[2].id;
+    CHECK (s.deleteSectionRipple (2));
+    CHECK (s.sections.size() == 3 && s.sections[2].startBar == 4 && s.sections[2].lengthBars == 8);
+    CHECK (std::find (s.arrangements[0].blocks.begin(), s.arrangements[0].blocks.end(), verse) == s.arrangements[0].blocks.end());
+    CHECK (s.arrangements[0].blocks.size() == 3);
+    // the count-in goes without moving bar 1
+    CHECK (s.deleteSectionRipple (0));
+    CHECK (s.sections[0].startBar == 0);
+}
+
 static void testLoops()
 {
     int bars = 0;
@@ -863,6 +886,7 @@ static void testClickSounds()
 int main()
 {
     testClickSounds();
+    testEmptySongEditing();
     testLoops();
     testGuideCues();
     testArrangement();

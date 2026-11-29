@@ -76,6 +76,7 @@ private:
     void locateToBar (double bar);
     void showEditMenu (int x);
     void askCustomName (int sectionIndex);
+    void askLength (int sectionIndex);
     void edited();
     juce::uint32 audibleMask() const;
 

@@ -975,6 +975,46 @@ int main()
         e.audioDeviceStopped();
     }
 
+    // ---- 18. empty song: tempo changed while playing, the playhead stays on the same bar ---------------
+    {
+        pbc::Song song;
+        song.title = "vuota";
+        song.tempo = pbc::TempoMap (120.0); // 1 bar = 2 s
+        song.analysed = true;
+        auto add = [&] (int start, int len, int part) { pbc::Section sc; sc.startBar = start; sc.lengthBars = len; song.sections.push_back (sc); pbc::setSectionPart (song, (int) song.sections.size() - 1, part); };
+        add (0, 4, pbc::Intro); add (4, 4, pbc::Strofa);
+        song.ensureSectionIds();
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        e.setClickChannel (2);
+        e.setClickLevels (1.0f, 0.7f, 0.0f, 0.0f);
+        e.setClickEnabled (true);
+        e.play();
+        Capture c;
+        render (e, c, 3.0);                                  // bar 1.5
+        const double barBefore = e.getSong().tempo.secondsToBar (e.positionSeconds());
+        CHECK (e.setSongBpm (60.0));                          // 1 bar = 4 s
+        Capture c2;
+        render (e, c2, 3.0);
+        const double barAfter = e.getSong().tempo.secondsToBar (e.positionSeconds());
+        // click spacing after the change: one per second
+        std::vector<double> on;
+        const auto& v = c2.ch[2];
+        for (size_t i = 1; i < v.size(); ++i)
+            if (std::abs (v[i]) > 0.05f && (on.empty() || (double) i / sr - on.back() > 0.2)) on.push_back ((double) i / sr);
+        std::printf ("tempo 120 -> 60 while playing: bar %.3f -> %.3f after 3 s; clicks at", barBefore, barAfter);
+        for (auto t : on) std::printf (" %.3f", t);
+        std::printf ("\n");
+        CHECK_NEAR (barAfter - barBefore, 0.75, 0.05);       // 3 s at 60 BPM = 3 beats = 0.75 bar
+        CHECK (on.size() >= 2);
+        if (on.size() >= 2) CHECK_NEAR (on[1] - on[0], 1.0, 0.01);
+        CHECK (e.getSong().sections[1].startBar == 4);        // the parts stay in bars
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
     dir.deleteRecursively();
     if (failures == 0) std::printf ("Engine tests passed.\n");
     else std::printf ("%d engine check(s) failed.\n", failures);

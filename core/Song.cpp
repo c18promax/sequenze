@@ -191,6 +191,37 @@ bool Song::removeSection (int index)
     return true;
 }
 
+bool Song::deleteSectionRipple (int index)
+{
+    if (index < 0 || (size_t) index >= sections.size() || sections.size() < 2)
+        return false;
+    ensureSectionIds();
+    const auto gone = sections[(size_t) index];
+    const bool shift = gone.part != CountIn; // removing the count-in leaves bar 1 where it is
+    sections.erase (sections.begin() + index);
+    if (shift)
+        for (size_t j = (size_t) index; j < sections.size(); ++j)
+            sections[j].startBar -= gone.lengthBars;
+    for (auto& a : arrangements)
+        a.blocks.erase (std::remove (a.blocks.begin(), a.blocks.end(), gone.id), a.blocks.end());
+    renumberParts (*this);
+    syncArrangements();
+    return true;
+}
+
+bool Song::setSectionLength (int index, int bars)
+{
+    if (index < 0 || (size_t) index >= sections.size() || bars < 1 || bars > 512)
+        return false;
+    const int delta = bars - sections[(size_t) index].lengthBars;
+    if (delta == 0)
+        return false;
+    sections[(size_t) index].lengthBars = bars;
+    for (size_t j = (size_t) index + 1; j < sections.size(); ++j)
+        sections[j].startBar += delta;
+    return true;
+}
+
 bool Song::moveBoundary (int index, int newBar)
 {
     if (index < 0 || static_cast<size_t> (index) + 1 >= sections.size())

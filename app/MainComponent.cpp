@@ -508,6 +508,18 @@ void MainComponent::paint (juce::Graphics& g)
     const auto bpm = song.tempo.initialBpm();
     const juce::String bpmText = std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String ((int) std::lround (bpm))
                                                                          : juce::String (bpm, 1);
+    if (bpmEditable()) // empty song: drag up/down or double click to change it
+    {
+        g.setColour (draggingBpm ? ui::col::panelHi.brighter (0.15f) : ui::col::panelHi);
+        g.fillRoundedRectangle (bpmArea().toFloat(), 8.0f);
+        g.setColour (ui::col::textFaint);
+        const float ax = (float) bpmArea().getRight() - 9.0f;
+        juce::Path up, dn;
+        up.addTriangle (ax - 3.5f, 23.0f, ax + 3.5f, 23.0f, ax, 18.0f);
+        dn.addTriangle (ax - 3.5f, 31.0f, ax + 3.5f, 31.0f, ax, 36.0f);
+        g.fillPath (up);
+        g.fillPath (dn);
+    }
     g.setColour (ui::col::text);
     g.setFont (ui::font (24.0f, true));
     g.drawText (bpmText, 12, 12, 78, 30, juce::Justification::centred, false);
@@ -594,6 +606,69 @@ void MainComponent::paint (juce::Graphics& g)
         status = transientStatus;
     g.drawText (engine.deviceDescription() + (status.isNotEmpty() ? "     -     " + status : juce::String()),
                 fb.getX() + 12, fb.getY(), fb.getWidth() - 320, fb.getHeight(), juce::Justification::centredLeft, true);
+}
+
+void MainComponent::setEmptySongBpm (double bpm, bool settle)
+{
+    bpm = juce::jlimit (30.0, 300.0, bpm);
+    if (engine.setSongBpm (bpm, settle) || settle)
+    {
+        sectionBar.songChanged();
+        timeline.repaint();
+        mixer.repaint();
+        repaint (headerBounds());
+    }
+    if (settle)
+    {
+        settings.lastBpm = bpm;
+        syncCurrentSong();
+    }
+}
+
+void MainComponent::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (bpmEditable() && bpmArea().contains (e.getPosition()) ? juce::MouseCursor::UpDownResizeCursor
+                                                                           : juce::MouseCursor::NormalCursor);
+}
+
+void MainComponent::mouseDown (const juce::MouseEvent& e)
+{
+    draggingBpm = bpmEditable() && bpmArea().contains (e.getPosition());
+    bpmDragStart = bpmDragValue = engine.getSong().tempo.initialBpm();
+    if (draggingBpm) repaint (bpmArea());
+}
+
+void MainComponent::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! draggingBpm) return;
+    // 1 BPM every 4 pixels (shift: 0.1 BPM, for a precise value)
+    const bool fine = e.mods.isShiftDown();
+    const double v = bpmDragStart - e.getDistanceFromDragStartY() * (fine ? 0.025 : 0.25);
+    bpmDragValue = fine ? std::round (v * 10.0) / 10.0 : std::round (v);
+    setEmptySongBpm (bpmDragValue, false);
+}
+
+void MainComponent::mouseUp (const juce::MouseEvent&)
+{
+    if (! draggingBpm) return;
+    draggingBpm = false;
+    setEmptySongBpm (engine.getSong().tempo.initialBpm(), true); // loops stretched to the new tempo, song saved
+}
+
+void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! bpmEditable() || ! bpmArea().contains (e.getPosition())) return;
+    auto* w = new juce::AlertWindow ("Tempo", {}, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("bpm", juce::String (engine.getSong().tempo.initialBpm(), 1).replace (".0", ""), "BPM:");
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+    {
+        const double v = w->getTextEditorContents ("bpm").replaceCharacter (',', '.').getDoubleValue();
+        if (safe != nullptr && r == 1 && v > 0.0)
+            safe->setEmptySongBpm (v, true);
+    }), true);
 }
 
 bool MainComponent::keyPressed (const juce::KeyPress& k)

@@ -252,8 +252,67 @@ void AudioEngine::locateBlock (int blockIndex)
     arrCursor = blockIndex;
 }
 
+void AudioEngine::publishTempo()
+{
+    auto t = std::make_shared<pbc::TempoMap> (song.tempo);
+    if (audioTempo != nullptr) oldTempos.push_back (audioTempo);
+    if (oldTempos.size() > 16) oldTempos.erase (oldTempos.begin()); // long out of use by the audio thread
+    audioTempo = t;
+    if (playing.load())
+        pendingTempoPtr = t.get(); // taken at the start of the next audio block
+    else
+    {
+        pendingTempoPtr = nullptr;
+        audioTempoPtr = t.get();
+    }
+}
+
+bool AudioEngine::setSongBpm (double bpm, bool refitLoops)
+{
+    if (! songLoaded || ! song.isEmpty())
+        return false;
+    bpm = juce::jlimit (30.0, 300.0, bpm);
+    const double old = song.tempo.initialBpm();
+    if (std::abs (bpm - old) < 0.005)
+    {
+        if (refitLoops && ! song.loopLanes.empty() && loopAudio != nullptr && std::abs (loopAudio->bpm - bpm) > 1e-6)
+            prepareLoops();
+        return false;
+    }
+
+    // same bar under the playhead, same bars before bar 1 (the count-in)
+    const double bar = song.tempo.secondsToBar ((double) positionSamples.load() / sampleRate);
+    const double barSecOld = 60.0 * song.tempo.beatsPerBar() / old;
+    const double barSecNew = 60.0 * song.tempo.beatsPerBar() / bpm;
+    const double firstBars = song.tempo.firstBarSeconds() / barSecOld;
+    song.tempo.setInitialBpm (bpm);
+    song.tempo.setFirstBarSeconds (firstBars * barSecNew);
+    const int64_t newPos = juce::jmax ((int64_t) 0, (int64_t) std::llround (song.tempo.barToSeconds (bar) * sampleRate));
+
+    if (playing.load())
+    {
+        stopAtSample = -1;     // planned again by arrangementTick() in the new positions
+        jumpState = 0;
+        pendingRelocate = newPos; // before the tempo: the audio thread takes both together
+    }
+    else
+        locate (newPos);
+
+    positionOverride = newPos;
+    notifyStructureChanged(); // blocks, announcements, the click's tempo
+    positionOverride = -1;
+    lastEventKey = "-";
+    updateGuideEvents();
+    lastLoopMapKey = "-";
+    updateLoopMap();
+    if (refitLoops && ! song.loopLanes.empty())
+        prepareLoops();
+    return true;
+}
+
 void AudioEngine::rebuildBlocks()
 {
+    publishTempo();
     blocks = pbc::buildPlayBlocks (song, sampleRate);
     loopFlags.resize (blocks.size(), 0);
     rebuildAnnouncements();
@@ -535,7 +594,7 @@ void AudioEngine::prepareLoops()
 
             const int outLen = (int) std::lround (bars * barSeconds * sampleRate);
             if (Transposer::stretchLoop (raw, sampleRate, outLen, fitted))
-                info = juce::String (bars) + (bars == 1 ? " bar at " : " bt a ") + juce::String (srcBpm, 1) + " BPM";
+                info = juce::String (bars) + " bt a " + juce::String (srcBpm, 1) + " BPM";
         }
         la->lanes.push_back (std::move (fitted));
         la->info.push_back (info);
@@ -858,7 +917,7 @@ void AudioEngine::arrangementChanged (int cursorShift)
 {
     rebuildBlocks();
     // keep the cursor on the block being played (the same section may appear more than once)
-    const int64_t pos = positionSamples.load();
+    const int64_t pos = positionOverride >= 0 ? positionOverride : positionSamples.load();
     const int wanted = arrCursor.load() + cursorShift;
     int best = -1;
     for (int k = 0; k < (int) blocks.size(); ++k)
@@ -1506,6 +1565,19 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
     if (! playing.load() || ! songLoaded)
         return;
 
+    if (auto* t = pendingTempoPtr.exchange (nullptr))
+    {
+        audioTempoPtr = t;
+        const int64_t rel = pendingRelocate.exchange (-1);
+        if (rel >= 0) // a new tempo in an empty song: the same bar, at its new position
+        {
+            positionSamples = rel;
+            xfadeRemaining = 0;
+            ltcLocateSeconds = (double) rel / sampleRate;
+            ltcLocatePending = true;
+        }
+    }
+
     if (ltcLocatePending.exchange (false))
         ltc.locateSeconds (ltcLocateSeconds.load());
 
@@ -1596,7 +1668,8 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
             cs.accentOn = clickAccentOn.load();
 
             juce::FloatVectorOperations::clear (clickScratch.data(), chunk);
-            pbc::ClickGenerator::render (song.tempo, cs, sampleRate, pos, clickScratch.data(), chunk);
+            if (const auto* tm = audioTempoPtr.load())
+                pbc::ClickGenerator::render (*tm, cs, sampleRate, pos, clickScratch.data(), chunk);
             juce::FloatVectorOperations::multiply (clickScratch.data(), clickGain.load(), chunk);
             keepMax (clickPeak, peakOf (clickScratch.data(), chunk));
 

@@ -122,6 +122,10 @@ public:
     bool splitSectionAtBar (int bar, const std::string& newName = {});
     // Removes a section: its bars go to the previous one (to the next one if it is the first).
     bool removeSection (int index);
+    // Empty songs: the parts sit one after the other, so these keep them back to back
+    // (the parts that follow move). A removed part also leaves every arrangement.
+    bool deleteSectionRipple (int index);
+    bool setSectionLength (int index, int bars);
     bool mergeWithNext (int index);
     bool moveBoundary (int index, int newBar); // boundary between index and index + 1
     bool renameSection (int index, const std::string& name, const std::string& shortName);

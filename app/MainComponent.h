@@ -41,6 +41,12 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void setEmptySongBpm (double bpm, bool settle); // empty songs, also while playing
 
     // ---- used by the settings panel and by tests ----------------------------------------------------
     AudioEngine& getEngine() { return engine; }
@@ -78,6 +84,10 @@ public:
     static juce::File transposeCacheFolder();
 
 private:
+    static juce::Rectangle<int> bpmArea() { return { 12, 10, 78, 60 }; }
+    bool bpmEditable() const { return engine.getSong().isEmpty() && engine.getSong().sections.size() > 0; }
+    bool draggingBpm = false;
+    double bpmDragStart = 0.0, bpmDragValue = 0.0;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void chooseFiles();
     void askSongDetails (const juce::Array<juce::File>& files);
