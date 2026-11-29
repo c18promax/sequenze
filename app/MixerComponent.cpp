@@ -144,8 +144,11 @@ void MixerStrip::resized()
         r.removeFromBottom (6);
     }
 
-    auto meterCol = r.removeFromRight (14);
-    r.removeFromRight (2);
+    // fader and meter as one centred group, the meter close to the cap
+    const int faderW = 44, gap = 1, meterW = 13;
+    r = r.withSizeKeepingCentre (faderW + gap + meterW, r.getHeight()).translated (3, 0);
+    auto meterCol = r.removeFromRight (meterW);
+    r.removeFromRight (gap);
     fader.setBounds (r);
     // the meter spans exactly the fader's travel: 0 dB on the meter sits next to the cap's top range
     meter.setBounds (ui::Fader::travel (r).withX (meterCol.getX()).withWidth (meterCol.getWidth()));

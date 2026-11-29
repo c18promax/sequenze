@@ -283,7 +283,7 @@ public:
         auto area = getLocalBounds().toFloat();
         const float trackTop = area.getY() + capH * 0.5f;
         const float trackH = area.getHeight() - capH;
-        const float cx = area.getCentreX();
+        const float cx = area.getRight() - capW * 0.5f - 4.0f; // cap hugs the meter on its right
         auto yFor = [&] (float d) { return trackTop + trackH * (1.0f - dbToPos (d)); };
 
         // thin dark slot
