@@ -73,6 +73,35 @@ public:
     void locateBlock (int blockIndex);          // stopped: playhead to the start of that block
     double remainingSeconds() const;            // to the end of the arrangement
 
+    // ---- transitions between songs ---------------------------------------------------------------------
+    // Two engines on the same device, each its own callback: the next song waits loaded on a second engine,
+    // starts on the exact sample this one reaches, and later hands back over the same way.
+    void copySettingsFrom (const AudioEngine& other);   // click, guide, master, leveller, LTC: before loadSong()
+    // One device block = one tick: a tiny callback registered on the device BEFORE any engine advances it,
+    // so every engine knows whether another one has already rendered the current block.
+    static std::atomic<juce::uint64> deviceBlock;
+    struct BlockClock : public juce::AudioIODeviceCallback
+    {
+        void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* out, int numOut, int n,
+                                               const juce::AudioIODeviceCallbackContext&) override
+        {
+            for (int ch = 0; ch < numOut; ++ch) juce::FloatVectorOperations::clear (out[ch], n);
+            ++deviceBlock;
+        }
+        void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
+        void audioDeviceStopped() override {}
+    };
+    // Start playing (from my current position) when `leader` reaches `leaderSample` while playing block
+    // `leaderBlock` (or the one before it when the two are adjacent in the file: the cursor follows later).
+    void armStartWith (AudioEngine* leader, int64_t leaderSample, int leaderBlock, bool allowPreviousBlock);
+    void disarmStart() { startAt = -1; startLeader = nullptr; }
+    bool isStartArmed() const { return startAt.load() >= 0; }
+    int startsFiredCount() const { return startsFired.load(); }
+    void setForcedStop (int64_t mySample) { forcedStop = mySample; } // stop exactly there (no rewind); -1 none
+    int64_t songEndSample() const;   // where playback ends by itself (end of the last block / of the audio)
+    int naturalEndCount() const { return naturalEnds.load(); }
+    int64_t positionNow() const { return positionSamples.load(); }
+
     // Repeat (live): a block with repeat on plays once more from its beginning when it ends, then the
     // arrangement goes on (the repeat switches itself off). Press again during the repeat for another
     // one. Not saved with the song.
@@ -329,6 +358,27 @@ private:
     std::atomic<int64_t> pendingRelocate { -1 };
     std::vector<std::shared_ptr<pbc::TempoMap>> oldTempos;
     int64_t positionOverride = -1;
+
+    // transitions (see armStartWith)
+    void startFromAudioThread();
+    int64_t leaderPositionAtBlockStart (const AudioEngine& leader) const;
+    std::atomic<AudioEngine*> startLeader { nullptr };
+    std::atomic<int64_t> startAt { -1 };
+    std::atomic<int> startLeaderBlock { -1 };
+    std::atomic<bool> startAllowPrev { false };
+    std::atomic<int> startsFired { 0 };
+    std::atomic<int64_t> forcedStop { -1 };
+    std::atomic<bool> ltcMuted { false };
+    std::atomic<juce::uint64> lastBlockId { ~(juce::uint64) 0 };
+    std::atomic<int64_t> blockStartPos { 0 };
+    std::atomic<bool> blockStartPlaying { false };
+    bool leaderWasPlaying (const AudioEngine& leader) const;
+    std::atomic<int> naturalEnds { 0 };
+
+    // loadSong() swaps the song under this lock instead of leaving the device: the audio thread skips the
+    // sequence meanwhile (try-lock) but keeps the pad going (a pad that continues into the next song)
+    juce::SpinLock songLock;
+    bool registered = false;
     std::atomic<const LoopAudio*> loopAudioPtr { nullptr };
     struct LoopMap { int count = 0; struct R { int64_t start, end; uint32_t mask; } r[64]; int64_t bar0 = 0; };
     LoopMap loopMaps[2];

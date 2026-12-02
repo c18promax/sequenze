@@ -1064,6 +1064,109 @@ int main()
         e.audioDeviceStopped();
     }
 
+    // ---- 19. song transitions: the next song starts on the exact sample, then hands over without a seam ---
+    for (int order = 0; order < 2; ++order) // the device may call the two engines in either order
+    {
+        const auto fa = dir.getChildFile ("SongA.wav"), fb = dir.getChildFile ("SongB.wav");
+        writeWav (fa, 6.0, [] (double) { return 0.25f; });
+        writeWav (fb, 12.0, [] (double) { return 0.5f; });
+        auto a = makeSong ({ fa }, { 0 });
+        a.lengthSeconds = 6.0;
+        for (int i = 0; i < 3; ++i) { a.sections[(size_t) i].startBar = i; a.sections[(size_t) i].lengthBars = 1; } // 3 x 2 s
+        auto b = makeSong ({ fb }, { 0 });
+        b.lengthSeconds = 12.0;
+        for (int i = 0; i < 3; ++i) { b.sections[(size_t) i].startBar = i * 2; b.sections[(size_t) i].lengthBars = 2; } // 3 x 4 s
+
+        AudioEngine ea (dm), eb (dm), ec (dm);
+        ea.loadSong (a, dir); eb.loadSong (b, dir); ec.loadSong (b, dir);
+        for (auto* e : { &ea, &eb, &ec }) e->audioDeviceAboutToStart (&device);
+        pump (400);
+        const int64_t trigger = (int64_t) (4.0 * sr) + 77; // not on a block boundary on purpose
+        eb.armStartWith (&ea, trigger, -1, false);
+        ea.play();
+
+        std::vector<float> outv;
+        std::vector<std::vector<float>> bufA (numOut, std::vector<float> ((size_t) blockSize)), bufB = bufA, bufC = bufA;
+        float* pa[numOut]; float* pb[numOut]; float* pc[numOut];
+        for (int i = 0; i < numOut; ++i) { pa[i] = bufA[(size_t) i].data(); pb[i] = bufB[(size_t) i].data(); pc[i] = bufC[(size_t) i].data(); }
+        int64_t hand = -1;
+        for (int blk = 0; blk < (int) (10.0 * sr / blockSize); ++blk)
+        {
+            ++AudioEngine::deviceBlock; // what the BlockClock does on the device
+            if (order == 0) { ea.audioDeviceIOCallbackWithContext (nullptr, 0, pa, numOut, blockSize, {}); eb.audioDeviceIOCallbackWithContext (nullptr, 0, pb, numOut, blockSize, {}); ec.audioDeviceIOCallbackWithContext (nullptr, 0, pc, numOut, blockSize, {}); }
+            else            { ec.audioDeviceIOCallbackWithContext (nullptr, 0, pc, numOut, blockSize, {}); eb.audioDeviceIOCallbackWithContext (nullptr, 0, pb, numOut, blockSize, {}); ea.audioDeviceIOCallbackWithContext (nullptr, 0, pa, numOut, blockSize, {}); }
+            for (int i = 0; i < blockSize; ++i) outv.push_back (bufA[0][(size_t) i] + bufB[0][(size_t) i] + bufC[0][(size_t) i]);
+            ea.housekeeping(); eb.housekeeping(); ec.housekeeping();
+            // the old song has ended and the next one plays: hand it over to the third engine (as the app does)
+            if (hand < 0 && ! ea.isPlaying() && eb.isPlaying() && blk * blockSize > (int) (6.5 * sr))
+            {
+                hand = eb.positionNow() + (int64_t) (1.0 * sr) + 133;
+                ec.locate (hand);
+                eb.setForcedStop (hand);
+                ec.armStartWith (&eb, hand, -1, false);
+            }
+            pump (2);
+        }
+        int firstB = -1;
+        for (size_t i = 0; i < outv.size(); ++i) if (outv[i] > 0.6f) { firstB = (int) i; break; }
+        // the handover: from the third engine's start the sum must stay 0.5 (no gap = 0, no double = 1.0)
+        float mn = 10.0f, mx = 0.0f;
+        const size_t from = (size_t) (7.0 * sr), to = (size_t) (9.9 * sr);
+        for (size_t i = from; i < to && i < outv.size(); ++i) { mn = std::min (mn, outv[i]); mx = std::max (mx, outv[i]); }
+        std::printf ("transition (order %d): next song starts at sample %d (want %d), A ends %s; handover %s at %lld, level %.3f..%.3f, starts %d/%d\n",
+                     order, firstB, (int) trigger, ea.isPlaying() ? "no" : "yes", ec.isPlaying() ? "done" : "NOT done", (long long) hand,
+                     mn, mx, eb.startsFiredCount(), ec.startsFiredCount());
+        CHECK (firstB == (int) trigger);
+        CHECK (! ea.isPlaying());
+        CHECK (ec.isPlaying() && ! eb.isPlaying());
+        CHECK_NEAR (mn, 0.5, 1e-4);
+        CHECK_NEAR (mx, 0.5, 1e-4);
+        for (auto* e : { &ea, &eb, &ec }) { e->stop(); e->audioDeviceStopped(); }
+    }
+
+    // ---- 19b. AutoLink: the next song starts on the sample after the last one of this song ---------------
+    for (int order = 0; order < 2; ++order)
+    {
+        const auto fa = dir.getChildFile ("SongA.wav"), fb = dir.getChildFile ("SongB.wav");
+        auto a = makeSong ({ fa }, { 0 });
+        a.lengthSeconds = 6.0;
+        for (int i = 0; i < 3; ++i) { a.sections[(size_t) i].startBar = i; a.sections[(size_t) i].lengthBars = 1; }
+        auto b = makeSong ({ fb }, { 0 });
+        b.lengthSeconds = 12.0;
+        AudioEngine ea (dm), eb (dm);
+        ea.loadSong (a, dir); eb.loadSong (b, dir);
+        for (auto* e : { &ea, &eb }) e->audioDeviceAboutToStart (&device);
+        pump (300);
+        ea.housekeeping();
+        const int64_t end = ea.songEndSample();
+        eb.armStartWith (&ea, end, (int) ea.playBlocks().size() - 1, false);
+        ea.locate ((int64_t) (4.5 * sr));
+        pump (200);
+        ea.play();
+        std::vector<float> outv;
+        std::vector<std::vector<float>> bufA (numOut, std::vector<float> ((size_t) blockSize)), bufB = bufA;
+        float* pa[numOut]; float* pb[numOut];
+        for (int i = 0; i < numOut; ++i) { pa[i] = bufA[(size_t) i].data(); pb[i] = bufB[(size_t) i].data(); }
+        for (int blk = 0; blk < (int) (3.0 * sr / blockSize); ++blk)
+        {
+            ++AudioEngine::deviceBlock;
+            if (order == 0) { ea.audioDeviceIOCallbackWithContext (nullptr, 0, pa, numOut, blockSize, {}); eb.audioDeviceIOCallbackWithContext (nullptr, 0, pb, numOut, blockSize, {}); }
+            else            { eb.audioDeviceIOCallbackWithContext (nullptr, 0, pb, numOut, blockSize, {}); ea.audioDeviceIOCallbackWithContext (nullptr, 0, pa, numOut, blockSize, {}); }
+            for (int i = 0; i < blockSize; ++i) outv.push_back (bufA[0][(size_t) i] + bufB[0][(size_t) i]);
+            ea.housekeeping(); eb.housekeeping();
+            pump (2);
+        }
+        const size_t at = (size_t) (end - (int64_t) (4.5 * sr)); // index of the song end in the capture
+        float mn = 10.0f, mx = 0.0f;
+        for (size_t i = at - 2000; i < at + 2000 && i < outv.size(); ++i) { mn = std::min (mn, outv[i]); mx = std::max (mx, outv[i]); }
+        std::printf ("autolink (order %d): end at %lld, around it %.3f..%.3f, just before %.3f, just after %.3f\n",
+                     order, (long long) end, mn, mx, outv[at - 1], outv[at]);
+        CHECK_NEAR (outv[at - 1], 0.25, 1e-4);
+        CHECK_NEAR (outv[at], 0.5, 1e-4);
+        CHECK (mn > 0.2f && mx < 0.55f); // no gap, no overlap
+        for (auto* e : { &ea, &eb }) { e->stop(); e->audioDeviceStopped(); }
+    }
+
     dir.deleteRecursively();
     if (failures == 0) std::printf ("Engine tests passed.\n");
     else std::printf ("%d engine check(s) failed.\n", failures);

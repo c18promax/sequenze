@@ -320,6 +320,7 @@ private:
 MainComponent::MainComponent()
 {
     deviceManager.initialise (0, 64, nullptr, true); // opens every output the card has (built-in Mac: 2)
+    deviceManager.addAudioCallback (&blockClock);     // before any engine: it numbers the device blocks
     deviceManager.addChangeListener (this);
     setWantsKeyboardFocus (true);
 
@@ -355,7 +356,7 @@ MainComponent::MainComponent()
         }
         engine.setPadPlaying (padButton.isOn());
     };
-    rewindButton.onClick = [this] { engine.stop(); repaint(); };
+    rewindButton.onClick = [this] { if (deckAudible()) retireDeck(); engine.stop(); repaint(); };
     playButton.onClick = [this] { togglePlay(); };
     fadeButton.setToggleable (true);
     fadeButton.setOnColour (ui::col::warn);
@@ -371,6 +372,9 @@ MainComponent::MainComponent()
     editButton.onClick = [this] { timeline.setEditMode (editButton.isOn()); };
     menuButton.onClick = [this] { showMenu(); };
     followButton.onClick = [this] { timeline.setFollow (followButton.isOn()); };
+    timelineButton.setFontSize (10.0f);
+    timelineButton.onClick = [this] { setTimelineHidden (! settings.timelineHidden); saveAppSettings(); };
+    addAndMakeVisible (timelineButton);
     zoomOutButton.onClick = [this] { timeline.zoomBy (1.0 / 1.4); };
     zoomInButton.onClick = [this] { timeline.zoomBy (1.4); };
     fitButton.onClick = [this] { timeline.zoomToFit(); };
@@ -409,7 +413,7 @@ MainComponent::MainComponent()
         else
             engine.locateBlock (k);
     };
-    sectionBar.onArrangementEdited = [this] { repaint (headerBounds()); timeline.repaint(); };
+    sectionBar.onArrangementEdited = [this] { repaint (headerBounds()); timeline.arrangementChanged(); };
     timeline.onStructureChanged = [this]
     {
         engine.songForEditing().userEditedStructure = true; // the analysis won't overwrite it any more
@@ -439,6 +443,9 @@ MainComponent::~MainComponent()
 {
     deviceManager.removeChangeListener (this);
     stopTimer();
+    nextDeck.reset();
+    retiringDecks.clear();
+    deviceManager.removeAudioCallback (&blockClock);
     syncCurrentSong();
     saveAppSettings();
     modelDownload.reset();
@@ -482,15 +489,41 @@ void MainComponent::resized()
         b.setBounds (fx, footer.getY() + 3, w, footer.getHeight() - 6);
         fx -= 6;
     };
-    fplace (fitButton, 64);
-    fplace (zoomInButton, 30);
-    fplace (zoomOutButton, 30);
-    fplace (followButton, 60);
+    const bool hidden = settings.timelineHidden;
+    for (auto* b : { &fitButton, &zoomInButton, &zoomOutButton, &followButton })
+        b->setVisible (! hidden);
+    if (! hidden)
+    {
+        fplace (fitButton, 64);
+        fplace (zoomInButton, 30);
+        fplace (zoomOutButton, 30);
+        fplace (followButton, 60);
+        fx -= 10;
+    }
+    timelineButton.setIcon (hidden ? ui::IconButton::Icon::TriRight : ui::IconButton::Icon::TriDown);
+    fplace (timelineButton, 92);
 
     setlistPanel.setBounds (r.removeFromLeft (SetlistPanel::preferredWidth));
-    sectionBar.setBounds (r.removeFromTop (SectionBar::preferredHeight));
-    mixer.setBounds (r.removeFromBottom (MixerComponent::preferredHeight));
-    timeline.setBounds (r);
+    timeline.setVisible (! hidden);
+    if (hidden)
+    {
+        // no timeline: big blocks to tap, and the rest to the mixer (taller faders)
+        sectionBar.setBounds (r.removeFromTop (juce::jlimit (SectionBar::preferredHeight, 150, r.getHeight() / 4)));
+        mixer.setBounds (r);
+    }
+    else
+    {
+        sectionBar.setBounds (r.removeFromTop (SectionBar::preferredHeight));
+        mixer.setBounds (r.removeFromBottom (MixerComponent::preferredHeight));
+        timeline.setBounds (r);
+    }
+}
+
+void MainComponent::setTimelineHidden (bool hidden)
+{
+    settings.timelineHidden = hidden;
+    resized();
+    repaint();
 }
 
 void MainComponent::paint (juce::Graphics& g)
@@ -784,6 +817,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
 
 void MainComponent::togglePlay()
 {
+    if (deckAudible()) // the next song already sounding (transition): stop everything
+    {
+        retireDeck();
+        if (engine.isPlaying())
+            engine.pause();
+        return;
+    }
     if (engine.isPlaying())
         engine.pause();
     else
@@ -793,8 +833,9 @@ void MainComponent::togglePlay()
 void MainComponent::timerCallback()
 {
     engine.housekeeping();
+    updateTransitions();
 
-    if (! engine.isPlaying())
+    if (! engine.isPlaying() && ! deckAudible())
     {
         if (queuedSongId.isNotEmpty())
         {
@@ -834,8 +875,9 @@ void MainComponent::timerCallback()
     sectionBar.tick();
     mixer.tick();
 
-    playButton.setIcon (engine.isPlaying() ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
-    playButton.setOn (engine.isPlaying());
+    const bool sounding = engine.isPlaying() || deckAudible();
+    playButton.setIcon (sounding ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
+    playButton.setOn (sounding);
 
     const double t = engine.positionSeconds();
     const juce::String key = formatClock (t) + (engine.isPlaying() ? "|p" : "|s") + (engine.isFading() ? "|f" : "|n");
@@ -1176,7 +1218,7 @@ void MainComponent::loadSongById (const juce::String& id)
         queuedSongId.clear();
         return;
     }
-    if (engine.isPlaying())
+    if (engine.isPlaying() || (deckAudible() && id != deckSongId))
     {
         queuedSongId = id; // loads as soon as the current song stops
         transientStatus = "Prossima: " + juce::String (ls->song.title) + " (parte quando fermi)";
@@ -1640,6 +1682,7 @@ void MainComponent::saveAppSettings()
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
     o->setProperty ("clickSound", settings.clickSound);
     o->setProperty ("clickAccentOn", settings.clickAccentOn);
+    o->setProperty ("timelineHidden", settings.timelineHidden);
     o->setProperty ("lastBpm", settings.lastBpm);
     o->setProperty ("setlist", setlistPanel.currentSetlistId());
     o->setProperty ("song", currentSongId);
@@ -1692,6 +1735,7 @@ void MainComponent::loadAppSettings()
         settings.clickSubdivision = juce::jlimit (0, 2, (int) get ("clickSubdivision", settings.clickSubdivision));
         settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
         settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
+        settings.timelineHidden = (bool) get ("timelineHidden", settings.timelineHidden);
         applyClickLevels();
         engine.setGuideChannel (settings.guideChannel);
         if (settings.guideKitFolder.isNotEmpty())
@@ -1781,6 +1825,170 @@ void MainComponent::applyLeveller()
 juce::File MainComponent::transposeCacheFolder()
 {
     return Library::appDataFolder().getChildFile ("Trasposte");
+}
+
+Transition MainComponent::currentTransition (juce::String& nextId) const
+{
+    nextId.clear();
+    auto* sl = const_cast<Library&> (library).findSetlist (setlistPanel.currentSetlistId());
+    if (sl == nullptr || ! sl->songIds.contains (currentSongId))
+        return {};
+    nextId = setlistPanel.nextSongInSetlist (currentSongId, 1);
+    return sl->transitionAfter (currentSongId);
+}
+
+void MainComponent::retireDeck()
+{
+    if (nextDeck != nullptr)
+    {
+        engine.disarmStart();
+        nextDeck->disarmStart();
+        if (nextDeck->isPlaying())
+            nextDeck->stop();
+        retiringDecks.push_back ({ juce::Time::getMillisecondCounter(), std::move (nextDeck) });
+    }
+    deckPhase = DeckPhase::Idle;
+    deckTrigger = -2;
+    handoverAt = -1;
+}
+
+void MainComponent::updateTransitions()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    retiringDecks.erase (std::remove_if (retiringDecks.begin(), retiringDecks.end(),
+                                         [now] (const auto& d) { return now - d.first > 2000; }), // off the device for sure
+                         retiringDecks.end());
+    if (nextDeck != nullptr)
+        nextDeck->housekeeping(); // its own arrangement jumps and ends
+
+    juce::String nextId;
+    const auto tr = currentTransition (nextId);
+    const bool linked = nextId.isNotEmpty() && library.findSong (nextId) != nullptr
+                     && (tr.mode == TransitionMode::AutoLink || tr.mode == TransitionMode::Overlap || tr.mode == TransitionMode::Crossfade);
+
+    // the song ended by itself
+    if (engine.naturalEndCount() != lastNaturalEnds)
+    {
+        lastNaturalEnds = engine.naturalEndCount();
+        if (! tr.continuePad && padButton.isOn())
+        {
+            engine.setPadPlaying (false);
+            padButton.setOn (false);
+        }
+        if (deckPhase == DeckPhase::Idle && tr.mode == TransitionMode::CueNext && nextId.isNotEmpty())
+            loadSongById (nextId); // ready to start
+    }
+
+    switch (deckPhase)
+    {
+        case DeckPhase::Idle:
+        {
+            if (! linked || deckFailedFor == currentSongId + ">" + nextId)
+                break;
+            // load the next song on the second engine, now that this one is in place
+            auto deck = std::make_unique<AudioEngine> (deviceManager);
+            deck->copySettingsFrom (engine);
+            const auto& ns = library.findSong (nextId)->song;
+            const auto r = deck->loadSong (ns, lastFolder);
+            if (! r.ok)
+            {
+                deckFailedFor = currentSongId + ">" + nextId; // don't try again until something changes
+                transientStatus = "Passaggio: la prossima canzone non si apre (" + r.message + ")";
+                retiringDecks.push_back ({ juce::Time::getMillisecondCounter(), std::move (deck) });
+                break;
+            }
+            deckFailedFor.clear();
+            deck->setClickEnabled (ns.isEmpty());
+            nextDeck = std::move (deck);
+            deckFromId = currentSongId;
+            deckSongId = nextId;
+            deckMode = (int) tr.mode;
+            deckStarts = nextDeck->startsFiredCount();
+            deckTrigger = -2;
+            deckPhase = DeckPhase::Ready;
+            break;
+        }
+        case DeckPhase::Ready:
+        {
+            if (! linked || deckFromId != currentSongId || deckSongId != nextId || deckMode != (int) tr.mode)
+            {
+                retireDeck(); // the setlist or the transition changed
+                break;
+            }
+            // where the next song starts: the end of this one, or the start of its last part
+            const auto& bl = engine.playBlocks();
+            if (bl.empty()) break;
+            const int last = (int) bl.size() - 1;
+            int64_t at; bool allowPrev = false;
+            if (tr.mode == TransitionMode::AutoLink)
+                at = engine.songEndSample();
+            else
+            {
+                at = bl.back().start;
+                allowPrev = last > 0 && bl[(size_t) last - 1].end == bl.back().start;
+            }
+            if (at != deckTrigger)
+            {
+                deckTrigger = at;
+                nextDeck->armStartWith (&engine, at, last, allowPrev);
+            }
+            if (nextDeck->startsFiredCount() != deckStarts) // it started
+            {
+                deckStarts = nextDeck->startsFiredCount();
+                deckPhase = DeckPhase::Playing;
+                if (tr.mode == TransitionMode::Crossfade && engine.isPlaying())
+                    engine.fadeOutAndStop (4.0 * 60.0 * engine.getSong().tempo.beatsPerBar() / juce::jmax (30.0, engine.getSong().tempo.initialBpm()));
+            }
+            break;
+        }
+        case DeckPhase::Playing:
+        {
+            if (! nextDeck->isPlaying()) { retireDeck(); break; } // stopped meanwhile
+            if (engine.isPlaying())
+                break; // the old song still sounding (overlap, fade)
+            // the old song is over: the main engine takes the new song, then takes over on the exact sample
+            if (! tr.continuePad && padButton.isOn() && engine.naturalEndCount() == lastNaturalEnds)
+            {
+                engine.setPadPlaying (false);
+                padButton.setOn (false);
+            }
+            if (currentSongId != deckSongId)
+                loadSongById (deckSongId);
+            if (currentSongId != deckSongId) { retireDeck(); break; }
+            const int k = nextDeck->currentBlock();
+            const auto& bl = nextDeck->playBlocks();
+            const int64_t hand = nextDeck->positionNow() + (int64_t) (1.0 * engine.getSampleRate());
+            if (k < 0 || k >= (int) bl.size() || hand > bl[(size_t) k].end - (int64_t) (0.3 * engine.getSampleRate()))
+                break; // too close to a jump of the arrangement: try again in a moment
+            engine.locateBlock (k);
+            engine.locate (hand);
+            mainStarts = engine.startsFiredCount();
+            nextDeck->setForcedStop (hand);
+            engine.armStartWith (nextDeck.get(), hand, k, false);
+            handoverAt = hand;
+            handoverBlock = k;
+            deckPhase = DeckPhase::Handover;
+            break;
+        }
+        case DeckPhase::Handover:
+        {
+            if (engine.startsFiredCount() != mainStarts) // taken over: the second engine goes
+            {
+                nextDeck->setForcedStop (-1);
+                retireDeck();
+                break;
+            }
+            if (! nextDeck->isPlaying() && ! engine.isPlaying()) { retireDeck(); break; }
+            // it jumped past the agreed sample (arrangement): agree on another one
+            if (nextDeck->currentBlock() != handoverBlock || nextDeck->positionNow() > handoverAt + (int64_t) (0.2 * engine.getSampleRate()))
+            {
+                engine.disarmStart();
+                nextDeck->setForcedStop (-1);
+                deckPhase = DeckPhase::Playing;
+            }
+            break;
+        }
+    }
 }
 
 void MainComponent::askRemoveTrack (int index)

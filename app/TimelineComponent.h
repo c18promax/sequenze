@@ -19,6 +19,7 @@ public:
 
     void setStemPeaks (StemPeaks p);
     void songChanged();              // new song or replaced structure: refit and repaint
+    void arrangementChanged();       // blocks added / removed / another arrangement chosen
     void setEditMode (bool on);
     bool isEditMode() const { return editMode; }
     void setFollow (bool on) { follow = on; }
@@ -70,6 +71,18 @@ private:
     void clampView();
     int lanesTop() const { return rulerH + sectionH; }
     int laneHeight() const;
+
+    // What the strip and the lanes show: the file's sections, or (an arrangement is playing, not in EDIT)
+    // its blocks one after the other, each with its own audio. Bars on screen = "view bars".
+    struct Item { int section; int block; double start; int bars; };
+    mutable std::vector<Item> items;
+    mutable bool arranged = false;
+    void refreshItems() const;
+    double viewToFileBar (double viewBar) const;
+    double playViewBar() const;
+    int currentItem() const;
+    int pendingItem() const;
+    int itemAtBar (double viewBar) const;
 
     int sectionAtBar (double bar) const;
     int boundaryNear (int x) const;

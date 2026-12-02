@@ -22,6 +22,61 @@ juce::String songDetails (const pbc::Song& s)
     else if (s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
     return parts.joinIntoString ("  \xc2\xb7  ");
 }
+// The icons of the transitions (as in Playback's menu), drawn in `r` with the current colour
+void drawTransitionIcon (juce::Graphics& g, juce::Rectangle<float> r, TransitionMode mode)
+{
+    const auto c = r.getCentre();
+    const float s = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f;
+    const juce::PathStrokeType stroke (juce::jmax (1.4f, s * 0.16f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    juce::Path p;
+    switch (mode)
+    {
+        case TransitionMode::CueNext: // ->|> : an arrow into a triangle
+            p.startNewSubPath (c.x - s * 0.8f, c.y); p.lineTo (c.x + s * 0.05f, c.y);
+            g.strokePath (p, stroke);
+            p.clear(); p.addTriangle (c.x + s * 0.05f, c.y - s * 0.45f, c.x + s * 0.05f, c.y + s * 0.45f, c.x + s * 0.8f, c.y);
+            g.fillPath (p);
+            break;
+        case TransitionMode::Stay: // ->| : an arrow against a bar
+            p.startNewSubPath (c.x - s * 0.8f, c.y); p.lineTo (c.x + s * 0.3f, c.y);
+            p.startNewSubPath (c.x + s * 0.0f, c.y - s * 0.35f); p.lineTo (c.x + s * 0.35f, c.y); p.lineTo (c.x + s * 0.0f, c.y + s * 0.35f);
+            p.startNewSubPath (c.x + s * 0.75f, c.y - s * 0.55f); p.lineTo (c.x + s * 0.75f, c.y + s * 0.55f);
+            g.strokePath (p, stroke);
+            break;
+        case TransitionMode::AutoLink: // two links of a chain
+            p.addRoundedRectangle (c.x - s * 0.85f, c.y - s * 0.32f, s * 1.0f, s * 0.64f, s * 0.32f);
+            p.addRoundedRectangle (c.x - s * 0.15f, c.y - s * 0.32f, s * 1.0f, s * 0.64f, s * 0.32f);
+            g.strokePath (p, stroke);
+            break;
+        case TransitionMode::Overlap: // two lines, the second starting before the first ends
+            p.startNewSubPath (c.x - s * 0.8f, c.y - s * 0.4f); p.lineTo (c.x + s * 0.25f, c.y - s * 0.4f);
+            p.quadraticTo (c.x + s * 0.45f, c.y - s * 0.4f, c.x + s * 0.45f, c.y - s * 0.15f);
+            p.startNewSubPath (c.x - s * 0.45f, c.y + s * 0.15f);
+            p.quadraticTo (c.x - s * 0.45f, c.y + s * 0.4f, c.x - s * 0.25f, c.y + s * 0.4f); p.lineTo (c.x + s * 0.8f, c.y + s * 0.4f);
+            g.strokePath (p, stroke);
+            break;
+        case TransitionMode::Crossfade: // one level going down while the other comes up
+            p.startNewSubPath (c.x - s * 0.8f, c.y - s * 0.5f);
+            p.cubicTo (c.x, c.y - s * 0.5f, c.x, c.y + s * 0.5f, c.x + s * 0.8f, c.y + s * 0.5f);
+            p.startNewSubPath (c.x - s * 0.8f, c.y + s * 0.5f);
+            p.cubicTo (c.x, c.y + s * 0.5f, c.x, c.y - s * 0.5f, c.x + s * 0.8f, c.y - s * 0.5f);
+            g.strokePath (p, stroke);
+            break;
+    }
+}
+
+std::unique_ptr<juce::Drawable> transitionDrawable (TransitionMode mode, juce::Colour colour)
+{
+    juce::Image img (juce::Image::ARGB, 40, 40, true);
+    {
+        juce::Graphics g (img);
+        g.setColour (colour);
+        drawTransitionIcon (g, { 4.0f, 4.0f, 32.0f, 32.0f }, mode);
+    }
+    auto d = std::make_unique<juce::DrawableImage>();
+    d->setImage (img);
+    return d;
+}
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -120,6 +175,32 @@ public:
             g.setColour (ui::col::accent);
             g.fillRect (10, dropRow * rowH - 1, getWidth() - 20, 2);
         }
+
+        // between two songs of the setlist: what happens when the first one ends
+        if (! owner.showingLibrary)
+            if (auto* sl = owner.library.findSetlist (owner.setlistId))
+                for (int i = 0; i + 1 < ids.size(); ++i)
+                {
+                    const auto tr = sl->transitionAfter (ids[i]);
+                    const auto b = transitionButton (i).toFloat();
+                    const bool special = tr.mode != TransitionMode::CueNext;
+                    g.setColour (special ? ui::col::accent.withAlpha (0.25f).overlaidWith (ui::col::panelHi) : ui::col::panelHi);
+                    g.fillEllipse (b);
+                    g.setColour (special ? ui::col::accent : ui::col::line.brighter (0.3f));
+                    g.drawEllipse (b.reduced (0.5f), 1.0f);
+                    g.setColour (special ? ui::col::accent : ui::col::text);
+                    drawTransitionIcon (g, b.reduced (5.0f), tr.mode);
+                    if (! tr.continuePad) // the pad stops here: a small mark
+                    {
+                        g.setColour (ui::col::warn);
+                        g.fillEllipse (b.getRight() - 6.0f, b.getY() - 1.0f, 6.0f, 6.0f);
+                    }
+                }
+    }
+
+    juce::Rectangle<int> transitionButton (int row) const
+    {
+        return { getWidth() - 40, (row + 1) * rowH - 12, 24, 24 };
     }
 
     int rowAt (int y) const { const int r = y / rowH; return r >= 0 && r < ids.size() ? r : -1; }
@@ -129,6 +210,14 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (! owner.showingLibrary)
+            for (int i = 0; i + 1 < ids.size(); ++i)
+                if (transitionButton (i).expanded (3).contains (e.getPosition()))
+                {
+                    dragRow = -1;
+                    owner.showTransitionMenu (ids[i], localAreaToGlobal (transitionButton (i)));
+                    return;
+                }
         dragRow = rowAt (e.y);
         dragging = false;
         if (dragRow < 0) return;
@@ -152,6 +241,7 @@ public:
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (dragRow < 0 && ! dragging) return;
         const int row = dragRow;
         dragRow = -1;
         if (row < 0) return;
@@ -291,6 +381,40 @@ juce::StringArray SetlistPanel::visibleIds() const
     else if (auto* sl = const_cast<Library&> (library).findSetlist (setlistId))
         ids = sl->songIds;
     return ids;
+}
+
+void SetlistPanel::showTransitionMenu (const juce::String& songId, juce::Rectangle<int> screenArea)
+{
+    auto* sl = library.findSetlist (setlistId);
+    if (sl == nullptr) return;
+    const auto tr = sl->transitionAfter (songId);
+    juce::PopupMenu m;
+    const auto* ls = library.findSong (songId);
+    m.addSectionHeader ("Alla fine di " + (ls != nullptr ? juce::String (ls->song.title) : juce::String()));
+    for (auto mode : { TransitionMode::CueNext, TransitionMode::Stay })
+        m.addItem ((int) mode + 1, transitionName (mode), true, tr.mode == mode, transitionDrawable (mode, ui::col::text));
+    m.addSeparator();
+    m.addItem (50, "Continua il pad", true, tr.continuePad);
+    m.addSeparator();
+    for (auto mode : { TransitionMode::AutoLink, TransitionMode::Overlap, TransitionMode::Crossfade })
+        m.addItem ((int) mode + 1, transitionName (mode), true, tr.mode == mode, transitionDrawable (mode, ui::col::text));
+    m.addSeparator();
+    m.addItem (99, "AutoLink: la prossima parte appena questa finisce.  Sovrapponi / Dissolvenza: parte con l'ultima "
+                   "sezione di questa (che finisce da sola / sfuma in 4 battute).", false, false);
+
+    juce::Component::SafePointer<SetlistPanel> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea), [safe, songId] (int r)
+    {
+        if (safe == nullptr || r <= 0 || r == 99) return;
+        auto* list = safe->library.findSetlist (safe->setlistId);
+        if (list == nullptr) return;
+        auto t = list->transitionAfter (songId);
+        if (r == 50) t.continuePad = ! t.continuePad;
+        else t.mode = (TransitionMode) (r - 1);
+        list->transitions[songId] = t;
+        safe->library.saveSetlist (*list);
+        safe->list->repaint();
+    });
 }
 
 juce::String SetlistPanel::nextSongInSetlist (const juce::String& fromSongId, int direction) const

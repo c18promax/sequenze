@@ -32,6 +32,7 @@ private:
     class List;
     void showSetlistMenu();
     void showSongMenu (const juce::String& songId, bool inSetlist, int row);
+    void showTransitionMenu (const juce::String& songId, juce::Rectangle<int> screenArea);
     void askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);
     void addToSetlist (const juce::String& songId);
     juce::StringArray visibleIds() const;

@@ -50,9 +50,23 @@ void TimelineComponent::songChanged()
     zoomToFit();
 }
 
+void TimelineComponent::arrangementChanged()
+{
+    const bool was = arranged;
+    refreshItems();
+    if (was != arranged)
+        zoomToFit(); // file order <-> arrangement order: a different length
+    else
+    {
+        clampView();
+        repaint();
+    }
+}
+
 void TimelineComponent::setEditMode (bool on)
 {
     editMode = on;
+    arrangementChanged(); // EDIT shows the file order
     addPartButton.setVisible (on);
     updateLoopButton();
     dragIndex = -1;
@@ -64,8 +78,73 @@ void TimelineComponent::setEditMode (bool on)
 // View
 // ---------------------------------------------------------------------------------------
 
+void TimelineComponent::refreshItems() const
+{
+    const auto& s = song();
+    const auto& bl = engine.playBlocks();
+    arranged = ! editMode && s.activeArrangement >= 0 && ! bl.empty();
+    items.clear();
+    if (arranged)
+    {
+        double at = s.sections[(size_t) bl.front().section].startBar;
+        for (int k = 0; k < (int) bl.size(); ++k)
+        {
+            const auto& sec = s.sections[(size_t) bl[(size_t) k].section];
+            items.push_back ({ bl[(size_t) k].section, k, at, sec.lengthBars });
+            at += sec.lengthBars;
+        }
+    }
+    else
+        for (int i = 0; i < (int) s.sections.size(); ++i)
+            items.push_back ({ i, -1, (double) s.sections[(size_t) i].startBar, s.sections[(size_t) i].lengthBars });
+}
+
+double TimelineComponent::viewToFileBar (double vb) const
+{
+    if (! arranged || items.empty())
+        return vb;
+    const auto& secs = song().sections;
+    const Item* it = &items.back();
+    if (vb < items.front().start)
+        it = &items.front();
+    else
+        for (const auto& i : items)
+            if (vb < i.start + i.bars) { it = &i; break; }
+    return secs[(size_t) it->section].startBar + (vb - it->start);
+}
+
+double TimelineComponent::playViewBar() const
+{
+    const double fb = song().tempo.secondsToBar (engine.positionSeconds());
+    if (! arranged || items.empty())
+        return fb;
+    const auto& it = items[(size_t) juce::jlimit (0, (int) items.size() - 1, engine.currentBlock())];
+    return it.start + juce::jlimit (0.0, (double) it.bars, fb - song().sections[(size_t) it.section].startBar);
+}
+
+int TimelineComponent::currentItem() const
+{
+    return arranged ? engine.currentBlock() : engine.currentSectionIndex();
+}
+
+int TimelineComponent::pendingItem() const
+{
+    return arranged ? engine.pendingJumpBlock() : engine.pendingJumpSection();
+}
+
+int TimelineComponent::itemAtBar (double vb) const
+{
+    for (int i = 0; i < (int) items.size(); ++i)
+        if (vb >= items[(size_t) i].start && vb < items[(size_t) i].start + items[(size_t) i].bars)
+            return i;
+    return -1;
+}
+
 double TimelineComponent::minBar() const
 {
+    refreshItems();
+    if (arranged)
+        return std::min (0.0, items.front().start);
     double m = std::min (0.0, song().tempo.secondsToBar (0.0));
     if (! song().sections.empty())
         m = std::min (m, (double) song().sections.front().startBar);
@@ -74,6 +153,9 @@ double TimelineComponent::minBar() const
 
 double TimelineComponent::maxBar() const
 {
+    refreshItems();
+    if (arranged)
+        return std::max (32.0, items.back().start + items.back().bars + 1.0);
     double m = std::max (32.0, (double) song().totalBars() + 1.0);
     for (const auto& p : peaks)
         if (p != nullptr)
@@ -219,7 +301,8 @@ juce::uint32 TimelineComponent::audibleMask() const
 
 void TimelineComponent::tick()
 {
-    const double playBar = song().tempo.secondsToBar (engine.positionSeconds());
+    refreshItems();
+    const double playBar = playViewBar();
 
     const auto mask = audibleMask();
     if (mask != lastAudible)
@@ -249,8 +332,8 @@ void TimelineComponent::tick()
         lastPlayheadX = x;
     }
 
-    const int current = engine.currentSectionIndex();
-    const int pending = engine.pendingJumpSection();
+    const int current = currentItem() + (arranged ? 100000 : 0); // a switch of view repaints too
+    const int pending = pendingItem();
     if (current != lastCurrent || pending != lastPending)
     {
         lastCurrent = current;
@@ -279,6 +362,18 @@ int TimelineComponent::boundaryNear (int x) const
 
 void TimelineComponent::locateToBar (double bar)
 {
+    if (arranged)
+    {
+        // that block first (a part can be in the arrangement more than once), then the exact bar
+        const int k = itemAtBar (bar);
+        if (k >= 0)
+        {
+            engine.locateBlock (items[(size_t) k].block);
+            const double fb = std::round (viewToFileBar (bar));
+            engine.locate (std::max<int64_t> (0, song().tempo.barToSample (fb, sr())));
+        }
+        return;
+    }
     const int64_t sample = std::max<int64_t> (0, song().tempo.barToSample (std::round (bar), sr()));
     engine.locate (sample);
 }
@@ -298,6 +393,7 @@ void TimelineComponent::edited()
 void TimelineComponent::paint (juce::Graphics& g)
 {
     const auto clip = g.getClipBounds();
+    refreshItems();
     g.fillAll (ui::col::bg);
     paintLanes (g, clip);
     paintSections (g, clip);
@@ -328,16 +424,21 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
     g.fillRect (headerW, top, getWidth() - headerW, areaH);
 
     // section tint behind everything: shows where each part lives, the current one slightly brighter
-    const int current = engine.currentSectionIndex();
+    const int current = currentItem();
     const auto& sections = song().sections;
-    for (size_t i = 0; i < sections.size(); ++i)
+    for (size_t i = 0; i < items.size(); ++i)
     {
-        const float a = (float) barToX (sections[i].startBar);
-        const float b = (float) barToX (sections[i].endBar());
+        const float a = (float) barToX (items[i].start);
+        const float b = (float) barToX (items[i].start + items[i].bars);
         if (b < (float) x0 || a > (float) x1)
             continue;
-        g.setColour (juce::Colour (sections[i].colour).withAlpha ((int) i == current ? 0.16f : 0.07f));
+        g.setColour (juce::Colour (sections[(size_t) items[i].section].colour).withAlpha ((int) i == current ? 0.16f : 0.07f));
         g.fillRect (a, (float) top, b - a, (float) areaH);
+        if (arranged && i > 0) // where the arrangement jumps in the file: a seam
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.55f));
+            g.fillRect (a - 1.0f, (float) top, 2.0f, (float) areaH);
+        }
     }
 
     if (n == 0 && sections.empty())
@@ -380,9 +481,10 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
         {
             const auto col = juce::Colour (laneColours[lane % 6]);
             const float y = (float) (top + lane * laneH) + 3.0f, h = (float) laneH - 6.0f;
-            for (const auto& sct : sections)
+            for (const auto& item : items)
             {
-                const float a = (float) barToX (sct.startBar) + 2.0f, b = (float) barToX (sct.endBar()) - 2.0f;
+                const auto& sct = sections[(size_t) item.section];
+                const float a = (float) barToX (item.start) + 2.0f, b = (float) barToX (item.start + item.bars) - 2.0f;
                 if (b < (float) x0 || a > (float) x1 || b <= a) continue;
                 const juce::Rectangle<float> cell (a, y, b - a, h);
                 if ((sct.loopMask >> lane) & 1u)
@@ -391,8 +493,8 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
                     g.fillRoundedRectangle (cell, 4.0f);
                     // one tick per loop repetition (bar lines of the loop)
                     g.setColour (juce::Colours::black.withAlpha (0.25f));
-                    for (int bar = sct.startBar + 1; bar < sct.endBar(); ++bar)
-                        g.drawVerticalLine ((int) barToX (bar), y + h * 0.65f, y + h);
+                    for (int bar = 1; bar < item.bars; ++bar)
+                        g.drawVerticalLine ((int) barToX (item.start + bar), y + h * 0.65f, y + h);
                     g.setColour (juce::Colours::white.withAlpha (0.9f));
                     g.setFont (ui::font (11.0f, true));
                     g.drawText (engine.loopLaneName (lane), cell.reduced (6.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, true);
@@ -424,8 +526,9 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
         std::vector<Range> ranges ((size_t) (x1 - x0), Range { 1, 0 });
         for (int x = x0; x < x1; ++x)
         {
-            const double t0 = tempo.barToSeconds (xToBar (x));
-            const double t1 = tempo.barToSeconds (xToBar (x + 1));
+            const double fb = viewToFileBar (xToBar (x)); // arranged: each block shows its own audio
+            const double t0 = tempo.barToSeconds (fb);
+            const double t1 = tempo.barToSeconds (fb + 1.0 / pxPerBar);
             if (t1 < 0.0)
                 continue;
             ranges[(size_t) (x - x0)] = { juce::jmax ((juce::int64) 0, (juce::int64) std::floor (t0 * bucketsPerSecond)),
@@ -476,17 +579,17 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
 void TimelineComponent::paintSections (juce::Graphics& g, juce::Rectangle<int> clip)
 {
     const auto& sections = song().sections;
-    const int current = engine.currentSectionIndex();
-    const int pending = engine.pendingJumpSection();
+    const int current = currentItem();
+    const int pending = pendingItem();
 
     g.setColour (ui::col::panel);
     g.fillRect (headerW, rulerH, getWidth() - headerW, sectionH);
 
-    for (size_t i = 0; i < sections.size(); ++i)
+    for (size_t i = 0; i < items.size(); ++i)
     {
-        const auto& s = sections[i];
-        const float x0 = (float) barToX (s.startBar);
-        const float x1 = (float) barToX (s.endBar());
+        const auto& s = sections[(size_t) items[i].section];
+        const float x0 = (float) barToX (items[i].start);
+        const float x1 = (float) barToX (items[i].start + items[i].bars);
         if (x1 < (float) clip.getX() || x0 > (float) clip.getRight() || x1 < (float) headerW)
             continue;
 
@@ -517,7 +620,7 @@ void TimelineComponent::paintSections (juce::Graphics& g, juce::Rectangle<int> c
         else if (visible.getWidth() > 24.0f)
             g.drawText (juce::String (s.shortName), textArea, juce::Justification::centredLeft, true);
 
-        if (editMode && i + 1 < sections.size())
+        if (editMode && i + 1 < items.size())
         {
             g.setColour (juce::Colours::white.withAlpha (0.9f));
             juce::Path handle;
@@ -610,7 +713,7 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
     g.setColour (ui::col::textDim);
     g.setFont (ui::font (10.0f, true));
     g.drawText ("BATTUTE", 10, 3, headerW - 14, 14, juce::Justification::centredLeft, false);
-    g.drawText ("SEZIONI", 10, rulerH, editMode ? 50 : headerW - 14, sectionH, juce::Justification::centredLeft, true);
+    g.drawText (arranged ? "ARRANGIAM." : "SEZIONI", 10, rulerH, editMode ? 50 : headerW - 14, sectionH, juce::Justification::centredLeft, true);
 
     const int top = lanesTop();
     const int n = engine.numStems();
@@ -664,7 +767,7 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
 
 void TimelineComponent::paintPlayhead (juce::Graphics& g)
 {
-    const double playBar = song().tempo.secondsToBar (engine.positionSeconds());
+    const double playBar = playViewBar();
     const int x = (int) std::lround (barToX (playBar));
     if (x < headerW || x > getWidth() + 4)
         return;
@@ -682,6 +785,7 @@ void TimelineComponent::paintPlayhead (juce::Graphics& g)
 
 void TimelineComponent::mouseDown (const juce::MouseEvent& e)
 {
+    refreshItems();
     dragIndex = -1;
     scrubbing = false;
     const auto pos = e.getPosition();
@@ -771,6 +875,19 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
             repaint();
             return;
         }
+    }
+
+    if (arranged) // a block of the arrangement: jump there (playing) or move the playhead (stopped)
+    {
+        const int k = itemAtBar (xToBar (pos.x));
+        if (k < 0)
+            return;
+        if (engine.isPlaying())
+            engine.requestBlockJump (items[(size_t) k].block);
+        else
+            engine.locateBlock (items[(size_t) k].block);
+        repaint();
+        return;
     }
 
     const int idx = sectionAtBar (xToBar (pos.x));

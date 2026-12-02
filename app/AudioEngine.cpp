@@ -19,6 +19,8 @@ inline float peakOf (const float* data, int n)
 }
 } // namespace
 
+std::atomic<juce::uint64> AudioEngine::deviceBlock { 0 };
+
 AudioEngine::AudioEngine (juce::AudioDeviceManager& dm) : deviceManager (dm)
 {
     for (int i = 0; i < pbc::maxLoopLanes; ++i)
@@ -48,8 +50,11 @@ AudioEngine::~AudioEngine()
 AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const juce::File& baseFolder)
 {
     stopTimer();
-    deviceManager.removeAudioCallback (this);
+    const juce::SpinLock::ScopedLockType lock (songLock); // the audio thread renders only the pad meanwhile
     playing = false;
+    disarmStart();
+    forcedStop = -1;
+    ltcMuted = false;
     jumpState = 0;
     fadeTarget = 1.0f;
     stopWhenFaded = false;
@@ -83,6 +88,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
         if (first == nullptr || second == nullptr || first->numChannels < 1)
         {
             stems.clear();
+            if (! registered) { registered = true; deviceManager.addAudioCallback (this); }
             return { false, "Impossibile aprire: " + file.getFileName() };
         }
 
@@ -122,7 +128,18 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     status = {};
     songLoaded = true; // also true for empty songs (click + pad only)
 
-    deviceManager.addAudioCallback (this); // calls audioDeviceAboutToStart if a device is running
+    if (! registered)
+    {
+        registered = true;
+        deviceManager.addAudioCallback (this); // calls audioDeviceAboutToStart if a device is running
+    }
+    else if (mixA.getNumSamples() >= maxBlock) // prepared for a device before
+    {
+        // already on the device: get the new streams ready like audioDeviceAboutToStart() does
+        prepareStreams();
+        appliedMaster = -1.0f;
+        prepared = true;
+    }
     return { true, stems.empty() ? juce::String ("canzone vuota (click e pad)")
                                  : juce::String ((int) stems.size()) + " tracce caricate" };
 }
@@ -176,6 +193,7 @@ void AudioEngine::play()
 
     ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
     ltcLocatePending = true;
+    ltcMuted = false;
     playing = true;
 }
 
@@ -1004,7 +1022,11 @@ void AudioEngine::arrangementTick()
 
     // last block of an arrangement: stop exactly at its end (unless it is looping)
     const bool arranged = song.activeArrangement >= 0 || song.isEmpty(); // empty songs end with their last block
-    stopAtSample = (arranged && k == (int) blocks.size() - 1 && ! looped && ! isSequenceFaded()) ? blocks[(size_t) k].end : -1;
+    const bool last = k == (int) blocks.size() - 1 && ! looped && ! isSequenceFaded();
+    if (arranged)
+        stopAtSample = last ? blocks[(size_t) k].end : -1;
+    else // "Originale": at the end of the audio (the tail after the last part included)
+        stopAtSample = last && song.lengthSeconds > 0.0 ? songEndSample() : -1;
 
     // what comes after this block: itself again (loop) or the next block if it is not adjacent in the file
     int target = -1;
@@ -1104,7 +1126,10 @@ void AudioEngine::housekeeping()
     if (fadeDone.exchange (false))
         stop(); // the audio thread already paused; rewind and restore the level
     if (endReached.exchange (false))
-        stop(); // end of the arrangement
+    {
+        ++naturalEnds; // the song ended by itself (for the transition to the next one)
+        stop();        // end of the arrangement
+    }
     arrangementTick();
     if (guideKit != nullptr && std::abs (guideKit->rate - sampleRate) > 0.5 && ! playing.load())
         loadGuideKit (guideKitDir); // the device rate changed
@@ -1539,11 +1564,115 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const*, int,
     for (int ch = 0; ch < numOut; ++ch)
         juce::FloatVectorOperations::clear (out[ch], numSamples);
 
+    // where this block starts, for an engine that follows this one (song transitions)
+    blockStartPos = positionSamples.load();
+    blockStartPlaying = playing.load();
+    lastBlockId = deviceBlock.load();
+
     if (mixA.getNumSamples() < maxBlock)
         return; // not prepared yet
 
+    const juce::SpinLock::ScopedTryLockType songLocked (songLock);
+    if (! songLocked.isLocked()) // a song is being loaded: only the pad
+    {
+        renderPad (out, numOut, numSamples);
+        return;
+    }
+
+    // armed to start with another engine: begin on the exact sample it reaches the agreed position
+    if (! playing.load() && songLoaded && startAt.load() >= 0)
+        if (auto* leader = startLeader.load())
+        {
+            const int64_t at = startAt.load();
+            const int lb = startLeaderBlock.load();
+            const int cursor = leader->arrCursor.load();
+            const bool rightBlock = lb < 0 || cursor == lb || (startAllowPrev.load() && cursor == lb - 1);
+            const int64_t lp = leaderPositionAtBlockStart (*leader);
+            if (rightBlock && leaderWasPlaying (*leader) && lp <= at && at < lp + numSamples)
+            {
+                const int from = (int) (at - lp);
+                startAt = -1;
+                startLeader = nullptr;
+                leader->ltcMuted = true; // the time code now belongs to the song that starts
+                startFromAudioThread();
+                float* shifted[64];
+                const int n = juce::jmin (numOut, 64);
+                for (int ch = 0; ch < n; ++ch) shifted[ch] = out[ch] + from;
+                renderTransport (shifted, n, numSamples - from);
+                renderPad (out, numOut, numSamples);
+                return;
+            }
+        }
+
     renderTransport (out, numOut, numSamples);
     renderPad (out, numOut, numSamples);
+}
+
+int64_t AudioEngine::leaderPositionAtBlockStart (const AudioEngine& leader) const
+{
+    // the device calls every engine once per block, in some order: if the leader already ran this
+    // block, its position has moved on, and the start of its block is what was saved at its start
+    return leader.lastBlockId.load() == deviceBlock.load() ? leader.blockStartPos.load() : leader.positionSamples.load();
+}
+
+bool AudioEngine::leaderWasPlaying (const AudioEngine& leader) const
+{
+    return leader.lastBlockId.load() == deviceBlock.load() ? leader.blockStartPlaying.load() : leader.playing.load();
+}
+
+void AudioEngine::startFromAudioThread()
+{
+    fadeTarget = 1.0f;
+    stopWhenFaded = false;
+    fadeGain = 1.0f;
+    appliedMaster = -1.0f;
+    ltcMuted = false;
+    ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
+    ltcLocatePending = true;
+    playing = true;
+    ++startsFired;
+}
+
+void AudioEngine::armStartWith (AudioEngine* leader, int64_t leaderSample, int leaderBlock, bool allowPreviousBlock)
+{
+    startLeaderBlock = leaderBlock;
+    startAllowPrev = allowPreviousBlock;
+    startLeader = leader;
+    startAt = leaderSample; // last: the audio thread checks this one first
+}
+
+int64_t AudioEngine::songEndSample() const
+{
+    if (blocks.empty())
+        return -1;
+    const bool arranged = song.activeArrangement >= 0 || song.isEmpty();
+    const int64_t lastEnd = blocks.back().end;
+    if (arranged)
+        return lastEnd;
+    return juce::jmax (lastEnd, (int64_t) std::llround (song.lengthSeconds * sampleRate));
+}
+
+void AudioEngine::copySettingsFrom (const AudioEngine& o)
+{
+    clickAccent = o.clickAccent.load();
+    clickQuarter = o.clickQuarter.load();
+    clickEighth = o.clickEighth.load();
+    clickSixteenth = o.clickSixteenth.load();
+    clickSound = o.clickSound.load();
+    clickAccentOn = o.clickAccentOn.load();
+    clickChannel = o.clickChannel.load();
+    clickGain = o.clickGain.load();
+    guideGain = o.guideGain.load();
+    guideMuted = o.guideMuted.load();
+    guideChannel = o.guideChannel.load();
+    masterGain = o.masterGain.load();
+    levellerOn = o.levellerOn;
+    levellerTarget = o.levellerTarget;
+    levellerCeiling = o.levellerCeiling;
+    ltcRate = o.ltcRate;
+    ltcChannel = o.ltcChannel.load();
+    if (o.guideKitDir.isDirectory())
+        loadGuideKit (o.guideKitDir);
 }
 
 void AudioEngine::renderPad (float* const* out, int numOut, int numSamples)
@@ -1609,6 +1738,17 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
         }
         if (armed)
             chunk = (int) juce::jmin<int64_t> (chunk, boundary - pos);
+        const int64_t forced = forcedStop.load();
+        if (forced >= 0)
+        {
+            if (pos >= forced)
+            {
+                playing = false; // handed over to another engine: no rewind, no "end reached"
+                forcedStop = -1;
+                break;
+            }
+            chunk = (int) juce::jmin<int64_t> (chunk, forced - pos);
+        }
         const int64_t stopAt = armed ? -1 : stopAtSample.load();
         if (stopAt >= 0)
         {
@@ -1695,8 +1835,13 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
         const int lc = ltcChannel.load();
         if (lc >= 0 && lc < numOut)
         {
-            ltc.render (ltcScratch.data(), chunk);
-            juce::FloatVectorOperations::copy (out[lc] + done, ltcScratch.data(), chunk);
+            if (ltcMuted.load()) // another engine (the next song) sends the time code
+                juce::FloatVectorOperations::clear (out[lc] + done, chunk);
+            else
+            {
+                ltc.render (ltcScratch.data(), chunk);
+                juce::FloatVectorOperations::copy (out[lc] + done, ltcScratch.data(), chunk);
+            }
         }
 
         positionSamples = pos + chunk;

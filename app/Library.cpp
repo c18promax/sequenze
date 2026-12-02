@@ -320,9 +320,30 @@ void Library::loadAll()
             for (const auto& id : *a)
                 if (findSong (id.toString()) != nullptr)
                     s.songIds.add (id.toString());
+        if (auto* t = v["transitions"].getDynamicObject())
+            for (const auto& p : t->getProperties())
+            {
+                Transition tr;
+                tr.mode = (TransitionMode) juce::jlimit (0, 4, (int) p.value["mode"]);
+                tr.continuePad = p.value.hasProperty ("continuePad") ? (bool) p.value["continuePad"] : true;
+                s.transitions[p.name.toString()] = tr;
+            }
         setlistList.push_back (s);
     }
     std::sort (setlistList.begin(), setlistList.end(), [] (const Setlist& a, const Setlist& b) { return a.id < b.id; });
+}
+
+const char* transitionName (TransitionMode m)
+{
+    switch (m)
+    {
+        case TransitionMode::CueNext:   return "Prepara la prossima";
+        case TransitionMode::Stay:      return "Resta nella canzone";
+        case TransitionMode::AutoLink:  return "AutoLink";
+        case TransitionMode::Overlap:   return "Sovrapponi";
+        case TransitionMode::Crossfade: return "Dissolvenza incrociata";
+    }
+    return "";
 }
 
 LibrarySong* Library::findSong (const juce::String& id)
@@ -393,6 +414,16 @@ void Library::saveSetlist (const Setlist& s)
     juce::Array<juce::var> ids;
     for (const auto& id : s.songIds) ids.add (id);
     set (o, "songs", ids);
+    auto tr = obj();
+    for (const auto& [id, t] : s.transitions)
+        if (s.songIds.contains (id) && (t.mode != TransitionMode::CueNext || ! t.continuePad))
+        {
+            auto e = obj();
+            set (e, "mode", (int) t.mode);
+            set (e, "continuePad", t.continuePad);
+            tr.getDynamicObject()->setProperty (juce::Identifier (id), e);
+        }
+    set (o, "transitions", tr);
     writeAtomically (setlistFile (s.id), juce::JSON::toString (o, false));
 }
 

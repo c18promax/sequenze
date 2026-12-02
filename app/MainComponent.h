@@ -20,6 +20,7 @@ struct AppSettings
     int clickSubdivision = 0; // 0 = 1/4, 1 = 1/8, 2 = 1/16 ("..." on the click strip)
     int clickSound = 0;       // pbc::ClickSound
     bool clickAccentOn = true;
+    bool timelineHidden = false; // only the arrangement bar (big) and the mixer
     double lastBpm = 100.0;
     double lastFirstBar = 0.0;
     bool levellerOn = true;
@@ -49,6 +50,21 @@ public:
     void setEmptySongBpm (double bpm, bool settle); // empty songs, also while playing
     void showTempoMenu();                           // multitracks: half / double tempo
     void askRemoveTrack (int index);
+
+    // ---- transitions between the songs of the setlist (AutoLink, Overlap, Crossfade, Cue next...) ----
+    // The next song waits loaded on a second engine ("deck"), starts on the exact sample, and once the
+    // old song is over it is loaded on the main engine, which takes over on the exact sample too.
+    enum class DeckPhase { Idle, Ready, Playing, Handover };
+    std::unique_ptr<AudioEngine> nextDeck;
+    std::vector<std::pair<juce::uint32, std::unique_ptr<AudioEngine>>> retiringDecks;
+    DeckPhase deckPhase = DeckPhase::Idle;
+    juce::String deckFromId, deckSongId, deckFailedFor;
+    int deckMode = -1, deckStarts = 0, mainStarts = 0, lastNaturalEnds = 0, handoverBlock = -1;
+    int64_t deckTrigger = -2, handoverAt = -1;
+    Transition currentTransition (juce::String& nextId) const;
+    void updateTransitions();
+    void retireDeck();
+    bool deckAudible() const { return nextDeck != nullptr && nextDeck->isPlaying(); }
 
     // ---- used by the settings panel and by tests ----------------------------------------------------
     AudioEngine& getEngine() { return engine; }
@@ -109,6 +125,7 @@ private:
     static constexpr int headerH = 80;
     static constexpr int footerH = 28;
 
+    AudioEngine::BlockClock blockClock;     // first callback on the device: numbers the blocks (song transitions)
     juce::AudioDeviceManager deviceManager; // declared first: outlives the engine
     AudioEngine engine { deviceManager };
     Library library;
@@ -166,6 +183,8 @@ private:
     ui::IconButton playButton { ui::IconButton::Icon::Play };
     ui::IconButton fadeButton { ui::IconButton::Icon::Fade };
     ui::IconButton editButton { ui::IconButton::Icon::None, "EDIT" };
+    ui::IconButton timelineButton { ui::IconButton::Icon::TriDown, "TIMELINE" };
+    void setTimelineHidden (bool hidden);
     ui::IconButton menuButton { ui::IconButton::Icon::Menu };
     ui::IconButton followButton { ui::IconButton::Icon::None, "SEGUI" };
     ui::IconButton zoomOutButton { ui::IconButton::Icon::None, "-" };

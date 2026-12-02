@@ -69,7 +69,7 @@ public:
 class IconButton : public juce::Component
 {
 public:
-    enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu };
+    enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu, TriDown, TriRight }; // Tri*: a small disclosure triangle + text
 
     explicit IconButton (Icon i = Icon::None, juce::String t = {}) : icon (i), text (std::move (t)) {}
 
@@ -105,6 +105,22 @@ public:
             return;
         }
 
+        if (icon == Icon::TriDown || icon == Icon::TriRight)
+        {
+            // a filled triangle like the Finder's folders: down = open, right = closed
+            const float tx = r.getX() + 13.0f, ty = r.getCentreY(), t = 4.5f;
+            juce::Path tri;
+            if (icon == Icon::TriDown) tri.addTriangle (tx - t, ty - t * 0.6f, tx + t, ty - t * 0.6f, tx, ty + t * 0.8f);
+            else                       tri.addTriangle (tx - t * 0.6f, ty - t, tx - t * 0.6f, ty + t, tx + t * 0.8f, ty);
+            g.fillPath (tri);
+            if (text.isNotEmpty())
+            {
+                g.setFont (font (fontSize, true));
+                g.drawText (text, getLocalBounds().withTrimmedLeft (22), juce::Justification::centred, false);
+            }
+            return;
+        }
+
         const auto c = r.getCentre();
         const float s = juce::jmin (r.getWidth(), r.getHeight()) * 0.30f;
         juce::Path p;
@@ -136,6 +152,8 @@ public:
                     g.fillRoundedRectangle (c.x - s, c.y + (float) i * s * 0.7f - 1.0f, s * 2.0f, 2.0f, 1.0f);
                 break;
             case Icon::None:
+            case Icon::TriDown:
+            case Icon::TriRight:
                 break;
         }
     }

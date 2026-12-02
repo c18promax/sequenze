@@ -14,6 +14,10 @@ SectionBar::SectionBar (AudioEngine& e) : engine (e)
 
 void SectionBar::resized()
 {
+    k = juce::jlimit (1.0f, 1.9f, (float) getHeight() / (float) preferredHeight);
+    chipW = juce::roundToInt (128.0f * juce::jmin (k, 1.3f)); // taller blocks, only a bit wider: more fit in a row
+    cardW = juce::roundToInt (210.0f * juce::jmin (k, 1.2f));
+    arrangementButton.setFontSize (11.0f * juce::jmin (k, 1.4f));
     arrangementButton.setBounds (getWidth() - arrW, 8, arrW, getHeight() - 16);
     clampScroll();
 }
@@ -42,7 +46,7 @@ bool SectionBar::blinkOn()
 
 juce::Rectangle<float> SectionBar::loopIconBounds (int k) const
 {
-    return { chipX (k) + (float) chipW - 34.0f, 12.0f, 26.0f, 16.0f };
+    return { chipX (k) + (float) chipW - 34.0f * this->k, 8.0f + 4.0f * this->k, 26.0f * this->k, 16.0f * this->k };
 }
 
 void SectionBar::drawLoopIcon (juce::Graphics& g, juce::Rectangle<float> r, bool on)
@@ -181,12 +185,12 @@ void SectionBar::paint (juce::Graphics& g)
         {
             if (engine.getSong().sections.empty() && ! engine.getSong().isEmpty()) break;
             g.setColour (ui::col::panelHi);
-            g.fillRoundedRectangle (r.withWidth (44.0f), 7.0f);
+            g.fillRoundedRectangle (r.withWidth (44.0f * k), 7.0f);
             g.setColour (ui::col::line);
-            g.drawRoundedRectangle (r.withWidth (44.0f).reduced (0.5f), 7.0f, 1.0f);
+            g.drawRoundedRectangle (r.withWidth (44.0f * k).reduced (0.5f), 7.0f, 1.0f);
             g.setColour (ui::col::textDim);
-            g.setFont (ui::heavy (22.0f));
-            g.drawText ("+", r.withWidth (44.0f), juce::Justification::centred);
+            g.setFont (ui::heavy (22.0f * k));
+            g.drawText ("+", r.withWidth (44.0f * k), juce::Justification::centred);
             continue;
         }
 
@@ -218,9 +222,9 @@ void SectionBar::paint (juce::Graphics& g)
         }
 
         g.setColour (juce::Colours::white.withAlpha (isCurrent ? 0.85f : 0.55f));
-        g.setFont (ui::font (10.5f, true));
+        g.setFont (ui::font (10.5f * juce::jmin (k, 1.35f), true));
         g.drawText (juce::String (i + 1) + "   " + juce::String (sections[(size_t) sec].lengthBars) + " bt",
-                    (int) r.getX() + 10, (int) r.getY() + 5, 80, 12, juce::Justification::centredLeft, false);
+                    (int) (r.getX() + 10.0f * k), (int) (r.getY() + 5.0f * k), (int) (80.0f * k), (int) (12.0f * k), juce::Justification::centredLeft, false);
         const bool looped = engine.isBlockLooped (i);
         if (looped && blinkOn()) // repeat on: the whole block blinks, visible at a glance
         {
@@ -232,9 +236,9 @@ void SectionBar::paint (juce::Graphics& g)
         drawLoopIcon (g, loopIconBounds (i), looped && blinkOn());
 
         g.setColour (juce::Colours::white.withAlpha (isCurrent ? 1.0f : 0.9f));
-        g.setFont (ui::font (14.5f, true));
-        g.drawText (juce::String (sections[(size_t) sec].name), (int) r.getX() + 10, (int) r.getY() + 17,
-                    (int) r.getWidth() - 16, (int) r.getHeight() - 20, juce::Justification::centredLeft, true);
+        g.setFont (ui::font (14.5f * juce::jmin (k * 1.1f, 1.75f), true)); // big blocks: the name readable from the keys
+        g.drawText (juce::String (sections[(size_t) sec].name), (int) (r.getX() + 10.0f * k), (int) (r.getY() + 17.0f * k),
+                    (int) (r.getWidth() - 16.0f * k), (int) (r.getHeight() - 20.0f * k), juce::Justification::centredLeft, true);
     }
     if (dragging && dropAt >= 0)
     {
@@ -252,17 +256,17 @@ void SectionBar::paint (juce::Graphics& g)
     g.drawRoundedRectangle (card.reduced (0.5f), 7.0f, next ? 1.5f : 1.0f);
 
     g.setColour (next ? ui::col::accent : ui::col::textDim);
-    g.setFont (ui::font (10.0f, true));
-    g.drawText (cardTitle(), (int) card.getX() + 12, (int) card.getY() + 5, 120, 12, juce::Justification::centredLeft, false);
+    g.setFont (ui::font (10.0f * k, true));
+    g.drawText (cardTitle(), (int) (card.getX() + 12.0f * k), (int) (card.getY() + 5.0f * k), (int) (160.0f * k), (int) (12.0f * k), juce::Justification::centredLeft, false);
 
     g.setColour (ui::col::text);
-    g.setFont (ui::font (16.0f, true));
-    g.drawText (cardMain(), (int) card.getX() + 12, (int) card.getY() + 16, (int) card.getWidth() - 20, 20,
+    g.setFont (ui::font (16.0f * juce::jmin (k * 1.1f, 1.75f), true));
+    g.drawText (cardMain(), (int) (card.getX() + 12.0f * k), (int) (card.getY() + 16.0f * k), (int) (card.getWidth() - 20.0f * k), (int) (20.0f * juce::jmin (k * 1.1f, 1.75f)),
                 juce::Justification::centredLeft, true);
 
     g.setColour (ui::col::textDim);
-    g.setFont (ui::font (10.5f));
-    g.drawText (cardSub(), (int) card.getX() + 12, (int) card.getBottom() - 15, (int) card.getWidth() - 20, 12,
+    g.setFont (ui::font (10.5f * k));
+    g.drawText (cardSub(), (int) (card.getX() + 12.0f * k), (int) (card.getBottom() - 15.0f * k), (int) (card.getWidth() - 20.0f * k), (int) (12.0f * k),
                 juce::Justification::centredLeft, true);
 }
 

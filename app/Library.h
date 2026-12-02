@@ -17,11 +17,34 @@ struct LibrarySong
     pbc::Song song;
 };
 
+// What happens when a song of a setlist ends (as in Playback)
+enum class TransitionMode
+{
+    CueNext = 0, // stops; the next song is loaded, ready to start
+    Stay,        // stops and stays on this song
+    AutoLink,    // the next song starts on the sample this one ends
+    Overlap,     // the next song starts with the last part of this one, which plays to its end
+    Crossfade    // the next song starts with the last part of this one, which fades out over 4 bars
+};
+const char* transitionName (TransitionMode m);
+
+struct Transition
+{
+    TransitionMode mode = TransitionMode::CueNext;
+    bool continuePad = true; // the pad goes on into the next song (off: it fades when the song ends)
+};
+
 struct Setlist
 {
     juce::String id;
     juce::String name;
     juce::StringArray songIds;
+    std::map<juce::String, Transition> transitions; // after the song with that id (only non-default ones are saved)
+    Transition transitionAfter (const juce::String& songId) const
+    {
+        const auto it = transitions.find (songId);
+        return it != transitions.end() ? it->second : Transition();
+    }
 };
 
 class Library

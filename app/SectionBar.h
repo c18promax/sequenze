@@ -29,8 +29,10 @@ public:
     static constexpr int preferredHeight = 62;
 
 private:
-    static constexpr int cardW = 210;
-    static constexpr int chipW = 128;
+    // sizes grow with the bar's height (timeline hidden: big blocks to tap live)
+    int cardW = 210;
+    int chipW = 128;
+    float k = 1.0f;
     static constexpr int gap = 6;
     static constexpr int arrW = 150;
 
