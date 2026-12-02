@@ -28,9 +28,13 @@ void MidiClock::setOutputs (const juce::StringArray& identifiers, bool virtualPo
         for (const auto& id : identifiers)
             if (auto o = juce::MidiOutput::openDevice (id))
                 outputs.add (o.release());
-        if (virtualPort && virtualPortSupported())
+       #if JUCE_MAC || JUCE_LINUX || JUCE_IOS
+        if (virtualPort)
             if (auto o = juce::MidiOutput::createNewDevice ("Sequenze"))
                 outputs.add (o.release());
+       #else
+        juce::ignoreUnused (virtualPort);
+       #endif
         nextTickMs = 0.0;
     }
     if (! outputs.isEmpty())
