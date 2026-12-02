@@ -413,6 +413,13 @@ void AudioEngine::setGeneratedGuide (bool on)
     updateGuideEvents();
 }
 
+void AudioEngine::setOriginalGuideInArrangements (bool on)
+{
+    song.originalGuideInArrangements = on;
+    lastEventKey = "-";
+    updateGuideEvents();
+}
+
 float AudioEngine::takeGuidePeak()
 {
     return guidePeak.exchange (0.0f);

@@ -859,6 +859,17 @@ static void testHalveTempo()
     CHECK (near (d.tempo.initialBpm(), 128.0) && d.sections[1].lengthBars == 8);
 }
 
+static void testRemoveTrack()
+{
+    pbc::Song s;
+    for (auto n : { "Click", "Guida", "Center F", "KEYS" }) { pbc::Track t; t.name = n; t.file = std::string (n) + ".wav"; s.tracks.push_back (t); }
+    pbc::KeyVersion v; v.key = "G"; v.files = { "c.flac", "g.flac", "mix.flac", "k.flac" }; s.versions.push_back (v);
+    CHECK (s.removeTrack (2));
+    CHECK (s.tracks.size() == 3 && s.tracks[2].name == "KEYS");
+    CHECK (s.versions[0].files.size() == 3 && s.versions[0].files[2] == "k.flac");
+    CHECK (! s.removeTrack (7));
+}
+
 static void testAccentEveryTwo()
 {
     std::vector<pbc::ClickOnset> on;
@@ -961,6 +972,7 @@ int main()
     testHalveTempo();
     testSetMeter();
     testAccentEveryTwo();
+    testRemoveTrack();
     testLoops();
     testGuideCues();
     testArrangement();

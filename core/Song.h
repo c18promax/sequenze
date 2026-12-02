@@ -94,6 +94,7 @@ public:
     int nextSectionId = 1;
     std::vector<LoopLane> loopLanes;
     bool generatedGuide = false; // spoken cues from the user's guide kit (default for empty songs)
+    bool originalGuideInArrangements = false; // multitracks: keep the song's own guide in arrangements
 
     // ---- arrangement ----
     void ensureSectionIds();     // gives an id to new sections (and to duplicated ones)
@@ -129,6 +130,8 @@ public:
     // The grid read at double (or half) the real tempo, e.g. a click playing eighths: the parts stay
     // where they are in the audio. Halving picks the bar phase that puts most parts on a downbeat.
     void halveTempo();
+    // takes a track out of the song (and of its key versions); the file on disk is not touched
+    bool removeTrack (int index);
     void doubleTempo();
     // A different time signature (4/4, 3/4, 6/8, 2/4...): the tempo and the parts stay where they are
     // in the audio; bar 1 moves to the beat that puts most parts on a downbeat.

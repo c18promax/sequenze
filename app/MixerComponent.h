@@ -72,6 +72,8 @@ public:
     void refreshLabels(); // role / leveller line under each stem name
     std::function<void (int)> onGuideChannel; // saved in the app settings
     std::function<void (juce::Component&)> onClickOptions; // "..." on the click strip
+    std::function<void (int)> onRemoveTrack;   // take a track out of the song
+    std::function<void()> onGuideChoiceChanged;
     void tick();      // ~30 Hz: meters
     void resized() override;
     void paint (juce::Graphics&) override;

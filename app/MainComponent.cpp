@@ -377,6 +377,8 @@ MainComponent::MainComponent()
 
     mixer.onGuideChannel = [this] (int ch) { settings.guideChannel = ch; saveAppSettings(); };
     mixer.onClickOptions = [this] (juce::Component& b) { showClickOptions (b); };
+    mixer.onGuideChoiceChanged = [this] { syncCurrentSong(); };
+    mixer.onRemoveTrack = [this] (int i) { askRemoveTrack (i); };
     timeline.onLoopsChanged = [this] { mixer.rebuild(); };
     timeline.onAddLoops = [this]
     {
@@ -1779,6 +1781,28 @@ void MainComponent::applyLeveller()
 juce::File MainComponent::transposeCacheFolder()
 {
     return Library::appDataFolder().getChildFile ("Trasposte");
+}
+
+void MainComponent::askRemoveTrack (int index)
+{
+    const auto& song = engine.getSong();
+    if (engine.isPlaying() || index < 0 || (size_t) index >= song.tracks.size())
+        return;
+    const juce::String name (song.tracks[(size_t) index].name);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Rimuovere \"" + name + "\"?",
+        "La traccia esce da questo brano. Il file sul disco non viene toccato, e puoi tornare indietro con Annulla (Cmd+Z).",
+        "Rimuovi", "Annulla", this,
+        juce::ModalCallbackFunction::create ([safe, index, name] (int ok)
+        {
+            if (safe == nullptr || ok == 0 || safe->engine.isPlaying())
+                return;
+            if (safe->engine.songForEditing().removeTrack (index))
+            {
+                safe->reloadCurrentSong ("\"" + name + "\" rimossa dal brano");
+                safe->syncCurrentSong();
+            }
+        }));
 }
 
 void MainComponent::reloadCurrentSong (const juce::String& message)

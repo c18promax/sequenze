@@ -222,6 +222,17 @@ bool Song::setSectionLength (int index, int bars)
     return true;
 }
 
+bool Song::removeTrack (int index)
+{
+    if (index < 0 || (size_t) index >= tracks.size())
+        return false;
+    tracks.erase (tracks.begin() + index);
+    for (auto& v : versions)
+        if ((size_t) index < v.files.size() && v.files.size() == tracks.size() + 1)
+            v.files.erase (v.files.begin() + index);
+    return true;
+}
+
 void Song::halveTempo()
 {
     const double oldBar = tempo.barToSeconds (1.0) - tempo.barToSeconds (0.0);

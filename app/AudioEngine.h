@@ -88,11 +88,13 @@ public:
     bool hasGuideKit() const { return guideKit != nullptr && ! guideKit->audio.empty(); }
     juce::File guideKitFolder() const { return guideKitDir; }
     void setGeneratedGuide (bool on);                       // per song (saved with it)
+    void setOriginalGuideInArrangements (bool on);          // per song: the base's guide also in arrangements
     // On in empty songs (or when chosen for a song), and in every arrangement of a multitrack: there the
     // original guide track is muted and the guide is rebuilt from the kit in the order of the arrangement.
     bool generatedGuideActive() const
     {
-        return hasGuideKit() && (song.generatedGuide || song.isEmpty() || song.activeArrangement >= 0);
+        return hasGuideKit() && (song.generatedGuide || song.isEmpty()
+                                 || (song.activeArrangement >= 0 && ! song.originalGuideInArrangements));
     }
     void setGuideGainDb (float db) { guideGain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
     void setGuideChannel (int ch) { guideChannel = juce::jmax (0, ch); }
