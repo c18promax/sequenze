@@ -57,6 +57,50 @@ jobs:
           make_latest: true
           files: Sequenze-*-mac.dmg
 
+  # Backup for when GitHub has no Apple Silicon machines free: an Intel Mac builds the same app
+  # for Apple Silicon (cross-compiled; the tests run in the other jobs). The .dmg has the same
+  # name: whichever Mac job finishes last leaves its copy in the Release.
+  mac-intel:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "PBC_VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV; else echo "PBC_VERSION=0.9.$((GITHUB_RUN_NUMBER + 2))" >> $GITHUB_ENV; fi
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -DPBC_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DGGML_NATIVE=OFF
+          -DPBC_VERSION=$PBC_VERSION
+
+      - name: Build
+        run: cmake --build build --config Release -j4
+
+      - name: Disk image
+        run: |
+          mkdir dmg
+          cp -R "build/PlaybackCustom_artefacts/Release/Sequenze.app" dmg/
+          codesign --force --deep --sign - dmg/Sequenze.app   # ad-hoc signature (no Apple Developer account)
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Sequenze" -srcfolder dmg -ov -format UDZO "Sequenze-$PBC_VERSION-mac.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sequenze-mac-intel-build
+          path: Sequenze-*-mac.dmg
+
+      - name: Release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.PBC_VERSION }}
+          name: Sequenze ${{ env.PBC_VERSION }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: Sequenze-*-mac.dmg
+
   windows:
     runs-on: windows-latest
     steps:
