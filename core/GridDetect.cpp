@@ -170,6 +170,9 @@ GridResult fitGrid (const std::vector<ClickOnset>& on)
         }
     g.accentFound = bestSep > 1.0;
     if (! g.accentFound) { bestBpb = 4; bestPhase = 0; }
+    // an accent every 2 beats is almost always a 4/4 click that also marks beat 3:
+    // 2/4 only if chosen by hand (the downbeat stays on the first accent)
+    if (bestBpb == 2) bestBpb = 4;
     g.beatsPerBar = bestBpb;
 
     const size_t first = (size_t) bestPhase;

@@ -130,6 +130,9 @@ public:
     // where they are in the audio. Halving picks the bar phase that puts most parts on a downbeat.
     void halveTempo();
     void doubleTempo();
+    // A different time signature (4/4, 3/4, 6/8, 2/4...): the tempo and the parts stay where they are
+    // in the audio; bar 1 moves to the beat that puts most parts on a downbeat.
+    void setMeter (int numerator, int denominator);
     bool mergeWithNext (int index);
     bool moveBoundary (int index, int newBar); // boundary between index and index + 1
     bool renameSection (int index, const std::string& name, const std::string& shortName);

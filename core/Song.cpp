@@ -267,6 +267,51 @@ void Song::doubleTempo()
     }
 }
 
+void Song::setMeter (int numerator, int denominator)
+{
+    const double oldBpb = tempo.beatsPerBar();
+    const double newBpb = numerator * 4.0 / denominator;
+    if (numerator < 1 || denominator < 1 || (std::abs (oldBpb - newBpb) < 1e-9 && tempo.timeSignature().denominator == denominator))
+        return;
+
+    // part boundaries in quarter beats from the current bar 0
+    std::vector<std::pair<double, double>> parts;
+    for (const auto& s : sections)
+        parts.push_back ({ s.startBar * oldBpb, s.endBar() * oldBpb });
+
+    // where the new bar 1 goes: the whole beat that puts most part starts on a downbeat
+    int bestPhase = 0, bestHits = -1;
+    for (int p = 0; p < (int) std::ceil (newBpb - 1e-9); ++p)
+    {
+        int hits = 0;
+        for (auto [a, b] : parts)
+        {
+            const double r = std::fmod (a - p, newBpb);
+            if (std::abs (r) < 1e-6 || std::abs (std::abs (r) - newBpb) < 1e-6) ++hits;
+        }
+        if (hits > bestHits) { bestHits = hits; bestPhase = p; }
+    }
+    const double phase = bestPhase;
+    const double first = tempo.beatToSeconds (phase);
+
+    std::vector<std::pair<double, double>> changes;
+    for (const auto& c : tempo.tempoChanges())
+        changes.push_back ({ c.beat - phase, c.bpm });
+    tempo.clearTempoChanges();
+    tempo.setTimeSignature ({ numerator, denominator });
+    tempo.setFirstBarSeconds (first);
+    for (auto [beat, bpm] : changes)
+        if (beat > 0.0) tempo.addTempoChange (beat, bpm);
+
+    auto newBar = [&] (double beat) { return (int) std::ceil ((beat - phase) / newBpb - 1e-6); }; // part of a bar: the next one
+    for (size_t i = 0; i < sections.size(); ++i)
+    {
+        const int a = newBar (parts[i].first), b = newBar (parts[i].second);
+        sections[i].startBar = a;
+        sections[i].lengthBars = std::max (1, b - a);
+    }
+}
+
 bool Song::moveBoundary (int index, int newBar)
 {
     if (index < 0 || static_cast<size_t> (index) + 1 >= sections.size())

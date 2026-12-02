@@ -859,6 +859,52 @@ static void testHalveTempo()
     CHECK (near (d.tempo.initialBpm(), 128.0) && d.sections[1].lengthBars == 8);
 }
 
+static void testAccentEveryTwo()
+{
+    std::vector<pbc::ClickOnset> on;
+    for (int i = 0; i < 64; ++i)
+    {
+        pbc::ClickOnset c;
+        c.time = 0.5 + i * 60.0 / 66.0;
+        c.peak = i % 2 == 0 ? 1.0f : 0.5f;
+        c.brightness = i % 2 == 0 ? 3000.0f : 2000.0f;
+        on.push_back (c);
+    }
+    const auto g = pbc::fitGrid (on);
+    std::printf ("grid accent every 2 beats: bpb %d first %.3f\n", g.beatsPerBar, g.firstDownbeat);
+    CHECK (g.ok && g.beatsPerBar == 4 && near (g.firstDownbeat, 0.5, 1e-3));
+}
+
+static void testSetMeter()
+{
+    // like "Center": a 66 BPM song read as 2/4 -> 4/4, parts every 16 half-bars, count-in 4 half-bars
+    pbc::Song s;
+    s.tempo = pbc::TempoMap (66.0, { 2, 4 }, 0.0);
+    auto add = [&] (int start, int len) { pbc::Section sc; sc.startBar = start; sc.lengthBars = len; s.sections.push_back (sc); };
+    add (0, 4); add (4, 16); add (20, 16); add (36, 14); add (50, 16);
+    std::vector<double> before;
+    for (auto& sc : s.sections) before.push_back (s.tempo.barToSeconds (sc.startBar));
+    s.setMeter (4, 4);
+    CHECK (s.tempo.timeSignature().numerator == 4 && near (s.tempo.initialBpm(), 66.0));
+    CHECK (s.sections[0].startBar == 0 && s.sections[0].lengthBars == 2 && s.sections[1].lengthBars == 8);
+    CHECK (s.sections[3].lengthBars == 7);
+    for (size_t i = 0; i < s.sections.size(); ++i)
+        CHECK (std::abs (s.tempo.barToSeconds (s.sections[i].startBar) - before[i]) < 1e-6);
+    // parts on odd half-bars: bar 1 moves one 2/4 bar later
+    pbc::Song o;
+    o.tempo = pbc::TempoMap (66.0, { 2, 4 }, 0.0);
+    o.sections.clear();
+    { pbc::Section a; a.startBar = 1; a.lengthBars = 8; o.sections.push_back (a); pbc::Section b; b.startBar = 9; b.lengthBars = 8; o.sections.push_back (b); }
+    const double t1 = o.tempo.barToSeconds (1), t2 = o.tempo.barToSeconds (9);
+    o.setMeter (4, 4);
+    CHECK (std::abs (o.tempo.barToSeconds (o.sections[0].startBar) - t1) < 1e-6 && std::abs (o.tempo.barToSeconds (o.sections[1].startBar) - t2) < 1e-6);
+    // 4/4 -> 3/4 keeps times too where possible, never shorter than a bar
+    pbc::Song w = s;
+    w.setMeter (3, 4);
+    CHECK (w.tempo.timeSignature().numerator == 3);
+    for (const auto& sc : w.sections) CHECK (sc.lengthBars >= 1);
+}
+
 static void testLoops()
 {
     int bars = 0;
@@ -913,6 +959,8 @@ int main()
     testClickSounds();
     testEmptySongEditing();
     testHalveTempo();
+    testSetMeter();
+    testAccentEveryTwo();
     testLoops();
     testGuideCues();
     testArrangement();

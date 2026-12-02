@@ -642,16 +642,27 @@ void MainComponent::showTempoMenu()
     const bool stopped = ! engine.isPlaying();
     m.addItem (1, "Tempo a met\u00e0 (" + fmt (bpm / 2.0) + " BPM)", stopped && bpm / 2.0 >= 30.0);
     m.addItem (2, "Tempo doppio (" + fmt (bpm * 2.0) + " BPM)", stopped && bpm * 2.0 <= 300.0);
+    juce::PopupMenu meter;
+    const auto ts = song.tempo.timeSignature();
+    const std::pair<int, int> meters[] = { { 4, 4 }, { 3, 4 }, { 6, 8 }, { 2, 4 }, { 5, 4 }, { 7, 8 }, { 12, 8 } };
+    for (int i = 0; i < (int) std::size (meters); ++i)
+        meter.addItem (10 + i, juce::String (meters[i].first) + "/" + juce::String (meters[i].second), stopped,
+                       ts.numerator == meters[i].first && ts.denominator == meters[i].second);
+    m.addSubMenu ("Metrica (" + juce::String (ts.numerator) + "/" + juce::String (ts.denominator) + ")", meter, stopped);
     if (! stopped)
         m.addItem (3, "Ferma la riproduzione per cambiarlo", false);
     juce::Component::SafePointer<MainComponent> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (bpmArea())),
                      [safe] (int r)
     {
-        if (safe == nullptr || (r != 1 && r != 2) || safe->engine.isPlaying())
+        if (safe == nullptr || r < 1 || r == 3 || safe->engine.isPlaying())
             return;
+        static const std::pair<int, int> meters[] = { { 4, 4 }, { 3, 4 }, { 6, 8 }, { 2, 4 }, { 5, 4 }, { 7, 8 }, { 12, 8 } };
         auto& s = safe->engine.songForEditing();
-        if (r == 1) s.halveTempo(); else s.doubleTempo();
+        if (r == 1) s.halveTempo();
+        else if (r == 2) s.doubleTempo();
+        else if (r >= 10 && r < 10 + (int) std::size (meters)) s.setMeter (meters[r - 10].first, meters[r - 10].second);
+        else return;
         s.userEditedStructure = true;
         safe->engine.notifyStructureChanged();
         safe->timeline.songChanged();
@@ -663,7 +674,8 @@ void MainComponent::showTempoMenu()
 
 void MainComponent::mouseDown (const juce::MouseEvent& e)
 {
-    if (! bpmEditable() && engine.getSong().sections.size() > 0 && bpmArea().contains (e.getPosition()))
+    if (engine.getSong().sections.size() > 0 && bpmArea().contains (e.getPosition())
+        && (! bpmEditable() || e.mods.isPopupMenu()))
     {
         showTempoMenu(); // multitracks: the grid at half / double tempo (a click in eighths, ...)
         return;
