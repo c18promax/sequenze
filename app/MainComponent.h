@@ -47,6 +47,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void setEmptySongBpm (double bpm, bool settle); // empty songs, also while playing
+    void showTempoMenu();                           // multitracks: half / double tempo
 
     // ---- used by the settings panel and by tests ----------------------------------------------------
     AudioEngine& getEngine() { return engine; }

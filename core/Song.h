@@ -126,6 +126,10 @@ public:
     // (the parts that follow move). A removed part also leaves every arrangement.
     bool deleteSectionRipple (int index);
     bool setSectionLength (int index, int bars);
+    // The grid read at double (or half) the real tempo, e.g. a click playing eighths: the parts stay
+    // where they are in the audio. Halving picks the bar phase that puts most parts on a downbeat.
+    void halveTempo();
+    void doubleTempo();
     bool mergeWithNext (int index);
     bool moveBoundary (int index, int newBar); // boundary between index and index + 1
     bool renameSection (int index, const std::string& name, const std::string& shortName);

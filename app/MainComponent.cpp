@@ -627,12 +627,47 @@ void MainComponent::setEmptySongBpm (double bpm, bool settle)
 
 void MainComponent::mouseMove (const juce::MouseEvent& e)
 {
-    setMouseCursor (bpmEditable() && bpmArea().contains (e.getPosition()) ? juce::MouseCursor::UpDownResizeCursor
-                                                                           : juce::MouseCursor::NormalCursor);
+    const bool over = bpmArea().contains (e.getPosition()) && engine.getSong().sections.size() > 0;
+    setMouseCursor (! over ? juce::MouseCursor::NormalCursor
+                           : bpmEditable() ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::PointingHandCursor);
+}
+
+void MainComponent::showTempoMenu()
+{
+    const auto& song = engine.getSong();
+    const double bpm = song.tempo.initialBpm();
+    auto fmt = [] (double v) { return juce::String (v, std::abs (v - std::round (v)) < 0.05 ? 0 : 1); };
+    juce::PopupMenu m;
+    m.addSectionHeader ("Griglia a " + fmt (bpm) + " BPM");
+    const bool stopped = ! engine.isPlaying();
+    m.addItem (1, "Tempo a met\u00e0 (" + fmt (bpm / 2.0) + " BPM)", stopped && bpm / 2.0 >= 30.0);
+    m.addItem (2, "Tempo doppio (" + fmt (bpm * 2.0) + " BPM)", stopped && bpm * 2.0 <= 300.0);
+    if (! stopped)
+        m.addItem (3, "Ferma la riproduzione per cambiarlo", false);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (bpmArea())),
+                     [safe] (int r)
+    {
+        if (safe == nullptr || (r != 1 && r != 2) || safe->engine.isPlaying())
+            return;
+        auto& s = safe->engine.songForEditing();
+        if (r == 1) s.halveTempo(); else s.doubleTempo();
+        s.userEditedStructure = true;
+        safe->engine.notifyStructureChanged();
+        safe->timeline.songChanged();
+        safe->sectionBar.songChanged();
+        safe->syncCurrentSong();
+        safe->repaint();
+    });
 }
 
 void MainComponent::mouseDown (const juce::MouseEvent& e)
 {
+    if (! bpmEditable() && engine.getSong().sections.size() > 0 && bpmArea().contains (e.getPosition()))
+    {
+        showTempoMenu(); // multitracks: the grid at half / double tempo (a click in eighths, ...)
+        return;
+    }
     draggingBpm = bpmEditable() && bpmArea().contains (e.getPosition());
     bpmDragStart = bpmDragValue = engine.getSong().tempo.initialBpm();
     if (draggingBpm) repaint (bpmArea());

@@ -222,6 +222,51 @@ bool Song::setSectionLength (int index, int bars)
     return true;
 }
 
+void Song::halveTempo()
+{
+    const double oldBar = tempo.barToSeconds (1.0) - tempo.barToSeconds (0.0);
+    // which old bars become downbeats: the parity most part boundaries are on
+    int odd = 0, even = 0;
+    for (const auto& s : sections)
+        ((s.startBar % 2 + 2) % 2 == 1 ? odd : even)++;
+    const int phase = odd > even ? 1 : 0;
+    auto newBar = [phase] (int b) { const int d = b - phase; return d >= 0 ? (d + 1) / 2 : -((-d) / 2); }; // half bars round up
+
+    const double first = tempo.firstBarSeconds() + phase * oldBar; // new bar 0 = old bar `phase`
+
+    std::vector<std::pair<double, double>> changes;
+    for (const auto& c : tempo.tempoChanges())
+        changes.push_back ({ (c.beat - phase * tempo.beatsPerBar()) / 2.0, c.bpm / 2.0 });
+    tempo.clearTempoChanges();
+    tempo.setInitialBpm (tempo.initialBpm() / 2.0);
+    tempo.setFirstBarSeconds (first);
+    for (auto [beat, bpm] : changes)
+        if (beat > 0.0) tempo.addTempoChange (beat, bpm);
+
+    for (auto& s : sections)
+    {
+        const int a = newBar (s.startBar), b = newBar (s.endBar());
+        s.startBar = a;
+        s.lengthBars = std::max (1, b - a);
+    }
+}
+
+void Song::doubleTempo()
+{
+    std::vector<std::pair<double, double>> changes;
+    for (const auto& c : tempo.tempoChanges())
+        changes.push_back ({ c.beat * 2.0, c.bpm * 2.0 });
+    tempo.clearTempoChanges();
+    tempo.setInitialBpm (tempo.initialBpm() * 2.0);
+    for (auto [beat, bpm] : changes)
+        tempo.addTempoChange (beat, bpm);
+    for (auto& s : sections)
+    {
+        s.startBar *= 2;
+        s.lengthBars *= 2;
+    }
+}
+
 bool Song::moveBoundary (int index, int newBar)
 {
     if (index < 0 || static_cast<size_t> (index) + 1 >= sections.size())

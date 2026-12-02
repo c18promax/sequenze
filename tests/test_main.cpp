@@ -834,6 +834,31 @@ static void testEmptySongEditing()
     CHECK (s.sections[0].startBar == 0);
 }
 
+static void testHalveTempo()
+{
+    // like "Spirito Santo": a click in eighths read as 128, parts on the odd (half) bars
+    pbc::Song s;
+    s.tempo = pbc::TempoMap (128.0, { 4, 4 }, 1.8407);
+    const double L = 1.875;
+    auto add = [&] (int start, int len) { pbc::Section sc; sc.startBar = start; sc.lengthBars = len; s.sections.push_back (sc); };
+    add (-1, 8); add (7, 8); add (15, 8); add (23, 15); add (38, 17); add (55, 16);
+    std::vector<double> before;
+    for (auto& sc : s.sections) before.push_back (s.tempo.barToSeconds (sc.startBar));
+    s.halveTempo();
+    CHECK (near (s.tempo.initialBpm(), 64.0));
+    CHECK (s.sections[0].startBar == -1 && s.sections[0].lengthBars == 4);   // count-in: 4 real bars
+    CHECK (s.sections[1].startBar == 3 && s.sections[1].lengthBars == 4);
+    CHECK (s.sections[3].lengthBars == 8);                                   // 15 half bars -> 8 (end rounded up)
+    for (size_t i = 0; i < s.sections.size(); ++i)
+        if (i != 4) CHECK (std::abs (s.tempo.barToSeconds (s.sections[i].startBar) - before[i]) < 1e-6); // same place in the audio
+    CHECK (std::abs (s.tempo.barToSeconds (s.sections[4].startBar) - (before[4] + L)) < 1e-6);         // the odd one: next downbeat
+    for (size_t i = 0; i + 1 < s.sections.size(); ++i) CHECK (s.sections[i].endBar() == s.sections[i + 1].startBar);
+    // and back
+    pbc::Song d = s;
+    d.doubleTempo();
+    CHECK (near (d.tempo.initialBpm(), 128.0) && d.sections[1].lengthBars == 8);
+}
+
 static void testLoops()
 {
     int bars = 0;
@@ -887,6 +912,7 @@ int main()
 {
     testClickSounds();
     testEmptySongEditing();
+    testHalveTempo();
     testLoops();
     testGuideCues();
     testArrangement();
