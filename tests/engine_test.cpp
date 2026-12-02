@@ -792,6 +792,55 @@ int main()
         e.audioDeviceStopped();
     }
 
+    // ---- 13c. repeat with a real-world guide: cue word two bars ahead, then "1 2 3 4" in the last bar ------
+    // (like GUIDA_64_SS: the word comes ~7.5 s before the part, the count after a ~3 s pause)
+    {
+        const auto f = dir.getChildFile ("GuideCues3.wav");
+        writeWav (f, 48.0, [] (double t)
+        {
+            for (int k = 1; k <= 2; ++k)
+            {
+                const double T = 16.0 * k; // part boundaries at 16 and 32 s
+                if (t >= T - 7.5 && t < T - 6.9) return 0.1f * (float) (k + 1);            // the word: 0.2, then 0.3
+                for (int c = 4; c >= 1; --c)
+                    if (t >= T - 0.94 * c && t < T - 0.94 * c + 0.38) return 0.05f;         // the count
+            }
+            return 0.0f;
+        });
+        auto song = makeSong ({ f }, { 0 });
+        song.tracks[0].name = "GUIDA_64_SS";
+        song.tracks[0].role = (int) pbc::guessTrackRole (song.tracks[0].name);
+        song.sections.clear();
+        for (int i = 0; i < 3; ++i) { pbc::Section sc; sc.startBar = i * 8; sc.lengthBars = 8; song.sections.push_back (sc); }
+
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        pump (600);
+        e.locate ((int64_t) (14.0 * sr));
+        pump (100);
+        e.play();
+        Capture c;
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        for (int b = 0; b < (int) (16.5 * sr / blockSize); ++b)          // 14 s .. 30.5 s
+        {
+            if (b == (int) (4.0 * sr / blockSize)) e.toggleBlockLoop (1); // repeat pressed at 18 s, while the 2nd part plays
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            c.ch[0].insert (c.ch[0].end(), buf[0].begin(), buf[0].end());
+            e.housekeeping();
+            pump (9);
+        }
+        auto lvl = [&] (double a, double b2) { return meanAbs (c.ch[0], (size_t) ((a - 14.0) * sr), (size_t) ((b2 - 14.0) * sr)); };
+        std::printf ("repeat + two-bar cue: word before the repeat %.3f (want 0.2, the repeated part), count %.3f\n",
+                     lvl (24.55, 25.05), lvl (28.30, 28.60));
+        CHECK_NEAR (lvl (24.55, 25.05), 0.2, 0.001);
+        CHECK_NEAR (lvl (28.30, 28.60), 0.05, 0.001);
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
     // ---- 14. generated guide (empty song): count-in and announcements from the user's files ---------------
     {
         const auto kitDir = dir.getChildFile ("Kit");

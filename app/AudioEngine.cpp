@@ -505,7 +505,8 @@ void AudioEngine::renderGuideVoice (int64_t pos, int chunk, juce::AudioBuffer<fl
 
 int64_t AudioEngine::speechBefore (Stem& stem, int64_t at, int64_t maxLength)
 {
-    // length of the spoken cue that ends at `at` (going back until 0.4 s of silence)
+    // length of the spoken cue that ends at `at`: going back until a pause longer than 4 s
+    // (the word and its count belong together; the previous part's cue is further away)
     const int64_t start = juce::jmax<int64_t> (0, at - maxLength);
     const int n = (int) (at - start);
     if (n <= 0)
@@ -535,7 +536,7 @@ int64_t AudioEngine::speechBefore (Stem& stem, int64_t at, int64_t maxLength)
     if (maxRms < 0.003f)
         return 0;
     const float thr = juce::jmax (0.003f, maxRms * 0.08f);
-    const int gapFrames = (int) std::ceil (0.4 / 0.02);
+    const int gapFrames = (int) std::ceil (4.0 / 0.02);
     int earliestVoiced = -1, silent = 0;
     for (int f = frames - 1; f >= 0; --f)
     {
@@ -805,17 +806,19 @@ void AudioEngine::rebuildAnnouncements()
             const auto& to = blocks[(size_t) t];
             const auto& fromSec = song.sections[(size_t) from.section];
             const auto& toSec = song.sections[(size_t) to.section];
-            // at least the last bar; more if the spoken cue (here or before the target) starts earlier,
-            // up to two bars and never more than the block itself
+            // at least the last bar; more if the spoken cue (here or before the target) starts earlier.
+            // Guides often say the word two bars ahead and count "1 2 3 4" in the last bar, with pauses
+            // in between: look back up to ~10 s (never past the block) and keep the pauses inside the cue.
             const int64_t oneBar = from.end - song.tempo.barToSample (fromSec.endBar() - 1, sampleRate);
             const int64_t twoBars = from.end - song.tempo.barToSample (fromSec.endBar() - 2, sampleRate);
+            const int64_t lookBack = juce::jmin (from.end - from.start, juce::jmax (twoBars, (int64_t) (10.0 * sampleRate)));
             int64_t want = oneBar;
             for (int gi : guides)
             {
-                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], from.end, twoBars)); // the cue we hide
-                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], to.start, twoBars));  // the cue we play
+                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], from.end, lookBack)); // the cue we hide
+                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], to.start, lookBack));  // the cue we play
             }
-            const int length = (int) juce::jmin<int64_t> (juce::jmin (want, twoBars), from.end - from.start);
+            const int length = (int) juce::jmin<int64_t> (juce::jmin (want, lookBack), from.end - from.start);
             if (length <= 0)
                 continue;
             juce::ignoreUnused (toSec);
