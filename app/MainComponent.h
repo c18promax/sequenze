@@ -1,5 +1,6 @@
 #pragma once
 #include "AudioEngine.h"
+#include "MidiClock.h"
 #include "GuideAnalyzer.h"
 #include "Library.h"
 #include "SetlistPanel.h"
@@ -21,6 +22,8 @@ struct AppSettings
     int clickSound = 0;       // pbc::ClickSound
     bool clickAccentOn = true;
     bool timelineHidden = false; // only the arrangement bar (big) and the mixer
+    juce::StringArray midiClockOuts; // MIDI outputs that get the clock (identifiers)
+    bool midiClockVirtual = false;   // Mac: the virtual port "Sequenze" (MainStage...)
     double lastBpm = 100.0;
     double lastFirstBar = 0.0;
     bool levellerOn = true;
@@ -50,6 +53,9 @@ public:
     void setEmptySongBpm (double bpm, bool settle); // empty songs, also while playing
     void showTempoMenu();                           // multitracks: half / double tempo
     void askRemoveTrack (int index);
+    MidiClock midiClock;
+    void applyMidiClock() { midiClock.setOutputs (settings.midiClockOuts, settings.midiClockVirtual); }
+    void addMidiClockMenu (juce::PopupMenu& m);
 
     // ---- transitions between the songs of the setlist (AutoLink, Overlap, Crossfade, Cue next...) ----
     // The next song waits loaded on a second engine ("deck"), starts on the exact sample, and once the

@@ -158,6 +158,7 @@ if(PBC_BUILD_APP)
         app/Ui.cpp
         app/Library.cpp
         app/SetlistPanel.cpp
+        app/MidiClock.cpp
         app/GuideAnalyzer.cpp)
 
     if(PBC_WITH_WHISPER)

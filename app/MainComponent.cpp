@@ -434,6 +434,7 @@ MainComponent::MainComponent()
 
     library.loadAll();
     loadAppSettings();
+    applyMidiClock(); // MIDI clock to the outputs chosen last time
 
     setSize (1440, 860);
     startTimerHz (30);
@@ -834,6 +835,14 @@ void MainComponent::timerCallback()
 {
     engine.housekeeping();
     updateTransitions();
+    {
+        // MIDI clock: the tempo of what is sounding (the next song once it has started on the second engine)
+        const AudioEngine& src = (nextDeck != nullptr && nextDeck->isPlaying()) ? *nextDeck : engine;
+        const auto& tm = src.getSong().tempo;
+        const double beat = tm.secondsToBeat (src.positionSeconds());
+        const bool sounding = engine.isPlaying() || deckAudible();
+        midiClock.update (sounding ? tm.bpmAtBeat (juce::jmax (0.0, beat)) : tm.initialBpm(), sounding, juce::jmax (0.0, beat));
+    }
 
     if (! engine.isPlaying() && ! deckAudible())
     {
@@ -908,6 +917,33 @@ void MainComponent::timerCallback()
 // Menu and dialogs
 // ---------------------------------------------------------------------------------------------
 
+void MainComponent::addMidiClockMenu (juce::PopupMenu& m)
+{
+    juce::PopupMenu sub;
+    const auto devices = juce::MidiOutput::getAvailableDevices();
+    if (MidiClock::virtualPortSupported())
+        sub.addItem ("Porta virtuale \"Sequenze\" (MainStage sullo stesso Mac)", true, settings.midiClockVirtual,
+                     [this] { settings.midiClockVirtual = ! settings.midiClockVirtual; applyMidiClock(); saveAppSettings(); });
+    for (const auto& d : devices)
+    {
+        if (d.name == "Sequenze") continue; // our own virtual port
+        const bool on = settings.midiClockOuts.contains (d.identifier);
+        sub.addItem (d.name, true, on, [this, id = d.identifier, on]
+        {
+            if (on) settings.midiClockOuts.removeString (id); else settings.midiClockOuts.add (id);
+            applyMidiClock();
+            saveAppSettings();
+        });
+    }
+    if (devices.isEmpty() && ! MidiClock::virtualPortSupported())
+        sub.addItem ("Nessuna uscita MIDI", false, false, [] {});
+    sub.addSeparator();
+    sub.addItem ("Spento", settings.midiClockOuts.size() > 0 || settings.midiClockVirtual, false,
+                 [this] { settings.midiClockOuts.clear(); settings.midiClockVirtual = false; applyMidiClock(); saveAppSettings(); });
+    const auto open = midiClock.openNames();
+    m.addSubMenu ("MIDI Clock" + (open.isEmpty() ? juce::String() : "  (" + open.joinIntoString (", ") + ")"), sub);
+}
+
 void MainComponent::showMenu()
 {
     juce::PopupMenu m;
@@ -936,6 +972,7 @@ void MainComponent::showMenu()
     m.addSeparator();
     m.addItem (40, "Kit voce guida (cartella dei tuoi annunci)..." + juce::String (engine.hasGuideKit() ? "   - " + juce::String (engine.guideKitCues().size()) + " annunci" : juce::String()));
     m.addItem (41, "Guida generata in questa canzone", currentSongId.isNotEmpty(), engine.getSong().generatedGuide);
+    addMidiClockMenu (m);
     m.addItem (4, "Impostazioni...");
     m.addItem (5, "Impostazioni audio...");
     m.addItem (8, "Apri cartella libreria");
@@ -1683,6 +1720,8 @@ void MainComponent::saveAppSettings()
     o->setProperty ("clickSound", settings.clickSound);
     o->setProperty ("clickAccentOn", settings.clickAccentOn);
     o->setProperty ("timelineHidden", settings.timelineHidden);
+    o->setProperty ("midiClockOuts", settings.midiClockOuts.joinIntoString ("\n"));
+    o->setProperty ("midiClockVirtual", settings.midiClockVirtual);
     o->setProperty ("lastBpm", settings.lastBpm);
     o->setProperty ("setlist", setlistPanel.currentSetlistId());
     o->setProperty ("song", currentSongId);
@@ -1736,6 +1775,9 @@ void MainComponent::loadAppSettings()
         settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
         settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
         settings.timelineHidden = (bool) get ("timelineHidden", settings.timelineHidden);
+        settings.midiClockOuts = juce::StringArray::fromLines (get ("midiClockOuts", juce::String()).toString());
+        settings.midiClockOuts.removeEmptyStrings();
+        settings.midiClockVirtual = (bool) get ("midiClockVirtual", settings.midiClockVirtual);
         applyClickLevels();
         engine.setGuideChannel (settings.guideChannel);
         if (settings.guideKitFolder.isNotEmpty())
