@@ -31,6 +31,8 @@ public:
     std::function<void()> onGridChanged;
     std::function<void()> onAddLoops;      // "+ LOOP" (empty songs): the owner opens the file chooser
     std::function<void()> onLoopsChanged;  // a loop lane removed
+    std::function<void (int, int)> onMoveTrack; // track names: move (from, to)
+    std::function<void (int)> onRemoveTrack;
 
     // New part starting at `bar` (a section that already starts there just changes part).
     bool addPartAtBar (int bar, int part);
@@ -122,6 +124,7 @@ private:
     void applyGridDrag (const juce::MouseEvent& e);
 
     int lastPlayheadX = -1000;
+    juce::VBlankAttachment vblank { this, [this] { tick(); } }; // the playhead moves with the screen's refresh
     int lastCurrent = -2, lastPending = -2;
     juce::uint32 lastAudible = 0xffffffffu;
 

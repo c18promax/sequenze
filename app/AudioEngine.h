@@ -59,6 +59,9 @@ public:
     void fadeInSequence (double seconds = 0.3);
     bool isSequenceFaded() const { return fadeTarget.load() < 1.0f && ! stopWhenFaded.load(); }
     double positionSeconds() const;
+    // for the screen: between two audio blocks, where playback is now (moves every frame, not every block)
+    double positionSecondsSmooth() const;
+    int64_t positionSmooth() const;
     int currentSectionIndex() const;
 
     // ---- arrangement (playing order of the blocks; "Originale" = file order) ------------------------------
@@ -372,6 +375,7 @@ private:
     std::atomic<juce::uint64> lastBlockId { ~(juce::uint64) 0 };
     std::atomic<int64_t> blockStartPos { 0 };
     std::atomic<bool> blockStartPlaying { false };
+    std::atomic<double> blockStartMs { 0.0 };
     bool leaderWasPlaying (const AudioEngine& leader) const;
     std::atomic<int> naturalEnds { 0 };
 

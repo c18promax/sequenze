@@ -115,7 +115,7 @@ double TimelineComponent::viewToFileBar (double vb) const
 
 double TimelineComponent::playViewBar() const
 {
-    const double fb = song().tempo.secondsToBar (engine.positionSeconds());
+    const double fb = song().tempo.secondsToBar (engine.positionSecondsSmooth());
     if (! arranged || items.empty())
         return fb;
     const auto& it = items[(size_t) juce::jlimit (0, (int) items.size() - 1, engine.currentBlock())];
@@ -820,6 +820,26 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
                 safe->updateLoopButton();
                 safe->repaint();
                 if (safe->onLoopsChanged) safe->onLoopsChanged();
+            });
+        }
+        else if (! loopLane && lane >= 0 && lane < engine.numStems())
+        {
+            // a track's name: move it or take it out of the song
+            juce::PopupMenu m;
+            const bool stopped = ! engine.isPlaying();
+            m.addSectionHeader (juce::String (song().tracks[(size_t) lane].name));
+            m.addItem (1, "Sposta su", stopped && lane > 0);
+            m.addItem (2, "Sposta gi\u00f9", stopped && lane + 1 < engine.numStems());
+            m.addSeparator();
+            m.addItem (3, "Rimuovi traccia dal brano...", stopped);
+            if (! stopped)
+                m.addItem (9, "Ferma la riproduzione per modificare le tracce", false);
+            juce::Component::SafePointer<TimelineComponent> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options(), [safe, lane] (int r)
+            {
+                if (safe == nullptr) return;
+                if ((r == 1 || r == 2) && safe->onMoveTrack) safe->onMoveTrack (lane, r == 1 ? lane - 1 : lane + 1);
+                if (r == 3 && safe->onRemoveTrack) safe->onRemoveTrack (lane);
             });
         }
         return;

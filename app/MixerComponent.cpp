@@ -187,6 +187,7 @@ void MixerStrip::resized()
 
 MixerComponent::MixerComponent (AudioEngine& e) : engine (e)
 {
+    setOpaque (true);
     viewport.setViewedComponent (&container, false);
     container.addChildComponent (dropMarker);
     dropMarker.setInterceptsMouseClicks (false, false);

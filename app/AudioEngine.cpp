@@ -1095,6 +1095,23 @@ double AudioEngine::positionSeconds() const
     return (double) positionSamples.load() / sampleRate;
 }
 
+int64_t AudioEngine::positionSmooth() const
+{
+    const int64_t now = positionSamples.load();
+    if (! playing.load())
+        return now;
+    // the block being heard started at blockStartPos: move on with the clock, never past the next block
+    const int64_t start = blockStartPos.load();
+    const double elapsed = (juce::Time::getMillisecondCounterHiRes() - blockStartMs.load()) * 0.001 * sampleRate;
+    const int64_t est = start + (int64_t) juce::jlimit (0.0, (double) (2 * blockSize), elapsed);
+    return (est < start || std::abs (now - start) > 4 * (int64_t) blockSize) ? now : est; // after a jump: the real one
+}
+
+double AudioEngine::positionSecondsSmooth() const
+{
+    return (double) positionSmooth() / sampleRate;
+}
+
 int AudioEngine::currentSectionIndex() const
 {
     return song.sectionIndexAtSample (positionSamples.load(), sampleRate);
@@ -1567,6 +1584,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const*, int,
     // where this block starts, for an engine that follows this one (song transitions)
     blockStartPos = positionSamples.load();
     blockStartPlaying = playing.load();
+    blockStartMs = juce::Time::getMillisecondCounterHiRes();
     lastBlockId = deviceBlock.load();
 
     if (mixA.getNumSamples() < maxBlock)

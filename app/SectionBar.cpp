@@ -116,7 +116,7 @@ float SectionBar::blockProgress (int i) const
     const auto& bl = engine.playBlocks();
     if (i < 0 || i >= (int) bl.size() || bl[(size_t) i].end <= bl[(size_t) i].start)
         return -1.0f;
-    const int64_t pos = engine.positionNow();
+    const int64_t pos = engine.positionSmooth();
     if (! engine.isPlaying() && pos <= bl[(size_t) i].start)
         return -1.0f; // stopped at the top of the block: nothing to show
     return juce::jlimit (0.0f, 1.0f, (float) (pos - bl[(size_t) i].start) / (float) (bl[(size_t) i].end - bl[(size_t) i].start));

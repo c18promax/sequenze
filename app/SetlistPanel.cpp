@@ -25,6 +25,9 @@ juce::String songDetails (const pbc::Song& s)
 // The icons of the transitions (as in Playback's menu), drawn in `r` with the current colour
 void drawTransitionIcon (juce::Graphics& g, juce::Rectangle<float> r, TransitionMode mode)
 {
+    // the setlist runs top to bottom: the icons point down (Playback's run left to right)
+    const juce::Graphics::ScopedSaveState saved (g);
+    g.addTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::halfPi, r.getCentreX(), r.getCentreY()));
     const auto c = r.getCentre();
     const float s = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f;
     const juce::PathStrokeType stroke (juce::jmax (1.4f, s * 0.16f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded);

@@ -64,6 +64,7 @@ private:
     float scrollX = 0.0f;
     juce::String lastKey;
     int lastProgressPx = -2;
+    juce::VBlankAttachment vblank { this, [this] { tick(); } };
     float blockProgress (int blockIndex) const; // 0..1 inside the block, -1 none
     int lastCurrent = -2;
     int dragFrom = -1, dropAt = -1;

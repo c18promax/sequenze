@@ -383,6 +383,8 @@ MainComponent::MainComponent()
     mixer.onClickOptions = [this] (juce::Component& b) { showClickOptions (b); };
     mixer.onGuideChoiceChanged = [this] { syncCurrentSong(); };
     mixer.onRemoveTrack = [this] (int i) { askRemoveTrack (i); };
+    timeline.onRemoveTrack = [this] (int i) { askRemoveTrack (i); };
+    timeline.onMoveTrack = [this] (int from, int to) { if (mixer.onMoveTrack) mixer.onMoveTrack (from, to); };
     mixer.onMoveTrack = [this] (int from, int to)
     {
         if (engine.isPlaying() || deckAudible())
@@ -894,9 +896,7 @@ void MainComponent::timerCallback()
         saveAppSettings();
     }
     setlistPanel.setCurrent (currentSongId, queuedSongId);
-    timeline.tick();
-    sectionBar.tick();
-    mixer.tick();
+    mixer.tick(); // timeline and arrangement bar follow the screen refresh on their own (VBlank)
 
     const bool sounding = engine.isPlaying() || deckAudible();
     playButton.setIcon (sounding ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
