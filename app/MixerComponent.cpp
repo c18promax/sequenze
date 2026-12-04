@@ -106,10 +106,37 @@ void MixerStrip::paint (juce::Graphics& g)
     }
 }
 
+void MixerStrip::mouseDown (const juce::MouseEvent& e)
+{
+    nameDown = e.getPosition().y > getHeight() - nameRowsH;
+    nameDragging = false;
+}
+
+void MixerStrip::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! nameDown || onNameDragged == nullptr)
+        return;
+    if (! nameDragging && std::abs (e.getDistanceFromDragStartX()) > 8)
+    {
+        nameDragging = true;
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+    if (nameDragging)
+        onNameDragged (getX() + e.getPosition().x);
+}
+
 void MixerStrip::mouseUp (const juce::MouseEvent& e)
 {
-    if (onNameClicked && e.getPosition().y > getHeight() - nameRowsH)
+    if (nameDragging)
+    {
+        nameDragging = nameDown = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        if (onNameDropped) onNameDropped (getX() + e.getPosition().x);
+        return;
+    }
+    if (nameDown && onNameClicked && e.getPosition().y > getHeight() - nameRowsH)
         onNameClicked();
+    nameDown = false;
 }
 
 void MixerStrip::resized()
@@ -161,6 +188,8 @@ void MixerStrip::resized()
 MixerComponent::MixerComponent (AudioEngine& e) : engine (e)
 {
     viewport.setViewedComponent (&container, false);
+    container.addChildComponent (dropMarker);
+    dropMarker.setInterceptsMouseClicks (false, false);
     viewport.setScrollBarsShown (false, true);
     viewport.setScrollBarThickness (8);
     addAndMakeVisible (viewport);
@@ -202,6 +231,22 @@ void MixerComponent::rebuild()
         container.addAndMakeVisible (strip);
         strip->setMuted (engine.isStemMuted (i));
         strip->setSolo (engine.isStemSolo (i));
+        strip->onNameDragged = [this, i] (int x)
+        {
+            const int to = dropIndexFor (x);
+            dropMarker.setBounds (to * MixerStrip::stripWidth - 2, 0, 4, container.getHeight());
+            dropMarker.setVisible (true);
+            dropMarker.toFront (false);
+            stemStrips[i]->setAlpha (0.45f);
+        };
+        strip->onNameDropped = [this, i] (int x)
+        {
+            dropMarker.setVisible (false);
+            stemStrips[i]->setAlpha (1.0f);
+            int to = dropIndexFor (x);
+            if (to > i) --to; // the gap it leaves
+            if (to != i && onMoveTrack) onMoveTrack (i, to);
+        };
         strip->onNameClicked = [this, i]
         {
             juce::PopupMenu m;
@@ -220,6 +265,8 @@ void MixerComponent::rebuild()
                 m.addItem (202, "Guida generata dal kit", engine.hasGuideKit(), ! original);
             }
             m.addSeparator();
+            m.addItem (301, "Sposta a sinistra", i > 0 && ! engine.isPlaying());
+            m.addItem (302, "Sposta a destra", i + 1 < engine.numStems() && ! engine.isPlaying());
             m.addItem (300, "Rimuovi traccia dal brano...", ! engine.isPlaying());
             m.showMenuAsync (juce::PopupMenu::Options(), [this, i] (int r)
             {
@@ -230,6 +277,7 @@ void MixerComponent::rebuild()
                     if (onGuideChoiceChanged) onGuideChoiceChanged();
                 }
                 if (r == 300 && onRemoveTrack) onRemoveTrack (i);
+                if ((r == 301 || r == 302) && onMoveTrack) onMoveTrack (i, r == 301 ? i - 1 : i + 1);
             });
         };
 
@@ -341,6 +389,11 @@ void MixerComponent::rebuild()
 
     refreshLabels();
     resized();
+}
+
+int MixerComponent::dropIndexFor (int x) const
+{
+    return juce::jlimit (0, stemStrips.size(), (int) std::lround ((double) x / MixerStrip::stripWidth));
 }
 
 void MixerComponent::resized()

@@ -132,6 +132,8 @@ public:
     void halveTempo();
     // takes a track out of the song (and of its key versions); the file on disk is not touched
     bool removeTrack (int index);
+    // a track to another place in the list (and in its key versions); `to` is its final index
+    bool moveTrack (int from, int to);
     void doubleTempo();
     // A different time signature (4/4, 3/4, 6/8, 2/4...): the tempo and the parts stay where they are
     // in the audio; bar 1 moves to the beat that puts most parts on a downbeat.

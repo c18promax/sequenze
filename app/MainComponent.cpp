@@ -383,6 +383,20 @@ MainComponent::MainComponent()
     mixer.onClickOptions = [this] (juce::Component& b) { showClickOptions (b); };
     mixer.onGuideChoiceChanged = [this] { syncCurrentSong(); };
     mixer.onRemoveTrack = [this] (int i) { askRemoveTrack (i); };
+    mixer.onMoveTrack = [this] (int from, int to)
+    {
+        if (engine.isPlaying() || deckAudible())
+        {
+            transientStatus = "Ferma la riproduzione per spostare le tracce";
+            repaint();
+            return;
+        }
+        if (engine.songForEditing().moveTrack (from, to))
+        {
+            reloadCurrentSong ("Traccia spostata");
+            syncCurrentSong();
+        }
+    };
     timeline.onLoopsChanged = [this] { mixer.rebuild(); };
     timeline.onAddLoops = [this]
     {

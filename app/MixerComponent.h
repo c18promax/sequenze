@@ -40,6 +40,11 @@ public:
         repaint();
     }
     std::function<void()> onNameClicked;    // click on the name: role menu
+    // drag the name sideways: move the track (x in the parent's coordinates)
+    std::function<void (int)> onNameDragged;
+    std::function<void (int)> onNameDropped;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     float getDb() const { return fader.getDb(); }
 
@@ -48,6 +53,7 @@ public:
 
     static constexpr int stripWidth = 78;
     static constexpr int nameRowsH = 34; // name + second line, same in every strip
+    bool nameDown = false, nameDragging = false;
 
 private:
     Config cfg;
@@ -74,6 +80,7 @@ public:
     std::function<void (juce::Component&)> onClickOptions; // "..." on the click strip
     std::function<void (int)> onRemoveTrack;   // take a track out of the song
     std::function<void()> onGuideChoiceChanged;
+    std::function<void (int, int)> onMoveTrack; // from, to (final index)
     void tick();      // ~30 Hz: meters
     void resized() override;
     void paint (juce::Graphics&) override;
@@ -82,10 +89,13 @@ public:
 
 private:
     class Container : public juce::Component {};
+    class Marker : public juce::Component { public: void paint (juce::Graphics& g) override { g.fillAll (ui::col::accent); } };
 
     AudioEngine& engine;
     juce::Viewport viewport;
     Container container;
+    Marker dropMarker;                    // where a dragged track would go
+    int dropIndexFor (int x) const;
     juce::OwnedArray<MixerStrip> stemStrips, loopStrips;
     std::unique_ptr<MixerStrip> clickStrip, guideStrip, padStrip, masterStrip;
     float masterDb = 0.0f;

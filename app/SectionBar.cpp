@@ -111,6 +111,17 @@ juce::String SectionBar::cardSub() const
     return {};
 }
 
+float SectionBar::blockProgress (int i) const
+{
+    const auto& bl = engine.playBlocks();
+    if (i < 0 || i >= (int) bl.size() || bl[(size_t) i].end <= bl[(size_t) i].start)
+        return -1.0f;
+    const int64_t pos = engine.positionNow();
+    if (! engine.isPlaying() && pos <= bl[(size_t) i].start)
+        return -1.0f; // stopped at the top of the block: nothing to show
+    return juce::jlimit (0.0f, 1.0f, (float) (pos - bl[(size_t) i].start) / (float) (bl[(size_t) i].end - bl[(size_t) i].start));
+}
+
 void SectionBar::tick()
 {
     const auto& song = engine.getSong();
@@ -140,6 +151,13 @@ void SectionBar::tick()
         lastKey = {};
     }
     lastCurrent = current;
+
+    // the mini playhead moves: repaint just the block that is playing
+    const float prog = blockProgress (current);
+    const int px = prog < 0.0f ? -1 : (int) (prog * (float) chipW);
+    if (px != lastProgressPx && current >= 0)
+        repaint (juce::Rectangle<float> (chipX (current), 0.0f, (float) chipW, (float) getHeight()).toNearestInt().expanded (6, 0));
+    lastProgressPx = px;
 
     if (key != lastKey)
     {
@@ -239,6 +257,22 @@ void SectionBar::paint (juce::Graphics& g)
         g.setFont (ui::font (14.5f * juce::jmin (k * 1.1f, 1.75f), true)); // big blocks: the name readable from the keys
         g.drawText (juce::String (sections[(size_t) sec].name), (int) (r.getX() + 10.0f * k), (int) (r.getY() + 17.0f * k),
                     (int) (r.getWidth() - 16.0f * k), (int) (r.getHeight() - 20.0f * k), juce::Justification::centredLeft, true);
+
+        if (isCurrent) // a mini playhead: where we are inside the block
+            if (auto p = blockProgress (i); p >= 0.0f)
+            {
+                const float px = r.getX() + 3.0f + p * (r.getWidth() - 6.0f);
+                g.setColour (juce::Colours::black.withAlpha (0.10f)); // what has been played, a touch darker
+                g.fillRoundedRectangle (r.withRight (px), 7.0f);
+                g.setColour (juce::Colours::black.withAlpha (0.35f));
+                g.fillRect (px - 0.5f, r.getY() + 2.0f, 3.0f, r.getHeight() - 4.0f);
+                g.setColour (juce::Colours::white);
+                g.fillRect (px - 1.0f, r.getY() + 2.0f, 2.0f, r.getHeight() - 4.0f);
+                juce::Path tri;
+                const float t = 4.5f * juce::jmin (k, 1.4f);
+                tri.addTriangle (px - t, r.getY() + 1.0f, px + t, r.getY() + 1.0f, px, r.getY() + 1.0f + t * 1.3f);
+                g.fillPath (tri);
+            }
     }
     if (dragging && dropAt >= 0)
     {

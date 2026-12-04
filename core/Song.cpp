@@ -233,6 +233,24 @@ bool Song::removeTrack (int index)
     return true;
 }
 
+bool Song::moveTrack (int from, int to)
+{
+    const int n = (int) tracks.size();
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to)
+        return false;
+    auto move = [from, to] (auto& v)
+    {
+        auto item = v[(size_t) from];
+        v.erase (v.begin() + from);
+        v.insert (v.begin() + to, item);
+    };
+    move (tracks);
+    for (auto& v : versions)
+        if ((int) v.files.size() == n)
+            move (v.files);
+    return true;
+}
+
 void Song::halveTempo()
 {
     const double oldBar = tempo.barToSeconds (1.0) - tempo.barToSeconds (0.0);

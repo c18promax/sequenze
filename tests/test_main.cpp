@@ -868,6 +868,11 @@ static void testRemoveTrack()
     CHECK (s.tracks.size() == 3 && s.tracks[2].name == "KEYS");
     CHECK (s.versions[0].files.size() == 3 && s.versions[0].files[2] == "k.flac");
     CHECK (! s.removeTrack (7));
+    // KEYS to the front, then back
+    CHECK (s.moveTrack (2, 0));
+    CHECK (s.tracks[0].name == "KEYS" && s.tracks[1].name == "Click" && s.versions[0].files[0] == "k.flac");
+    CHECK (s.moveTrack (0, 2) && s.tracks[2].name == "KEYS" && s.versions[0].files[2] == "k.flac");
+    CHECK (! s.moveTrack (0, 9));
 }
 
 static void testAccentEveryTwo()
