@@ -393,7 +393,7 @@ void SetlistPanel::showTransitionMenu (const juce::String& songId, juce::Rectang
     const auto tr = sl->transitionAfter (songId);
     juce::PopupMenu m;
     const auto* ls = library.findSong (songId);
-    m.addSectionHeader ("Alla fine di " + (ls != nullptr ? juce::String (ls->song.title) : juce::String()));
+    m.addSectionHeader ("Alla fine di " + (ls != nullptr ? juce::String (ls->song.title).substring (0, 22) : juce::String()));
     for (auto mode : { TransitionMode::CueNext, TransitionMode::Stay })
         m.addItem ((int) mode + 1, transitionName (mode), true, tr.mode == mode, transitionDrawable (mode, ui::col::text));
     m.addSeparator();
@@ -402,13 +402,14 @@ void SetlistPanel::showTransitionMenu (const juce::String& songId, juce::Rectang
     for (auto mode : { TransitionMode::AutoLink, TransitionMode::Overlap, TransitionMode::Crossfade })
         m.addItem ((int) mode + 1, transitionName (mode), true, tr.mode == mode, transitionDrawable (mode, ui::col::text));
     m.addSeparator();
-    m.addItem (99, "AutoLink: la prossima parte appena questa finisce.  Sovrapponi / Dissolvenza: parte con l'ultima "
-                   "sezione di questa (che finisce da sola / sfuma in 4 battute).", false, false);
+    m.addItem (97, "AutoLink: parte appena finisce", false, false);
+    m.addItem (98, "Sovrapponi: con l'ultima sezione", false, false);
+    m.addItem (99, "Dissolvenza: sfuma in 4 battute", false, false);
 
     juce::Component::SafePointer<SetlistPanel> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea), [safe, songId] (int r)
     {
-        if (safe == nullptr || r <= 0 || r == 99) return;
+        if (safe == nullptr || r <= 0 || r >= 97) return;
         auto* list = safe->library.findSetlist (safe->setlistId);
         if (list == nullptr) return;
         auto t = list->transitionAfter (songId);

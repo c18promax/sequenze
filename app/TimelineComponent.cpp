@@ -712,7 +712,7 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
     g.fillRect (0, rulerH, headerW, sectionH);
     g.setColour (ui::col::textDim);
     g.setFont (ui::font (10.0f, true));
-    g.drawText ("BATTUTE", 10, 3, headerW - 14, 14, juce::Justification::centredLeft, false);
+    // (the corner holds the owner's TIMELINE toggle)
     g.drawText (arranged ? "ARRANGIAM." : "SEZIONI", 10, rulerH, editMode ? 50 : headerW - 14, sectionH, juce::Justification::centredLeft, true);
 
     const int top = lanesTop();

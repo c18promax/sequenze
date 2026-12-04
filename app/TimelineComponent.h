@@ -15,6 +15,8 @@
 class TimelineComponent : public juce::Component
 {
 public:
+    static constexpr int headerW = 118;
+    static constexpr int rulerH = 24;
     explicit TimelineComponent (AudioEngine& e);
 
     void setStemPeaks (StemPeaks p);
@@ -55,12 +57,10 @@ public:
     void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
 
 private:
-    static constexpr int headerW = 118;
     ui::IconButton addPartButton { ui::IconButton::Icon::None, "+ PARTE" };
     ui::IconButton addLoopButton { ui::IconButton::Icon::None, "+ LOOP" };
     int numLanes() const; // stems, or loop lanes in an empty song
     void updateLoopButton();
-    static constexpr int rulerH = 24;
     static constexpr int sectionH = 32;
 
     const pbc::Song& song() const { return engine.getSong(); }

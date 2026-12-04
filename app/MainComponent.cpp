@@ -488,13 +488,17 @@ void MainComponent::resized()
         b.setBounds (x, by, w, bh);
         x -= gapAfter;
     };
+    // right: key, pad, edit, menu
     place (menuButton, 50, 8);
-    place (editButton, 66, 20);
-    place (fadeButton, 54, 8);
-    place (playButton, 86, 8);
-    place (rewindButton, 54, 8);
+    place (editButton, 66, 8);
     place (padButton, 66, 8);
     place (keyButton, 96, 0);
+    // the transport in the middle of the window (not over the title, not over the buttons on the right)
+    const int transportW = 54 + 8 + 86 + 8 + 54;
+    const int tx = juce::jlimit (336 + 180, juce::jmax (336 + 180, keyButton.getX() - 24 - transportW), getWidth() / 2 - transportW / 2);
+    rewindButton.setBounds (tx, by, 54, bh);
+    playButton.setBounds (tx + 62, by, 86, bh);
+    fadeButton.setBounds (tx + 156, by, 54, bh);
 
     r.removeFromTop (headerH);
 
@@ -518,7 +522,6 @@ void MainComponent::resized()
         fx -= 10;
     }
     timelineButton.setIcon (hidden ? ui::IconButton::Icon::TriRight : ui::IconButton::Icon::TriDown);
-    fplace (timelineButton, 92);
 
     setlistPanel.setBounds (r.removeFromLeft (SetlistPanel::preferredWidth));
     timeline.setVisible (! hidden);
@@ -526,6 +529,9 @@ void MainComponent::resized()
     {
         // no timeline: big blocks to tap, and the rest to the mixer (taller faders)
         sectionBar.setBounds (r.removeFromTop (juce::jlimit (SectionBar::preferredHeight, 150, r.getHeight() / 4)));
+        // the timeline folded to one thin row: only its toggle, where the ruler's corner was
+        const auto row = r.removeFromTop (TimelineComponent::rulerH);
+        timelineButton.setBounds (row.withWidth (TimelineComponent::headerW).reduced (6, 2));
         mixer.setBounds (r);
     }
     else
@@ -533,7 +539,10 @@ void MainComponent::resized()
         sectionBar.setBounds (r.removeFromTop (SectionBar::preferredHeight));
         mixer.setBounds (r.removeFromBottom (MixerComponent::preferredHeight));
         timeline.setBounds (r);
+        // the toggle in the corner of the ruler (instead of the "BATTUTE" label)
+        timelineButton.setBounds (timeline.getX() + 6, timeline.getY() + 2, TimelineComponent::headerW - 12, TimelineComponent::rulerH - 4);
     }
+    timelineButton.toFront (false);
 }
 
 void MainComponent::setTimelineHidden (bool hidden)
@@ -603,7 +612,7 @@ void MainComponent::paint (juce::Graphics& g)
 
     // title block
     const int titleX = 336;
-    const int titleRight = playButton.getX() > 0 ? keyButton.getX() - 16 : getWidth() - 400;
+    const int titleRight = rewindButton.getX() > 0 ? rewindButton.getX() - 16 : getWidth() - 400;
     g.setColour (ui::col::text);
     g.setFont (ui::font (21.0f, true));
     const juce::String title = song.title.empty() ? juce::String ("Nessun brano") : juce::String (song.title);
@@ -2095,7 +2104,7 @@ bool MainComponent::selectKeyVersion (int versionIndex)
     if (song.activeVersion == versionIndex)
         return true;
     song.activeVersion = versionIndex;
-    reloadCurrentSong ("Tonalita' " + juce::String (song.currentKey()));
+    reloadCurrentSong ("Key " + juce::String (song.currentKey()));
     return true;
 }
 

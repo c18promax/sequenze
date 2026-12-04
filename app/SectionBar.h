@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "AudioEngine.h"
 #include "Ui.h"
 #include <functional>
@@ -66,6 +67,7 @@ private:
     int lastProgressPx = -2;
     juce::VBlankAttachment vblank { this, [this] { tick(); } };
     float blockProgress (int blockIndex) const; // 0..1 inside the block, -1 none
+    std::array<juce::Rectangle<float>, 3> textRows (juce::Rectangle<float> box) const;
     int lastCurrent = -2;
     int dragFrom = -1, dropAt = -1;
     bool dragging = false;

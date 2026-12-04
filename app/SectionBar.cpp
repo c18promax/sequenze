@@ -239,10 +239,14 @@ void SectionBar::paint (juce::Graphics& g)
             g.fillEllipse (r.getX() - (float) gap * 0.5f - 3.0f, r.getCentreY() - 3.0f, 6.0f, 6.0f);
         }
 
+        const float rh = r.getHeight();
+        const float topH = juce::jmin (19.0f, rh * 0.24f), nameH = juce::jmin (34.0f, rh * 0.44f);
+        const float tx = r.getX() + juce::jmin (12.0f, rh * 0.2f);
+        const auto topRow = juce::Rectangle<float> (tx, r.getY() + rh * 0.12f, r.getWidth() * 0.6f, topH);
+        const auto nameRow = juce::Rectangle<float> (tx, r.getBottom() - rh * 0.12f - nameH, r.getRight() - tx - 6.0f, nameH);
         g.setColour (juce::Colours::white.withAlpha (isCurrent ? 0.85f : 0.55f));
-        g.setFont (ui::font (10.5f * juce::jmin (k, 1.35f), true));
-        g.drawText (juce::String (i + 1) + "   " + juce::String (sections[(size_t) sec].lengthBars) + " bt",
-                    (int) (r.getX() + 10.0f * k), (int) (r.getY() + 5.0f * k), (int) (80.0f * k), (int) (12.0f * k), juce::Justification::centredLeft, false);
+        g.setFont (ui::font (topH * 0.80f, true));
+        g.drawText (juce::String (i + 1) + "   " + juce::String (sections[(size_t) sec].lengthBars) + " bt", topRow, juce::Justification::centredLeft, false);
         const bool looped = engine.isBlockLooped (i);
         if (looped && blinkOn()) // repeat on: the whole block blinks, visible at a glance
         {
@@ -254,9 +258,8 @@ void SectionBar::paint (juce::Graphics& g)
         drawLoopIcon (g, loopIconBounds (i), looped && blinkOn());
 
         g.setColour (juce::Colours::white.withAlpha (isCurrent ? 1.0f : 0.9f));
-        g.setFont (ui::font (14.5f * juce::jmin (k * 1.1f, 1.75f), true)); // big blocks: the name readable from the keys
-        g.drawText (juce::String (sections[(size_t) sec].name), (int) (r.getX() + 10.0f * k), (int) (r.getY() + 17.0f * k),
-                    (int) (r.getWidth() - 16.0f * k), (int) (r.getHeight() - 20.0f * k), juce::Justification::centredLeft, true);
+        g.setFont (ui::font (nameH * 0.72f, true)); // big blocks: the name readable from the keys
+        g.drawText (juce::String (sections[(size_t) sec].name), nameRow, juce::Justification::centredLeft, true);
 
         if (isCurrent) // a mini playhead: where we are inside the block
             if (auto p = blockProgress (i); p >= 0.0f)
@@ -289,19 +292,32 @@ void SectionBar::paint (juce::Graphics& g)
     g.setColour (next ? ui::col::accent : ui::col::line);
     g.drawRoundedRectangle (card.reduced (0.5f), 7.0f, next ? 1.5f : 1.0f);
 
+    // three rows in proportion to the card's height: small label, the part, what comes next
+    const auto rows = textRows (card);
     g.setColour (next ? ui::col::accent : ui::col::textDim);
-    g.setFont (ui::font (10.0f * k, true));
-    g.drawText (cardTitle(), (int) (card.getX() + 12.0f * k), (int) (card.getY() + 5.0f * k), (int) (160.0f * k), (int) (12.0f * k), juce::Justification::centredLeft, false);
+    g.setFont (ui::font (rows[0].getHeight() * 0.82f, true));
+    g.drawText (cardTitle(), rows[0], juce::Justification::centredLeft, true);
 
     g.setColour (ui::col::text);
-    g.setFont (ui::font (16.0f * juce::jmin (k * 1.1f, 1.75f), true));
-    g.drawText (cardMain(), (int) (card.getX() + 12.0f * k), (int) (card.getY() + 16.0f * k), (int) (card.getWidth() - 20.0f * k), (int) (20.0f * juce::jmin (k * 1.1f, 1.75f)),
-                juce::Justification::centredLeft, true);
+    g.setFont (ui::font (rows[1].getHeight() * 0.80f, true));
+    g.drawText (cardMain(), rows[1], juce::Justification::centredLeft, true);
 
     g.setColour (ui::col::textDim);
-    g.setFont (ui::font (10.5f * k));
-    g.drawText (cardSub(), (int) (card.getX() + 12.0f * k), (int) (card.getBottom() - 15.0f * k), (int) (card.getWidth() - 20.0f * k), (int) (12.0f * k),
-                juce::Justification::centredLeft, true);
+    g.setFont (ui::font (rows[2].getHeight() * 0.85f));
+    g.drawText (cardSub(), rows[2], juce::Justification::centredLeft, true);
+}
+
+std::array<juce::Rectangle<float>, 3> SectionBar::textRows (juce::Rectangle<float> box) const
+{
+    // top label, main line, bottom line: the same proportions at any size (no overlaps)
+    const float hh = box.getHeight();
+    const auto inner = box.reduced (juce::jmin (12.0f, hh * 0.22f), 0.0f);
+    const float topH = juce::jmin (19.0f, hh * 0.23f), mainH = juce::jmin (32.0f, hh * 0.40f), subH = juce::jmin (15.0f, hh * 0.22f);
+    const float gapV = (hh - topH - mainH - subH) / 4.0f;
+    const float y0 = box.getY() + gapV;
+    return { inner.withY (y0).withHeight (topH),
+             inner.withY (y0 + topH + gapV).withHeight (mainH),
+             inner.withY (y0 + topH + mainH + 2.0f * gapV).withHeight (subH) };
 }
 
 // ---------------------------------------------------------------------------------------------
