@@ -35,6 +35,7 @@ public:
     std::function<void()> onLoopsChanged;  // a loop lane removed
     std::function<void (int, int)> onMoveTrack; // track names: move (from, to)
     std::function<void (int)> onRemoveTrack;
+    std::function<void (int)> onRenameTrack;
 
     // New part starting at `bar` (a section that already starts there just changes part).
     bool addPartAtBar (int bar, int part);

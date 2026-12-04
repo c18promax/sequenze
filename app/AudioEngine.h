@@ -159,6 +159,7 @@ public:
     // ---- live mixer ----------------------------------------------------------------------------
     int numStems() const { return (int) stems.size(); }
     juce::String stemName (int i) const;
+    void setStemName (int i, const juce::String& name); // also in the song
     void setStemGainDb (int i, float db);   // <= -59.9 dB means off
     float stemGainDb (int i) const;
     void reapplyMixFromSong();              // after the song's track settings were replaced (undo)

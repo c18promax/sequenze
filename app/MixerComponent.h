@@ -81,6 +81,7 @@ public:
     std::function<void (int)> onRemoveTrack;   // take a track out of the song
     std::function<void()> onGuideChoiceChanged;
     std::function<void (int, int)> onMoveTrack; // from, to (final index)
+    std::function<void (int)> onRenameTrack;
     void tick();      // ~30 Hz: meters
     void resized() override;
     void paint (juce::Graphics&) override;

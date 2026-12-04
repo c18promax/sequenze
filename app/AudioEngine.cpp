@@ -1157,6 +1157,14 @@ void AudioEngine::housekeeping()
 // Mixer
 // ---------------------------------------------------------------------------------------
 
+void AudioEngine::setStemName (int i, const juce::String& name)
+{
+    if (i < 0 || i >= (int) stems.size() || name.trim().isEmpty())
+        return;
+    stems[(size_t) i]->name = name.trim();
+    song.tracks[(size_t) stems[(size_t) i]->trackIndex].name = name.trim().toStdString();
+}
+
 juce::String AudioEngine::stemName (int i) const
 {
     return (i >= 0 && i < (int) stems.size()) ? stems[(size_t) i]->name : juce::String();

@@ -53,6 +53,7 @@ public:
     void setEmptySongBpm (double bpm, bool settle); // empty songs, also while playing
     void showTempoMenu();                           // multitracks: half / double tempo
     void askRemoveTrack (int index);
+    void askRenameTrack (int index);
     MidiClock midiClock;
     void applyMidiClock() { midiClock.setOutputs (settings.midiClockOuts, settings.midiClockVirtual); }
     void addMidiClockMenu (juce::PopupMenu& m);

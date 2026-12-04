@@ -94,6 +94,11 @@ public:
     int nextSectionId = 1;
     std::vector<LoopLane> loopLanes;
     bool generatedGuide = false; // spoken cues from the user's guide kit (default for empty songs)
+    // the app's own strips, per song (a multitrack keeps its own levels)
+    float clickGainDb = 0.0f, guideGainDb = 0.0f, padGainDb = -3.0f;
+    int clickOn = -1;            // -1: default (on for empty songs, off for multitracks with their own click)
+    bool guideMuted = false, padMuted = false;
+    bool clickEnabledByDefault() const { return clickOn >= 0 ? clickOn == 1 : isEmpty(); }
     bool originalGuideInArrangements = false; // multitracks: keep the song's own guide in arrangements
 
     // ---- arrangement ----

@@ -212,8 +212,20 @@ void MixerComponent::rebuild()
     guideStrip.reset();
     padStrip.reset();
     masterStrip.reset();
-    clickDb = padDb = 0.0f;
-    clickMuted = padMuted = false;
+    // Click, Guide, Pad: the levels saved with the song; Master: the same for every song
+    {
+        const auto& sg = engine.getSong();
+        clickDb = sg.clickGainDb;
+        clickMuted = ! sg.clickEnabledByDefault();
+        guideDb = sg.guideGainDb;
+        guideMuted = sg.guideMuted;
+        padDb = sg.padGainDb;
+        padMuted = sg.padMuted;
+        engine.setClickGainDb (clickDb);
+        engine.setClickEnabled (! clickMuted);
+        engine.setGuideGainDb (guideDb);
+        engine.setGuideMuted (guideMuted);
+    }
 
     for (int i = 0; i < engine.numStems(); ++i)
     {
@@ -265,6 +277,7 @@ void MixerComponent::rebuild()
                 m.addItem (202, "Generata", engine.hasGuideKit(), ! original);
             }
             m.addSeparator();
+            m.addItem (310, "Rinomina...");
             m.addItem (301, "Sposta a sinistra", i > 0 && ! engine.isPlaying());
             m.addItem (302, "Sposta a destra", i + 1 < engine.numStems() && ! engine.isPlaying());
             m.addItem (300, "Rimuovi traccia", ! engine.isPlaying());
@@ -277,6 +290,7 @@ void MixerComponent::rebuild()
                     if (onGuideChoiceChanged) onGuideChoiceChanged();
                 }
                 if (r == 300 && onRemoveTrack) onRemoveTrack (i);
+                if (r == 310 && onRenameTrack) onRenameTrack (i);
                 if ((r == 301 || r == 302) && onMoveTrack) onMoveTrack (i, r == 301 ? i - 1 : i + 1);
             });
         };
@@ -304,12 +318,12 @@ void MixerComponent::rebuild()
         c.outputIndex = juce::jmin (engine.getClickChannel(), c.outputs.size() - 1);
         c.accent = ui::col::warn;
         c.hasMoreButton = true;
+        c.initialDb = clickDb;
         clickStrip = std::make_unique<MixerStrip> (c);
-        clickStrip->setMuted (! engine.isClickEnabled());
-        clickMuted = ! engine.isClickEnabled();
+        clickStrip->setMuted (clickMuted);
         addAndMakeVisible (*clickStrip);
-        clickStrip->onGain = [this] (float db) { clickDb = db; engine.setClickGainDb (db); };
-        clickStrip->onMute = [this] (bool m) { clickMuted = m; engine.setClickEnabled (! m); };
+        clickStrip->onGain = [this] (float db) { clickDb = db; engine.setClickGainDb (db); engine.songForEditing().clickGainDb = db; };
+        clickStrip->onMute = [this] (bool m) { clickMuted = m; engine.setClickEnabled (! m); engine.songForEditing().clickOn = m ? 0 : 1; };
         clickStrip->onOutput = [this] (int ch) { engine.setClickChannel (ch); };
         clickStrip->onMore = [this] (juce::Component& b) { if (onClickOptions) onClickOptions (b); };
     }
@@ -353,8 +367,8 @@ void MixerComponent::rebuild()
         guideStrip = std::make_unique<MixerStrip> (c);
         guideStrip->setMuted (guideMuted);
         addAndMakeVisible (*guideStrip);
-        guideStrip->onGain = [this] (float db) { guideDb = db; engine.setGuideGainDb (db); };
-        guideStrip->onMute = [this] (bool m) { guideMuted = m; engine.setGuideMuted (m); };
+        guideStrip->onGain = [this] (float db) { guideDb = db; engine.setGuideGainDb (db); engine.songForEditing().guideGainDb = db; };
+        guideStrip->onMute = [this] (bool m) { guideMuted = m; engine.setGuideMuted (m); engine.songForEditing().guideMuted = m; };
         guideStrip->onOutput = [this] (int ch) { engine.setGuideChannel (ch); if (onGuideChannel) onGuideChannel (ch); };
     }
     {
@@ -364,13 +378,13 @@ void MixerComponent::rebuild()
         c.outputs = pairNames (engine.getNumOutputChannels());
         c.outputIndex = 0;
         c.accent = juce::Colour (0xff8fb8ff);
-        c.initialDb = -3.0f;
+        c.initialDb = padDb;
         padStrip = std::make_unique<MixerStrip> (c);
+        padStrip->setMuted (padMuted);
         addAndMakeVisible (*padStrip);
-        padDb = -3.0f;
-        engine.setPadGainDb (padDb);
-        padStrip->onGain = [this] (float db) { padDb = db; if (! padMuted) engine.setPadGainDb (db); };
-        padStrip->onMute = [this] (bool m) { padMuted = m; engine.setPadGainDb (m ? -100.0f : padDb); };
+        engine.setPadGainDb (padMuted ? -100.0f : padDb);
+        padStrip->onGain = [this] (float db) { padDb = db; engine.songForEditing().padGainDb = db; if (! padMuted) engine.setPadGainDb (db); };
+        padStrip->onMute = [this] (bool m) { padMuted = m; engine.songForEditing().padMuted = m; engine.setPadGainDb (m ? -100.0f : padDb); };
         padStrip->onOutput = [this] (int pair) { engine.setPadOutputPair (pair); };
     }
     {
@@ -378,9 +392,9 @@ void MixerComponent::rebuild()
         c.name = "Master";
         c.hasSolo = c.hasOutput = false;
         c.master = true;
+        c.initialDb = masterDb; // kept from song to song
         masterStrip = std::make_unique<MixerStrip> (c);
         addAndMakeVisible (*masterStrip);
-        masterDb = 0.0f;
         engine.setMasterGainDb (masterMuted ? -100.0f : masterDb);
         masterStrip->setMuted (masterMuted);
         masterStrip->onGain = [this] (float db) { masterDb = db; if (! masterMuted) engine.setMasterGainDb (db); };

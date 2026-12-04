@@ -384,6 +384,8 @@ MainComponent::MainComponent()
     mixer.onGuideChoiceChanged = [this] { syncCurrentSong(); };
     mixer.onRemoveTrack = [this] (int i) { askRemoveTrack (i); };
     timeline.onRemoveTrack = [this] (int i) { askRemoveTrack (i); };
+    timeline.onRenameTrack = [this] (int i) { askRenameTrack (i); };
+    mixer.onRenameTrack = [this] (int i) { askRenameTrack (i); };
     timeline.onMoveTrack = [this] (int from, int to) { if (mixer.onMoveTrack) mixer.onMoveTrack (from, to); };
     mixer.onMoveTrack = [this] (int from, int to)
     {
@@ -1296,7 +1298,7 @@ void MainComponent::loadSongById (const juce::String& id)
     queuedSongId.clear();
     ++songSerial;
     transientStatus = result.ok ? juce::String() : result.message;
-    engine.setClickEnabled (song.isEmpty()); // multitracks carry their own click: opt in from the mixer
+    engine.setClickEnabled (song.clickEnabledByDefault()); // multitracks carry their own click: opt in from the mixer (saved per song)
     afterSongLoaded (result.message, result.ok, song.isEmpty());
     timeline.setClickOnsets (clickOnsets.count (id) ? clickOnsets[id] : std::vector<double>());
     timeline.zoomToFit();
@@ -1963,7 +1965,10 @@ void MainComponent::updateTransitions()
                 break;
             }
             deckFailedFor.clear();
-            deck->setClickEnabled (ns.isEmpty());
+            deck->setClickEnabled (ns.clickEnabledByDefault());
+            deck->setClickGainDb (ns.clickGainDb);
+            deck->setGuideGainDb (ns.guideGainDb);
+            deck->setGuideMuted (ns.guideMuted);
             nextDeck = std::move (deck);
             deckFromId = currentSongId;
             deckSongId = nextId;
@@ -2054,6 +2059,27 @@ void MainComponent::updateTransitions()
             break;
         }
     }
+}
+
+void MainComponent::askRenameTrack (int index)
+{
+    if (index < 0 || index >= engine.numStems())
+        return;
+    auto* w = new juce::AlertWindow ("Rinomina traccia", {}, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", engine.stemName (index));
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, index] (int r)
+    {
+        if (safe == nullptr || r != 1) return;
+        const auto name = w->getTextEditorContents ("name").trim();
+        if (name.isEmpty()) return;
+        safe->engine.setStemName (index, name);
+        safe->mixer.rebuild();
+        safe->timeline.repaint();
+        safe->syncCurrentSong();
+    }), true);
 }
 
 void MainComponent::askRemoveTrack (int index)

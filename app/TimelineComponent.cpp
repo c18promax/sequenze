@@ -828,6 +828,7 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
             juce::PopupMenu m;
             const bool stopped = ! engine.isPlaying();
             m.addSectionHeader (juce::String (song().tracks[(size_t) lane].name));
+            m.addItem (4, "Rinomina...");
             m.addItem (1, "Sposta in alto", stopped && lane > 0);
             m.addItem (2, "Sposta in basso", stopped && lane + 1 < engine.numStems());
             m.addSeparator();
@@ -840,6 +841,7 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
                 if (safe == nullptr) return;
                 if ((r == 1 || r == 2) && safe->onMoveTrack) safe->onMoveTrack (lane, r == 1 ? lane - 1 : lane + 1);
                 if (r == 3 && safe->onRemoveTrack) safe->onRemoveTrack (lane);
+                if (r == 4 && safe->onRenameTrack) safe->onRenameTrack (lane);
             });
         }
         return;

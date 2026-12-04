@@ -156,6 +156,12 @@ juce::var Library::songToVar (const pbc::Song& s)
     set (o, "nextSectionId", s.nextSectionId);
     set (o, "generatedGuide", s.generatedGuide);
     set (o, "originalGuideInArrangements", s.originalGuideInArrangements);
+    set (o, "clickGainDb", s.clickGainDb);
+    set (o, "clickOn", s.clickOn);
+    set (o, "guideGainDb", s.guideGainDb);
+    set (o, "guideMuted", s.guideMuted);
+    set (o, "padGainDb", s.padGainDb);
+    set (o, "padMuted", s.padMuted);
     juce::Array<juce::var> lanes;
     for (const auto& l : s.loopLanes)
     {
@@ -263,6 +269,12 @@ pbc::Song Library::songFromVar (const juce::var& o)
     s.nextSectionId = inum (o, "nextSectionId", 1);
     s.generatedGuide = bval (o, "generatedGuide", false);
     s.originalGuideInArrangements = bval (o, "originalGuideInArrangements", false);
+    s.clickGainDb = (float) num (o, "clickGainDb", 0.0);
+    s.clickOn = inum (o, "clickOn", -1);
+    s.guideGainDb = (float) num (o, "guideGainDb", 0.0);
+    s.guideMuted = bval (o, "guideMuted", false);
+    s.padGainDb = (float) num (o, "padGainDb", -3.0);
+    s.padMuted = bval (o, "padMuted", false);
     if (auto* a = o["loopLanes"].getArray())
         for (const auto& v : *a)
         {
