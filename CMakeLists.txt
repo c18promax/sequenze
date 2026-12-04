@@ -144,7 +144,9 @@ if(PBC_BUILD_APP)
         BUNDLE_ID "com.c18promax.sequenze"
         VERSION "${PBC_VERSION}"
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/app/icon/icon.png"
-        MICROPHONE_PERMISSION_ENABLED FALSE)
+        MICROPHONE_PERMISSION_ENABLED FALSE
+        # macOS must never "nap" the app behind MainStage: its timers plan the arrangement's jumps
+        PLIST_TO_MERGE "<plist><dict><key>NSAppSleepDisabled</key><true/><key>LSAppNapIsDisabled</key><true/></dict></plist>")
 
     target_sources(PlaybackCustom PRIVATE
         app/Main.cpp

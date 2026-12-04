@@ -158,7 +158,7 @@ bool GuideAnalyzer::transcribe (const juce::File& modelFile, const std::vector<f
 
     const juce::String langCopy = language.isEmpty() ? juce::String ("auto") : language;
     auto p = whisper_full_default_params (WHISPER_SAMPLING_GREEDY);
-    p.n_threads = juce::jlimit (1, 4, juce::SystemStats::getNumCpus() - 1);
+    p.n_threads = juce::jlimit (1, 2, juce::SystemStats::getNumCpus() - 2); // leave cores to MainStage
     p.print_progress = false;
     p.print_realtime = false;
     p.print_timestamps = false;

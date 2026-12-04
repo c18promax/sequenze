@@ -32,7 +32,7 @@ AudioEngine::AudioEngine (juce::AudioDeviceManager& dm) : deviceManager (dm)
         loopPeak[i] = 0.0f;
     }
     formatManager.registerBasicFormats(); // WAV, AIFF, FLAC, MP3 (CoreAudio on Mac), ...
-    readThread.startThread();
+    readThread.startThread (juce::Thread::Priority::high); // the disk must keep up even with MainStage busy
 }
 
 AudioEngine::~AudioEngine()
@@ -71,7 +71,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
         sampleRate = device->getCurrentSampleRate();
     rebuildBlocks();
 
-    constexpr int bufferSamples = 96000; // ~2 s per stream (a few MB for 10 stereo stems x 2 banks)
+    constexpr int bufferSamples = 192000; // ~4 s per stream (~1.5 MB each): margin if the disk or CPU is busy
 
     for (size_t trackIndex = 0; trackIndex < song.tracks.size(); ++trackIndex)
     {
@@ -127,6 +127,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     anySolo = false;
     status = {};
     songLoaded = true; // also true for empty songs (click + pad only)
+    loadedRate = sampleRate;
 
     if (! registered)
     {
@@ -1351,8 +1352,8 @@ AudioEngine::LoadResult AudioEngine::loadPad (const juce::File& file)
     if (reader == nullptr)
         return { false, "Impossibile aprire il pad: " + file.getFileName() };
 
-    if ((double) reader->lengthInSamples / reader->sampleRate > 180.0 || reader->lengthInSamples < 64)
-        return { false, "Il pad deve durare tra pochi secondi e 3 minuti" };
+    if ((double) reader->lengthInSamples / reader->sampleRate > 900.0 || reader->lengthInSamples < reader->sampleRate * 4.0)
+        return { false, "Pad troppo corto o troppo lungo" };
 
     const int n = (int) reader->lengthInSamples;
     const int channels = juce::jmin (2, (int) reader->numChannels);
@@ -1377,6 +1378,8 @@ AudioEngine::LoadResult AudioEngine::loadPad (const juce::File& file)
         buffer->right[(size_t) i] = r[i0] * (1.0f - f) + r[i1] * f;
     }
 
+    // an endless loop with no audible seam: the steady part, its end blended into its start
+    pbc::makeSeamlessLoop (buffer->left, buffer->right, sampleRate);
     padBuffer = buffer;
     padFile = file;
     padBufferRate = sampleRate;
@@ -1436,6 +1439,8 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     sampleRate = device->getCurrentSampleRate();
     blockSize = juce::jmax (64, device->getCurrentBufferSizeSamples());
+    if (songLoaded && loadedRate > 0.0 && std::abs (sampleRate - loadedRate) > 1.0)
+        rateChanged = true; // positions, cues and the kit were made for the old rate
 
     const int numOut = juce::jmax (2, device->getActiveOutputChannels().getHighestBit() + 1);
     stemScratch.setSize (2, maxBlock);

@@ -319,7 +319,17 @@ private:
 
 MainComponent::MainComponent()
 {
-    deviceManager.initialise (0, 64, nullptr, true); // opens every output the card has (built-in Mac: 2)
+    {
+        // the card chosen last time (UMC1820...), its rate and buffer; first run: the default output, 512 samples
+        const auto saved = juce::XmlDocument::parse (audioStateFile());
+        deviceManager.initialise (0, 64, saved.get(), true); // opens every output the card has (built-in Mac: 2)
+        if (saved == nullptr)
+        {
+            auto setup = deviceManager.getAudioDeviceSetup();
+            setup.bufferSize = 512; // playback needs no low latency: room for MainStage and the disk
+            deviceManager.setAudioDeviceSetup (setup, true);
+        }
+    }
     deviceManager.addAudioCallback (&blockClock);     // before any engine: it numbers the device blocks
     deviceManager.addChangeListener (this);
     setWantsKeyboardFocus (true);
@@ -861,7 +871,24 @@ void MainComponent::togglePlay()
 void MainComponent::timerCallback()
 {
     engine.housekeeping();
+    if (engine.takeRateChanged()) // e.g. MainStage switched the card from 48 to 44.1 kHz
+    {
+        if (nextDeck != nullptr) retireDeck();
+        const bool wasPlaying = engine.isPlaying();
+        if (wasPlaying) engine.stop();
+        if (engine.guideKitFolder().isDirectory()) engine.loadGuideKit (engine.guideKitFolder());
+        reloadCurrentSong ("Frequenza della scheda cambiata: " + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz");
+    }
     updateTransitions();
+    {
+        // while playing: no display / system sleep (and the app is not napped)
+        const bool awake = engine.isPlaying() || deckAudible();
+        if (awake != keptAwake)
+        {
+            keptAwake = awake;
+            juce::Desktop::setScreenSaverEnabled (! awake);
+        }
+    }
     {
         // MIDI clock: the tempo of what is sounding (the next song once it has started on the second engine)
         const AudioEngine& src = (nextDeck != nullptr && nextDeck->isPlaying()) ? *nextDeck : engine;
@@ -883,6 +910,12 @@ void MainComponent::timerCallback()
         {
             auto r = std::move (pendingAnalysis);
             onAnalysisDone (std::move (*r));
+        }
+        if (analyzer == nullptr && ! analysisQueue.isEmpty()) // analyses put off while playing
+        {
+            const auto next = analysisQueue[0];
+            analysisQueue.remove (0);
+            startAnalysis (next);
         }
     }
     if (autosaveTicks % 6 == 0)
@@ -1067,10 +1100,131 @@ void MainComponent::showSettings()
     o.launchAsync();
 }
 
+namespace
+{
+// Card, rate and buffer: only what is needed live, the buffer in the classic powers of two
+class AudioSettingsPanel : public juce::Component, private juce::ChangeListener
+{
+public:
+    explicit AudioSettingsPanel (juce::AudioDeviceManager& m) : dm (m)
+    {
+        for (auto* c : { &type, &device, &rate, &buffer })
+        {
+            addAndMakeVisible (*c);
+            c->onChange = [this, c] { changed (c); };
+        }
+        note.setText ("Con MainStage: stessa frequenza nelle due app.\nBuffer di Sequenze: 512 o 1024.", juce::dontSendNotification);
+        note.setColour (juce::Label::textColourId, ui::col::textDim);
+        note.setFont (ui::font (13.0f));
+        addAndMakeVisible (note);
+        dm.addChangeListener (this);
+        refresh();
+        setSize (440, 250);
+    }
+    ~AudioSettingsPanel() override { dm.removeChangeListener (this); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (ui::col::bg);
+        g.setColour (ui::col::textDim);
+        g.setFont (ui::font (13.0f, true));
+        int y = 20;
+        for (auto* label : { "Driver", "Scheda", "Frequenza", "Buffer" })
+        {
+            if (juce::String (label) != "Driver" || type.isVisible())
+            {
+                g.drawText (label, 20, y, 100, 28, juce::Justification::centredLeft, false);
+                y += 40;
+            }
+        }
+    }
+
+    void resized() override
+    {
+        int y = 20;
+        for (auto* c : { &type, &device, &rate, &buffer })
+        {
+            if (! c->isVisible()) continue;
+            c->setBounds (130, y, getWidth() - 150, 28);
+            y += 40;
+        }
+        note.setBounds (20, y + 4, getWidth() - 40, 40);
+    }
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
+
+    void refresh()
+    {
+        updating = true;
+        type.clear (juce::dontSendNotification);
+        const auto& types = dm.getAvailableDeviceTypes();
+        for (int i = 0; i < types.size(); ++i)
+            type.addItem (types[i]->getTypeName(), i + 1);
+        type.setText (dm.getCurrentAudioDeviceType(), juce::dontSendNotification);
+        type.setVisible (types.size() > 1); // Windows: ASIO / WASAPI...
+
+        device.clear (juce::dontSendNotification);
+        if (auto* t = dm.getCurrentDeviceTypeObject())
+        {
+            const auto names = t->getDeviceNames (false);
+            for (int i = 0; i < names.size(); ++i)
+                device.addItem (names[i], i + 1);
+        }
+        const auto setup = dm.getAudioDeviceSetup();
+        device.setText (setup.outputDeviceName, juce::dontSendNotification);
+
+        rate.clear (juce::dontSendNotification);
+        buffer.clear (juce::dontSendNotification);
+        if (auto* d = dm.getCurrentAudioDevice())
+        {
+            for (auto r : d->getAvailableSampleRates())
+                rate.addItem (juce::String ((int) r) + " Hz", (int) r);
+            rate.setSelectedId ((int) d->getCurrentSampleRate(), juce::dontSendNotification);
+
+            const auto sizes = d->getAvailableBufferSizes();
+            const double sr = d->getCurrentSampleRate();
+            for (int b : { 32, 64, 128, 256, 512, 1024, 2048 })
+                if (sizes.contains (b))
+                    buffer.addItem (juce::String (b) + "  (" + juce::String (1000.0 * b / sr, 1).replaceCharacter ('.', ',') + " ms)", b);
+            buffer.setSelectedId (d->getCurrentBufferSizeSamples(), juce::dontSendNotification);
+        }
+        updating = false;
+        resized();
+        repaint();
+    }
+
+    void changed (juce::ComboBox* c)
+    {
+        if (updating) return;
+        if (c == &type)
+        {
+            dm.setCurrentAudioDeviceType (type.getText(), true);
+            return;
+        }
+        auto setup = dm.getAudioDeviceSetup();
+        if (c == &device)
+        {
+            setup.outputDeviceName = device.getText();
+            setup.useDefaultOutputChannels = true; // every output of the card
+        }
+        if (c == &rate && rate.getSelectedId() > 0)     setup.sampleRate = rate.getSelectedId();
+        if (c == &buffer && buffer.getSelectedId() > 0) setup.bufferSize = buffer.getSelectedId();
+        const auto err = dm.setAudioDeviceSetup (setup, true);
+        if (err.isNotEmpty())
+            note.setText (err, juce::dontSendNotification);
+    }
+
+    juce::AudioDeviceManager& dm;
+    juce::ComboBox type, device, rate, buffer;
+    juce::Label note;
+    bool updating = false;
+};
+} // namespace
+
 void MainComponent::showAudioSettings()
 {
-    auto* selector = new juce::AudioDeviceSelectorComponent (deviceManager, 0, 0, 2, 64, false, false, true, false);
-    selector->setSize (520, 460);
+    auto* selector = new AudioSettingsPanel (deviceManager);
 
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (selector);
@@ -1574,8 +1728,9 @@ void MainComponent::startAnalysis (const juce::String& songId, bool force)
         ls->song.analysed = false;
     if (ls->song.analysed)
         return;
-    if (analyzer != nullptr)
+    if (analyzer != nullptr || engine.isPlaying() || deckAudible())
     {
+        // one at a time, and never while playing live (whisper takes the CPU MainStage needs)
         analysisQueue.addIfNotAlreadyThere (songId);
         return;
     }
@@ -1827,8 +1982,15 @@ void MainComponent::loadAppSettings()
     }
 }
 
+juce::File MainComponent::audioStateFile()
+{
+    return Library::appDataFolder().getChildFile ("audio.xml");
+}
+
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    if (auto xml = deviceManager.createStateXml()) // remember the card for the next launch
+        xml->writeTo (audioStateFile());
     mixer.rebuild(); // card or channel count changed: refresh the output selectors
 }
 

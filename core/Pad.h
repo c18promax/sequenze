@@ -12,6 +12,11 @@ struct PadBuffer
     std::vector<float> left, right; // same length, > 0
 };
 
+// Turns a pad recording into a seamless endless loop: keeps the steady part (no swell at the start,
+// no fade at the end, at most maxSeconds), then blends its end into its start with a long equal-power
+// cross-fade, so the wrap is inaudible. left / right are replaced; returns false if too short.
+bool makeSeamlessLoop (std::vector<float>& left, std::vector<float>& right, double sampleRate, double maxSeconds = 90.0);
+
 // Plays pad loops with fade in / out and cross-fades when the pad changes.
 // play() / stop() / collectGarbage() are for the message thread, process() for the audio thread.
 // The audio thread never blocks and never frees memory.

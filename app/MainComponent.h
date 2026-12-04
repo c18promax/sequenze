@@ -54,6 +54,8 @@ public:
     void showTempoMenu();                           // multitracks: half / double tempo
     void askRemoveTrack (int index);
     void askRenameTrack (int index);
+    static juce::File audioStateFile();
+    bool keptAwake = false;
     MidiClock midiClock;
     void applyMidiClock() { midiClock.setOutputs (settings.midiClockOuts, settings.midiClockVirtual); }
     void addMidiClockMenu (juce::PopupMenu& m);

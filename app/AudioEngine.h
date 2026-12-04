@@ -103,6 +103,8 @@ public:
     void setForcedStop (int64_t mySample) { forcedStop = mySample; } // stop exactly there (no rewind); -1 none
     int64_t songEndSample() const;   // where playback ends by itself (end of the last block / of the audio)
     int naturalEndCount() const { return naturalEnds.load(); }
+    // the card changed sample rate (another app, e.g. MainStage): the song must be set up again
+    bool takeRateChanged() { return rateChanged.exchange (false); }
     int64_t positionNow() const { return positionSamples.load(); }
 
     // Repeat (live): a block with repeat on plays once more from its beginning when it ends, then the
@@ -379,6 +381,8 @@ private:
     std::atomic<double> blockStartMs { 0.0 };
     bool leaderWasPlaying (const AudioEngine& leader) const;
     std::atomic<int> naturalEnds { 0 };
+    double loadedRate = 0.0;
+    std::atomic<bool> rateChanged { false };
 
     // loadSong() swaps the song under this lock instead of leaving the device: the audio thread skips the
     // sequence meanwhile (try-lock) but keeps the pad going (a pad that continues into the next song)

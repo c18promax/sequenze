@@ -1,8 +1,64 @@
 #include "Pad.h"
+#include <cmath>
 #include <algorithm>
 
 namespace pbc
 {
+bool makeSeamlessLoop (std::vector<float>& left, std::vector<float>& right, double sampleRate, double maxSeconds)
+{
+    const size_t n = std::min (left.size(), right.size());
+    const size_t win = (size_t) std::max (1.0, sampleRate * 0.5); // half-second loudness windows
+    if (n < win * 4)
+        return false;
+
+    // loudness of each window, and the steady level (the median)
+    const size_t numWin = n / win;
+    std::vector<double> rms (numWin);
+    for (size_t w = 0; w < numWin; ++w)
+    {
+        double acc = 0.0;
+        for (size_t i = w * win; i < (w + 1) * win; ++i)
+            acc += 0.5 * ((double) left[i] * left[i] + (double) right[i] * right[i]);
+        rms[w] = std::sqrt (acc / (double) win);
+    }
+    std::vector<double> sorted (rms);
+    std::nth_element (sorted.begin(), sorted.begin() + (long) (numWin / 2), sorted.end());
+    const double steady = sorted[numWin / 2];
+    if (steady <= 1e-6)
+        return false;
+
+    // the steady part: from the first to the last window within 6 dB of the median level
+    size_t a = 0, b = numWin;
+    while (a < numWin && rms[a] < steady * 0.5) ++a;
+    while (b > a && rms[b - 1] < steady * 0.5) --b;
+    size_t start = a * win, end = b * win;
+    if (end <= start + win * 4) { start = 0; end = n; } // no clear steady part: use it all
+    const size_t maxLen = (size_t) (maxSeconds * sampleRate);
+    if (end - start > maxLen) end = start + maxLen;
+    const size_t len = end - start;
+
+    // end blended into the start: out[i] = start[i] * fade-in + tail[i] * fade-out (equal power)
+    const size_t xf = std::min ((size_t) (8.0 * sampleRate), len / 4);
+    const size_t outLen = len - xf;
+    std::vector<float> outL (outLen), outR (outLen);
+    for (size_t i = 0; i < outLen; ++i)
+    {
+        float l = left[start + i], r = right[start + i];
+        if (i < xf)
+        {
+            const double t = ((double) i + 0.5) / (double) xf;
+            const float gIn = (float) std::sin (t * 1.5707963267948966), gOut = (float) std::cos (t * 1.5707963267948966);
+            l = l * gIn + left[start + outLen + i] * gOut;
+            r = r * gIn + right[start + outLen + i] * gOut;
+        }
+        outL[i] = l;
+        outR[i] = r;
+    }
+    left = std::move (outL);
+    right = std::move (outR);
+    return true;
+}
+
 void PadMixer::prepare (double sampleRate, double fadeSeconds)
 {
     const int fadeSamples = std::max (1, static_cast<int> (sampleRate * fadeSeconds));

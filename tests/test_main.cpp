@@ -859,6 +859,35 @@ static void testHalveTempo()
     CHECK (near (d.tempo.initialBpm(), 128.0) && d.sections[1].lengthBars == 8);
 }
 
+static void testSeamlessPad()
+{
+    // a 40 s pad: 4 s swell, steady noise-like texture, 6 s fade out
+    const double sr = 48000.0;
+    const size_t n = (size_t) (40.0 * sr);
+    std::vector<float> l (n), r (n);
+    uint32_t seed = 1;
+    auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return (float) ((seed >> 8) & 0xffff) / 32768.0f - 1.0f; };
+    float lp = 0.0f, rp = 0.0f;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double t = (double) i / sr;
+        const double env = t < 4.0 ? t / 4.0 : (t > 34.0 ? (40.0 - t) / 6.0 : 1.0);
+        lp = 0.995f * lp + 0.005f * rnd(); rp = 0.995f * rp + 0.005f * rnd(); // smooth, pad-like
+        l[i] = (float) (env * lp * 8.0); r[i] = (float) (env * rp * 8.0);
+    }
+    CHECK (pbc::makeSeamlessLoop (l, r, sr));
+    const size_t m = l.size();
+    CHECK (m > (size_t) (20.0 * sr) && m < (size_t) (32.0 * sr));
+    // the level just before and after the wrap = the level in the middle (no dip, no swell)
+    auto level = [&] (size_t from, size_t len) { double a = 0; for (size_t i = 0; i < len; ++i) { const float x = l[(from + i) % m]; a += x * x; } return std::sqrt (a / len); };
+    const size_t w = (size_t) (0.5 * sr);
+    const double mid = level (m / 2, w), atWrap = level (m - w / 2, w);
+    std::printf ("seamless pad: %.1f s loop, level mid %.4f, across the wrap %.4f (%.1f dB), jump at wrap %.4f\n",
+                 m / sr, mid, atWrap, 20.0 * std::log10 (atWrap / mid), std::abs (l[m - 1] - l[0]));
+    CHECK (std::abs (20.0 * std::log10 (atWrap / mid)) < 2.0);
+    CHECK (std::abs (l[m - 1] - l[0]) < 0.05f); // no click
+}
+
 static void testRemoveTrack()
 {
     pbc::Song s;
@@ -978,6 +1007,7 @@ int main()
     testSetMeter();
     testAccentEveryTwo();
     testRemoveTrack();
+    testSeamlessPad();
     testLoops();
     testGuideCues();
     testArrangement();
