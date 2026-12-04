@@ -389,7 +389,7 @@ MainComponent::MainComponent()
     {
         if (engine.isPlaying() || deckAudible())
         {
-            transientStatus = "Ferma la riproduzione per spostare le tracce";
+            transientStatus = "Ferma per spostare";
             repaint();
             return;
         }
@@ -699,10 +699,10 @@ void MainComponent::showTempoMenu()
     const double bpm = song.tempo.initialBpm();
     auto fmt = [] (double v) { return juce::String (v, std::abs (v - std::round (v)) < 0.05 ? 0 : 1); };
     juce::PopupMenu m;
-    m.addSectionHeader ("Griglia a " + fmt (bpm) + " BPM");
+    m.addSectionHeader (fmt (bpm) + " BPM");
     const bool stopped = ! engine.isPlaying();
-    m.addItem (1, "Tempo a met\u00e0 (" + fmt (bpm / 2.0) + " BPM)", stopped && bpm / 2.0 >= 30.0);
-    m.addItem (2, "Tempo doppio (" + fmt (bpm * 2.0) + " BPM)", stopped && bpm * 2.0 <= 300.0);
+    m.addItem (1, "Dimezza (" + fmt (bpm / 2.0) + ")", stopped && bpm / 2.0 >= 30.0);
+    m.addItem (2, "Raddoppia (" + fmt (bpm * 2.0) + ")", stopped && bpm * 2.0 <= 300.0);
     juce::PopupMenu meter;
     const auto ts = song.tempo.timeSignature();
     const std::pair<int, int> meters[] = { { 4, 4 }, { 3, 4 }, { 6, 8 }, { 2, 4 }, { 5, 4 }, { 7, 8 }, { 12, 8 } };
@@ -711,7 +711,7 @@ void MainComponent::showTempoMenu()
                        ts.numerator == meters[i].first && ts.denominator == meters[i].second);
     m.addSubMenu ("Metrica (" + juce::String (ts.numerator) + "/" + juce::String (ts.denominator) + ")", meter, stopped);
     if (! stopped)
-        m.addItem (3, "Ferma la riproduzione per cambiarlo", false);
+        m.addItem (3, "Ferma per cambiare", false);
     juce::Component::SafePointer<MainComponent> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (bpmArea())),
                      [safe] (int r)
@@ -945,7 +945,7 @@ void MainComponent::addMidiClockMenu (juce::PopupMenu& m)
     juce::PopupMenu sub;
     const auto devices = juce::MidiOutput::getAvailableDevices();
     if (MidiClock::virtualPortSupported())
-        sub.addItem ("Porta virtuale \"Sequenze\" (MainStage sullo stesso Mac)", true, settings.midiClockVirtual,
+        sub.addItem ("Porta virtuale Sequenze", true, settings.midiClockVirtual,
                      [this] { settings.midiClockVirtual = ! settings.midiClockVirtual; applyMidiClock(); saveAppSettings(); });
     for (const auto& d : devices)
     {
@@ -1958,7 +1958,7 @@ void MainComponent::updateTransitions()
             if (! r.ok)
             {
                 deckFailedFor = currentSongId + ">" + nextId; // don't try again until something changes
-                transientStatus = "Passaggio: la prossima canzone non si apre (" + r.message + ")";
+                transientStatus = "Prossima canzone non trovata";
                 retiringDecks.push_back ({ juce::Time::getMillisecondCounter(), std::move (deck) });
                 break;
             }
@@ -2064,7 +2064,7 @@ void MainComponent::askRemoveTrack (int index)
     const juce::String name (song.tracks[(size_t) index].name);
     juce::Component::SafePointer<MainComponent> safe (this);
     juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Rimuovere \"" + name + "\"?",
-        "La traccia esce da questo brano. Il file sul disco non viene toccato, e puoi tornare indietro con Annulla (Cmd+Z).",
+        "Il file sul disco resta. Cmd+Z per annullare.",
         "Rimuovi", "Annulla", this,
         juce::ModalCallbackFunction::create ([safe, index, name] (int ok)
         {

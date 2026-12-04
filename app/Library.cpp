@@ -338,10 +338,10 @@ const char* transitionName (TransitionMode m)
     switch (m)
     {
         case TransitionMode::CueNext:   return "Prepara la prossima";
-        case TransitionMode::Stay:      return "Resta nella canzone";
+        case TransitionMode::Stay:      return "Resta";
         case TransitionMode::AutoLink:  return "AutoLink";
         case TransitionMode::Overlap:   return "Sovrapponi";
-        case TransitionMode::Crossfade: return "Dissolvenza incrociata";
+        case TransitionMode::Crossfade: return "Dissolvenza";
     }
     return "";
 }

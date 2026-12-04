@@ -397,14 +397,14 @@ void SetlistPanel::showTransitionMenu (const juce::String& songId, juce::Rectang
     for (auto mode : { TransitionMode::CueNext, TransitionMode::Stay })
         m.addItem ((int) mode + 1, transitionName (mode), true, tr.mode == mode, transitionDrawable (mode, ui::col::text));
     m.addSeparator();
-    m.addItem (50, "Continua il pad", true, tr.continuePad);
+    m.addItem (50, "Continua pad", true, tr.continuePad);
     m.addSeparator();
     for (auto mode : { TransitionMode::AutoLink, TransitionMode::Overlap, TransitionMode::Crossfade })
         m.addItem ((int) mode + 1, transitionName (mode), true, tr.mode == mode, transitionDrawable (mode, ui::col::text));
     m.addSeparator();
-    m.addItem (97, "AutoLink: parte appena finisce", false, false);
-    m.addItem (98, "Sovrapponi: con l'ultima sezione", false, false);
-    m.addItem (99, "Dissolvenza: sfuma in 4 battute", false, false);
+    m.addItem (97, "AutoLink: subito dopo", false, false);
+    m.addItem (98, "Sovrapponi: all'ultima parte", false, false);
+    m.addItem (99, "Dissolvenza: 4 battute", false, false);
 
     juce::Component::SafePointer<SetlistPanel> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea), [safe, songId] (int r)

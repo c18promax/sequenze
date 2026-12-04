@@ -828,12 +828,12 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
             juce::PopupMenu m;
             const bool stopped = ! engine.isPlaying();
             m.addSectionHeader (juce::String (song().tracks[(size_t) lane].name));
-            m.addItem (1, "Sposta su", stopped && lane > 0);
-            m.addItem (2, "Sposta gi\u00f9", stopped && lane + 1 < engine.numStems());
+            m.addItem (1, "Sposta in alto", stopped && lane > 0);
+            m.addItem (2, "Sposta in basso", stopped && lane + 1 < engine.numStems());
             m.addSeparator();
-            m.addItem (3, "Rimuovi traccia dal brano...", stopped);
+            m.addItem (3, "Rimuovi traccia", stopped);
             if (! stopped)
-                m.addItem (9, "Ferma la riproduzione per modificare le tracce", false);
+                m.addItem (9, "Ferma per modificare", false);
             juce::Component::SafePointer<TimelineComponent> safe (this);
             m.showMenuAsync (juce::PopupMenu::Options(), [safe, lane] (int r)
             {

@@ -256,19 +256,18 @@ void MixerComponent::rebuild()
                             pbc::TrackRole::Click, pbc::TrackRole::Guide })
                 m.addItem ((int) r + 1, pbc::trackRoleName (r), true, engine.stemRole (i) == (int) r);
             m.addSeparator();
-            m.addItem (100, "Click e Guida: livellate in LUFS.  Batteria, Click, Guida: mai trasposte.", false, false);
-            if (engine.stemRole (i) == (int) pbc::TrackRole::Guide)
+                        if (engine.stemRole (i) == (int) pbc::TrackRole::Guide)
             {
                 m.addSeparator();
-                m.addSectionHeader ("Negli arrangiamenti di questa canzone");
+                m.addSectionHeader ("Guida negli arrangiamenti");
                 const bool original = engine.getSong().originalGuideInArrangements;
-                m.addItem (201, "Guida della base (annunci corretti ai salti)", true, original);
-                m.addItem (202, "Guida generata dal kit", engine.hasGuideKit(), ! original);
+                m.addItem (201, "Della base", true, original);
+                m.addItem (202, "Generata", engine.hasGuideKit(), ! original);
             }
             m.addSeparator();
             m.addItem (301, "Sposta a sinistra", i > 0 && ! engine.isPlaying());
             m.addItem (302, "Sposta a destra", i + 1 < engine.numStems() && ! engine.isPlaying());
-            m.addItem (300, "Rimuovi traccia dal brano...", ! engine.isPlaying());
+            m.addItem (300, "Rimuovi traccia", ! engine.isPlaying());
             m.showMenuAsync (juce::PopupMenu::Options(), [this, i] (int r)
             {
                 if (r >= 1 && r <= 5) { engine.setTrackRole (i, r - 1); refreshLabels(); }
