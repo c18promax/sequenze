@@ -309,12 +309,12 @@ static void testPad()
         CHECK (near (L[10], 0.010, 1e-5) && near (L[1010], 0.010, 1e-5) && near (R[2010], 0.99, 1e-5));
     }
 
-    // switching pads cross-fades: two constant pads keep the sum at 1
+    // switching pads cross-fades at equal power: A only on the left, B only on the right, L^2 + R^2 stays 1
     {
-        auto a = std::make_shared<PadBuffer>(); a->left.assign (1000, 1.0f); a->right.assign (1000, 1.0f);
-        auto b = std::make_shared<PadBuffer>(); b->left.assign (700, 1.0f);  b->right.assign (700, 1.0f);
+        auto a = std::make_shared<PadBuffer>(); a->left.assign (1000, 1.0f); a->right.assign (1000, 0.0f);
+        auto b = std::make_shared<PadBuffer>(); b->left.assign (700, 0.0f);  b->right.assign (700, 1.0f);
         PadMixer pad;
-        pad.prepare (48000.0, 0.01);
+        pad.prepare (48000.0, 0.01, 0.01);
         pad.setGain (1.0f);
         std::vector<float> L (2000, 0.0f), R (2000, 0.0f);
         pad.play (a);
@@ -323,7 +323,11 @@ static void testPad()
         std::fill (R.begin(), R.end(), 0.0f);
         pad.play (b);
         pad.process (L.data(), R.data(), 1000);
-        for (size_t i = 0; i < 1000; ++i) CHECK (near (L[i], 1.0, 1e-3));
+        double worst = 0.0;
+        for (size_t i = 0; i < 1000; ++i) worst = std::max (worst, std::abs ((double) L[i] * L[i] + (double) R[i] * R[i] - 1.0));
+        CHECK (worst < 0.01);
+        CHECK (L[100] < 0.99f && R[100] > 0.01f);  // really in the middle of the fade
+        CHECK (near (L[999], 0.0, 1e-4) && near (R[999], 1.0, 1e-4));
         pad.process (L.data(), R.data(), 1); // A has been released by now
         CHECK (pad.isActive());
     }
@@ -999,8 +1003,47 @@ static void testClickSounds()
     CHECK (d1 > 1.0 && dSame < 1e-3);
 }
 
+static void testPadNames()
+{
+    bool minor = false;
+    CHECK (pbc::keyPitchClass ("C", minor) == 0 && ! minor);
+    CHECK (pbc::keyPitchClass ("G#", minor) == 8 && ! minor);
+    CHECK (pbc::keyPitchClass ("Ab", minor) == 8);
+    CHECK (pbc::keyPitchClass ("Bb", minor) == 10);
+    CHECK (pbc::keyPitchClass ("A#", minor) == 10);
+    CHECK (pbc::keyPitchClass ("B", minor) == 11);
+    CHECK (pbc::keyPitchClass ("F#m", minor) == 6 && minor);
+    CHECK (pbc::keyPitchClass ("Am", minor) == 9 && minor);
+    CHECK (pbc::keyPitchClass ("Dm", minor) == 2 && minor);
+    CHECK (pbc::keyPitchClass ("Sib", minor) == 10 && ! minor);
+    CHECK (pbc::keyPitchClass ("Re", minor) == 2);
+    CHECK (pbc::keyPitchClass ("Sol", minor) == 7);
+    CHECK (pbc::keyPitchClass ("Do", minor) == 0);
+    CHECK (pbc::keyPitchClass ("Cb", minor) == 11);
+    CHECK (pbc::keyPitchClass ("", minor) == -1);
+    CHECK (pbc::keyPitchClass ("Ableton Folder Info", minor) == -1);
+    CHECK (pbc::keyPitchClass ("Hello", minor) == -1);
+
+    CHECK (pbc::padSoundNumber ("01_G# - G# Pad - Worship Pads Prayer.mp3") == 1);
+    CHECK (pbc::padSoundNumber ("14_A - A Pad - Drone Pads.mp3") == 14);
+    CHECK (pbc::padSoundNumber ("Pad D.wav") == 0);
+
+    CHECK (pbc::padSoundLabel ("01_G# - G# Pad - Worship Pads Prayer.mp3") == "Worship Pads Prayer");
+    CHECK (pbc::padSoundLabel ("02_A# - A# - Compressed Pads - Lukas Bueno Jr.mp3") == "Compressed Pads - Lukas Bueno Jr");
+    CHECK (pbc::padSoundLabel ("03_A - A Pad - Ambient Pads 01.mp3") == "Ambient Pads 01");
+    CHECK (pbc::padSoundLabel ("07_A# - Drone in a# - Worship Resource.mp3") == "Drone - Worship Resource");
+    CHECK (pbc::padSoundLabel ("08_A# - Worship Pad Bb - Gm - Nuevos Adoradores.mp3") == "Worship - Nuevos Adoradores");
+    CHECK (pbc::padSoundLabel ("09_C# - C#  Db Pad - Pianokely.mp3") == "Pianokely");
+    CHECK (pbc::padSoundLabel ("10_A# - Bb Major  Ambient Pads - Lead Worship.mp3") == "Ambient Pads - Lead Worship");
+    CHECK (pbc::padSoundLabel ("11_D - D - Lukas Bueno Jr.mp3") == "Lukas Bueno Jr");
+    CHECK (pbc::padSoundLabel ("12_D - PAD D - Atmosphere Pads.mp3") == "Atmosphere Pads");
+    CHECK (pbc::padSoundLabel ("14_D - D Pad - Drone Pads.mp3") == "Drone Pads");
+    CHECK (pbc::padSoundLabel ("06_E - E - Dark Pads - Lukas Bueno Jr.mp3") == "Dark Pads - Lukas Bueno Jr");
+}
+
 int main()
 {
+    testPadNames();
     testClickSounds();
     testEmptySongEditing();
     testHalveTempo();

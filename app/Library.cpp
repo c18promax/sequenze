@@ -162,6 +162,10 @@ juce::var Library::songToVar (const pbc::Song& s)
     set (o, "guideMuted", s.guideMuted);
     set (o, "padGainDb", s.padGainDb);
     set (o, "padMuted", s.padMuted);
+    set (o, "padSound", s.padSound);
+    set (o, "padFile", juce::String (s.padFile));
+    set (o, "padKey", juce::String (s.padKey));
+    set (o, "padCutoffHz", s.padCutoffHz);
     juce::Array<juce::var> lanes;
     for (const auto& l : s.loopLanes)
     {
@@ -275,6 +279,10 @@ pbc::Song Library::songFromVar (const juce::var& o)
     s.guideMuted = bval (o, "guideMuted", false);
     s.padGainDb = (float) num (o, "padGainDb", -3.0);
     s.padMuted = bval (o, "padMuted", false);
+    s.padSound = inum (o, "padSound", 0);
+    s.padFile = std8 (o["padFile"]);
+    s.padKey = std8 (o["padKey"]);
+    s.padCutoffHz = (float) num (o, "padCutoffHz", 20000.0);
     if (auto* a = o["loopLanes"].getArray())
         for (const auto& v : *a)
         {

@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <map>
 #include "AudioEngine.h"
 #include "MidiClock.h"
 #include "GuideAnalyzer.h"
@@ -31,6 +33,8 @@ struct AppSettings
     float levellerCeiling = -1.0f;  // dBTP
     juce::String guideLanguage = "auto"; // whisper language: auto, en, it
     juce::String guideKitFolder;        // spoken cues for the generated guide
+    juce::String padFolder;             // pads by key: one sub-folder per key, numbered sounds
+    int padDefault = 1;                 // the sound used when a song does not pick one
     int guideChannel = 1;
 };
 
@@ -120,6 +124,23 @@ private:
     void askSongDetails (const juce::Array<juce::File>& files);
     void askEmptySong();
     void choosePad();
+    // ---- pads by key ----
+    friend class PadPanel;
+    struct PadSound { juce::String label; std::array<juce::File, 12> files; };
+    std::map<int, PadSound> padSounds;    // sound number -> label and one file per key (C = 0)
+    void scanPadFolder();
+    void choosePadFolder();
+    enum class PadPick { Keep, None, File };
+    PadPick resolveSongPad (const pbc::Song& song, juce::File& file, int& pitch) const;
+    void applySongPad();
+    void setSongPadSound (int sound);     // 0 = default, -1 = none, n = sound n
+    void setSongPadKey (int pitch);       // -1 = follow the song's key
+    void setSongPadLevel (float db, bool done);
+    void setSongPadCutoff (float hz, bool done);
+    juce::String padSoundName (int sound) const;
+    void showPadPanel();
+    juce::Component::SafePointer<juce::CallOutBox> padCallout;
+    ui::IconButton padMoreButton { ui::IconButton::Icon::TriDown, "" };
     void startPeaks (const pbc::Song& song);
     void showMenu();
     void showSettings();

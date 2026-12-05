@@ -38,6 +38,8 @@ AudioEngine::AudioEngine (juce::AudioDeviceManager& dm) : deviceManager (dm)
 AudioEngine::~AudioEngine()
 {
     stopTimer();
+    if (padPool != nullptr)
+        padPool->removeAllJobs (true, 10000);
     deviceManager.removeAudioCallback (this);
     stems.clear();
     readThread.stopThread (2000);
@@ -1346,21 +1348,27 @@ void AudioEngine::setClick (bool enabled, float accent, float quarter, float eig
     clickOn = enabled;
 }
 
-AudioEngine::LoadResult AudioEngine::loadPad (const juce::File& file)
+std::shared_ptr<pbc::PadBuffer> AudioEngine::buildPadBuffer (const juce::File& file, double rate, juce::String& error)
 {
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
-    if (reader == nullptr)
-        return { false, "Impossibile aprire il pad: " + file.getFileName() };
+    if (reader == nullptr || rate <= 0.0)
+    {
+        error = "Impossibile aprire il pad: " + file.getFileName();
+        return nullptr;
+    }
+    if ((double) reader->lengthInSamples / reader->sampleRate > 1800.0 || reader->lengthInSamples < reader->sampleRate * 4.0)
+    {
+        error = "Pad troppo corto o troppo lungo";
+        return nullptr;
+    }
 
-    if ((double) reader->lengthInSamples / reader->sampleRate > 900.0 || reader->lengthInSamples < reader->sampleRate * 4.0)
-        return { false, "Pad troppo corto o troppo lungo" };
-
-    const int n = (int) reader->lengthInSamples;
+    // the loop keeps at most 90 s of the steady part: reading the first 150 s is enough (and keeps RAM low)
+    const int n = (int) juce::jmin (reader->lengthInSamples, (juce::int64) (reader->sampleRate * 150.0));
     const int channels = juce::jmin (2, (int) reader->numChannels);
     juce::AudioBuffer<float> tmp (channels, n);
     reader->read (&tmp, 0, n, 0, true, channels > 1);
 
-    const double ratio = reader->sampleRate / sampleRate; // linear resampling, adequate for pads
+    const double ratio = reader->sampleRate / rate; // linear resampling, adequate for pads
     const int outLength = juce::jmax (1, (int) std::floor ((double) n / ratio));
     auto buffer = std::make_shared<pbc::PadBuffer>();
     buffer->left.resize ((size_t) outLength);
@@ -1379,13 +1387,87 @@ AudioEngine::LoadResult AudioEngine::loadPad (const juce::File& file)
     }
 
     // an endless loop with no audible seam: the steady part, its end blended into its start
-    pbc::makeSeamlessLoop (buffer->left, buffer->right, sampleRate);
+    pbc::makeSeamlessLoop (buffer->left, buffer->right, rate);
+    return buffer;
+}
+
+AudioEngine::LoadResult AudioEngine::loadPad (const juce::File& file)
+{
+    juce::String error;
+    auto buffer = buildPadBuffer (file, sampleRate, error);
+    if (buffer == nullptr)
+        return { false, error };
+    padDone = padRequest.load(); // a direct load wins over older background loads
+    {
+        const std::lock_guard<std::mutex> l (readyPadLock);
+        readyPad = nullptr;
+    }
     padBuffer = buffer;
     padFile = file;
     padBufferRate = sampleRate;
     if (padWanted)
         pad.play (padBuffer);
     return { true, "Pad caricato: " + file.getFileName() };
+}
+
+void AudioEngine::loadPadAsync (const juce::File& file)
+{
+    if (padPool == nullptr)
+        padPool = std::make_unique<juce::ThreadPool> (juce::ThreadPoolOptions{}.withThreadName ("Pad loader").withNumberOfThreads (1));
+    const int request = ++padRequest;
+    const double rate = sampleRate;
+    padPool->addJob ([this, file, request, rate]
+    {
+        if (padRequest.load() != request)
+            return; // a newer request is queued
+        juce::String error;
+        auto buffer = buildPadBuffer (file, rate, error);
+        const std::lock_guard<std::mutex> l (readyPadLock);
+        if (padRequest.load() != request)
+            return;
+        readyPad = buffer;
+        readyPadFile = file;
+        readyPadRate = rate;
+        readyPadRequest = request;
+    });
+}
+
+bool AudioEngine::installReadyPad()
+{
+    std::shared_ptr<const pbc::PadBuffer> buffer;
+    juce::File file;
+    double rate = 0.0;
+    {
+        const std::lock_guard<std::mutex> l (readyPadLock);
+        if (readyPadRequest == 0 || readyPadRequest != padRequest.load())
+            return false;
+        buffer = std::move (readyPad);
+        file = readyPadFile;
+        rate = readyPadRate;
+        readyPad = nullptr;
+        readyPadRequest = 0;
+    }
+    padDone = padRequest.load();
+    if (buffer == nullptr)
+        return false; // could not be read: keep the previous pad
+    if (std::abs (rate - sampleRate) > 1.0)
+        return loadPad (file).ok; // the device rate changed meanwhile
+    padBuffer = buffer;
+    padFile = file;
+    padBufferRate = rate;
+    if (padWanted)
+        pad.play (padBuffer);
+    pad.collectGarbage();
+    return true;
+}
+
+void AudioEngine::clearPad()
+{
+    padDone = ++padRequest; // drops background loads
+    padWanted = false;
+    pad.stop();
+    padBuffer = nullptr;
+    padFile = juce::File();
 }
 
 void AudioEngine::setPadPlaying (bool shouldPlay)
@@ -1720,6 +1802,38 @@ void AudioEngine::renderPad (float* const* out, int numOut, int numSamples)
         juce::FloatVectorOperations::clear (padL.data(), chunk);
         juce::FloatVectorOperations::clear (padR.data(), chunk);
         pad.process (padL.data(), padR.data(), chunk);
+
+        // cutoff: a gentle low-pass, glides to the knob value so turning it does not click
+        const float target = juce::jlimit (60.0f, 20000.0f, padCutoffTarget.load());
+        const float top = (float) juce::jmin (19000.0, sampleRate * 0.45);
+        if (target < top || padCutoffNow < top)
+        {
+            if (padCutoffApplied < 0.0f) // was bypassed: start clean from the top
+            {
+                padFilterL.reset();
+                padFilterR.reset();
+                padCutoffNow = juce::jmin (padCutoffNow, top);
+            }
+            const float ratio = std::pow (target / juce::jmax (1.0f, padCutoffNow), juce::jmin (1.0f, (float) chunk / (float) (sampleRate * 0.05)));
+            padCutoffNow = juce::jlimit (60.0f, 20000.0f, padCutoffNow * ratio);
+            const float f = juce::jmin (padCutoffNow, top);
+            if (std::abs (f - padCutoffApplied) > padCutoffApplied * 0.003f)
+            {
+                const auto c = juce::IIRCoefficients::makeLowPass (sampleRate, f, 0.75);
+                padFilterL.setCoefficients (c);
+                padFilterR.setCoefficients (c);
+                padCutoffApplied = f;
+            }
+            padFilterL.processSamples (padL.data(), chunk);
+            padFilterR.processSamples (padR.data(), chunk);
+            if (target >= top && padCutoffNow >= top * 0.995f)
+            {
+                padCutoffNow = 20000.0f; // fully open again: bypass
+                padCutoffApplied = -1.0f;
+            }
+        }
+        else
+            padCutoffApplied = -1.0f;
         keepMax (padPeak, juce::jmax (peakOf (padL.data(), chunk), peakOf (padR.data(), chunk)));
 
         if (left != lc)

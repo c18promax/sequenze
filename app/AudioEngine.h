@@ -205,6 +205,16 @@ public:
 
     // Pad: independent loop on an output pair (0 = outputs 1-2, 1 = outputs 3-4, ...).
     LoadResult loadPad (const juce::File& file); // message thread; seamless loop, max 3 minutes
+    // Loads a pad on a background thread (no stall during a song change); installReadyPad() puts it in
+    // place on the message thread (call it from a timer). The newest request wins.
+    void loadPadAsync (const juce::File& file);
+    bool installReadyPad();
+    void clearPad();                       // no pad at all (stops it)
+    bool padLoading() const { return padRequest.load() != padDone.load(); }
+    const juce::File& currentPadFile() const { return padFile; }
+    bool isPadPlaying() const { return padWanted; }
+    void setPadWanted (bool w) { padWanted = w; } // starts with the pad that is loading (no old pad first)
+    void setPadCutoff (float hz) { padCutoffTarget = hz; } // low-pass; >= 19000 = open
     void setPadPlaying (bool shouldPlay);
     void setPadOutputPair (int outputPair) { padPair = outputPair; }
     void setPadGainDb (float db) { pad.setGain (db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db)); }
@@ -439,6 +449,18 @@ private:
     std::atomic<int> padPair { 0 };
     std::atomic<float> padPeak { 0.0f };
     std::vector<float> padL, padR;
+    std::atomic<float> padCutoffTarget { 20000.0f };
+    float padCutoffNow = 20000.0f;        // audio thread
+    float padCutoffApplied = -1.0f;       // audio thread
+    juce::IIRFilter padFilterL, padFilterR;
+    std::shared_ptr<pbc::PadBuffer> buildPadBuffer (const juce::File& file, double rate, juce::String& error);
+    std::unique_ptr<juce::ThreadPool> padPool;
+    std::atomic<int> padRequest { 0 }, padDone { 0 };
+    std::mutex readyPadLock;
+    std::shared_ptr<const pbc::PadBuffer> readyPad;
+    juce::File readyPadFile;
+    double readyPadRate = 0.0;
+    int readyPadRequest = 0;
 
     // LTC
     pbc::LtcGenerator ltc;

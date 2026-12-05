@@ -1167,6 +1167,60 @@ int main()
         for (auto* e : { &ea, &eb }) { e->stop(); e->audioDeviceStopped(); }
     }
 
+    // ---- 20. pads by key: background load, switch of key, cutoff --------------------------------
+    {
+        const auto padLow = dir.getChildFile ("padC.wav"), padHigh = dir.getChildFile ("padD.wav");
+        writeWav (padLow, 30.0, [] (double t) { return 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * t); });
+        writeWav (padHigh, 30.0, [] (double t) { return 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 6000.0 * t); });
+        AudioEngine e (dm);
+        e.audioDeviceAboutToStart (&device);
+        e.setPadGainDb (0.0f);
+        e.setPadWanted (true);
+        e.loadPadAsync (padLow);
+        CHECK (e.padLoading());
+        bool installed = false;
+        for (int i = 0; i < 300 && ! installed; ++i) { pump (10); installed = e.installReadyPad(); }
+        CHECK (installed);
+        CHECK (! e.padLoading());
+        CHECK (e.currentPadFile() == padLow);
+        Capture c1;
+        render (e, c1, 3.0); // 2 s fade in
+        const double low = meanAbs (c1.ch[0], (size_t) (2.5 * sr), (size_t) (3.0 * sr));
+        std::printf ("pad by key: steady level %.3f\n", low);
+        CHECK (low > 0.12); // a 0.3 sine: mean |x| about 0.19
+
+        // a newer request wins over an older one
+        e.loadPadAsync (padLow);
+        e.loadPadAsync (padHigh);
+        installed = false;
+        for (int i = 0; i < 300 && ! installed; ++i) { pump (10); installed = e.installReadyPad(); }
+        CHECK (installed && e.currentPadFile() == padHigh);
+        Capture c2;
+        render (e, c2, 7.0); // a 6 s equal-power cross-fade
+        const double mid = meanAbs (c2.ch[0], (size_t) (2.8 * sr), (size_t) (3.2 * sr));
+        const double open = meanAbs (c2.ch[0], (size_t) (6.5 * sr), (size_t) (7.0 * sr));
+        std::printf ("pad cross-fade: middle %.3f, after %.3f\n", mid, open);
+        CHECK (mid > open * 0.8 && mid < open * 1.25); // no dip, no bump in the middle
+
+        // cutoff at 500 Hz: the 6 kHz pad almost disappears; open again: it comes back
+        e.setPadCutoff (500.0f);
+        Capture c3;
+        render (e, c3, 1.0);
+        const double closed = meanAbs (c3.ch[0], (size_t) (0.5 * sr), (size_t) (1.0 * sr));
+        e.setPadCutoff (20000.0f);
+        Capture c4;
+        render (e, c4, 1.0);
+        const double reopened = meanAbs (c4.ch[0], (size_t) (0.5 * sr), (size_t) (1.0 * sr));
+        std::printf ("pad cutoff: open %.3f, 500 Hz %.4f, open again %.3f\n", open, closed, reopened);
+        CHECK (open > 0.12);
+        CHECK (closed < open * 0.05);
+        CHECK (reopened > open * 0.7); // a pure sine through the loop seam wobbles a little: it comes back, that is the point
+
+        e.clearPad();
+        CHECK (! e.hasPad() && ! e.isPadPlaying());
+        e.audioDeviceStopped();
+    }
+
     dir.deleteRecursively();
     if (failures == 0) std::printf ("Engine tests passed.\n");
     else std::printf ("%d engine check(s) failed.\n", failures);

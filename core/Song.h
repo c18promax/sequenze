@@ -100,6 +100,11 @@ public:
     bool guideMuted = false, padMuted = false;
     bool clickEnabledByDefault() const { return clickOn >= 0 ? clickOn == 1 : isEmpty(); }
     bool originalGuideInArrangements = false; // multitracks: keep the song's own guide in arrangements
+    // pad by key (from the pad folder): 0 = the default sound, -1 = no pad, n = sound n
+    int padSound = 0;
+    std::string padFile;         // a file chosen by hand for this song (wins over the folder)
+    std::string padKey;          // the key picked on the pad keys ("" = the song's key)
+    float padCutoffHz = 20000.0f; // low-pass on the pad (20000 = open)
 
     // ---- arrangement ----
     void ensureSectionIds();     // gives an id to new sections (and to duplicated ones)

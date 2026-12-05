@@ -338,9 +338,10 @@ MainComponent::MainComponent()
     addAndMakeVisible (sectionBar);
     addAndMakeVisible (timeline);
     addAndMakeVisible (mixer);
-    for (auto* b : { &keyButton, &padButton, &rewindButton, &playButton, &fadeButton, &editButton, &menuButton,
+    for (auto* b : { &keyButton, &padButton, &padMoreButton, &rewindButton, &playButton, &fadeButton, &editButton, &menuButton,
                      &followButton, &zoomOutButton, &zoomInButton, &fitButton })
         addAndMakeVisible (b);
+    padMoreButton.onClick = [this] { showPadPanel(); };
 
     padButton.setToggleable (true);
     padButton.setOnColour (juce::Colour (0xff8fb8ff));
@@ -358,10 +359,18 @@ MainComponent::MainComponent()
 
     padButton.onClick = [this]
     {
+        if (padButton.isOn() && engine.padLoading())
+        {
+            engine.setPadWanted (true); // starts as soon as it is loaded
+            return;
+        }
         if (padButton.isOn() && ! engine.hasPad())
         {
             padButton.setOn (false);
-            choosePad(); // no pad yet: pick one first
+            if (padSounds.empty())
+                choosePad(); // no pad yet: pick one first
+            else
+                showPadPanel(); // e.g. a minor key or an empty song: pick the key
             return;
         }
         engine.setPadPlaying (padButton.isOn());
@@ -470,6 +479,8 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    if (padCallout != nullptr)
+        delete padCallout.getComponent(); // the pad panel talks to this component
     deviceManager.removeChangeListener (this);
     stopTimer();
     nextDeck.reset();
@@ -503,7 +514,8 @@ void MainComponent::resized()
     // right: key, pad, edit, menu
     place (menuButton, 50, 8);
     place (editButton, 66, 8);
-    place (padButton, 66, 8);
+    place (padMoreButton, 24, 3);
+    place (padButton, 60, 8);
     place (keyButton, 96, 0);
     // the transport in the middle of the window (not over the title, not over the buttons on the right)
     const int transportW = 54 + 8 + 86 + 8 + 54;
@@ -871,6 +883,8 @@ void MainComponent::togglePlay()
 void MainComponent::timerCallback()
 {
     engine.housekeeping();
+    if (engine.installReadyPad())
+        padButton.setOn (engine.isPadPlaying());
     if (engine.takeRateChanged()) // e.g. MainStage switched the card from 48 to 44.1 kHz
     {
         if (nextDeck != nullptr) retireDeck();
@@ -1010,7 +1024,16 @@ void MainComponent::showMenu()
     m.addSeparator();
     m.addItem (1, "Importa multitraccia...");
     m.addItem (2, "Canzone vuota...");
-    m.addItem (3, "Carica pad...");
+    {
+        juce::PopupMenu pads;
+        pads.addItem (50, "Cartella pad..." + (padSounds.empty() ? juce::String() : "   - " + juce::String ((int) padSounds.size()) + " suoni"));
+        juce::PopupMenu base;
+        for (const auto& [n, ps] : padSounds)
+            base.addItem (600 + n, padSoundName (n), true, settings.padDefault == n);
+        pads.addSubMenu ("Suono base", base, ! padSounds.empty());
+        pads.addItem (3, "Carica un file per questa canzone...");
+        m.addSubMenu ("Pad", pads);
+    }
     m.addSeparator();
     const bool hasSong = currentSongId.isNotEmpty() && ! engine.getSong().isEmpty();
     m.addItem (6, "Rianalizza griglia (click) e struttura (guida)", hasSong && analyzer == nullptr);
@@ -1037,11 +1060,19 @@ void MainComponent::showMenu()
 
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (menuButton), [this] (int r)
     {
+        if (r >= 600 && r < 1000)
+        {
+            settings.padDefault = r - 600;
+            saveAppSettings();
+            applySongPad();
+            return;
+        }
         switch (r)
         {
             case 1: chooseFiles(); break;
             case 2: askEmptySong(); break;
             case 3: choosePad(); break;
+            case 50: choosePadFolder(); break;
             case 4: showSettings(); break;
             case 5: showAudioSettings(); break;
             case 6:
@@ -1312,9 +1343,15 @@ void MainComponent::choosePad()
         const auto result = engine.loadPad (file);
         if (result.ok)
         {
+            if (currentSongId.isNotEmpty())
+            {
+                engine.songForEditing().padFile = file.getFullPathName().toStdString(); // kept with the song
+                syncCurrentSong();
+            }
             padButton.setOn (true);
             engine.setPadPlaying (true);
         }
+        transientStatus = result.message;
         repaint (footerBounds());
     });
 }
@@ -1895,6 +1932,8 @@ void MainComponent::saveAppSettings()
     o->setProperty ("levellerTarget", settings.levellerTarget);
     o->setProperty ("guideLanguage", settings.guideLanguage);
     o->setProperty ("guideKitFolder", settings.guideKitFolder);
+    o->setProperty ("padFolder", settings.padFolder);
+    o->setProperty ("padDefault", settings.padDefault);
     o->setProperty ("guideChannel", settings.guideChannel);
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
     o->setProperty ("clickSound", settings.clickSound);
@@ -1963,6 +2002,9 @@ void MainComponent::loadAppSettings()
         if (settings.guideKitFolder.isNotEmpty())
             engine.loadGuideKit (juce::File (settings.guideKitFolder));
         settings.lastBpm = (double) get ("lastBpm", settings.lastBpm);
+        settings.padFolder = get ("padFolder", juce::String()).toString();
+        settings.padDefault = (int) get ("padDefault", settings.padDefault);
+        scanPadFolder(); // before the song loads: it picks its pad from here
         const juce::File folder (get ("lastFolder", juce::String()).toString());
         if (folder.isDirectory()) lastFolder = folder;
         setlistPanel.selectSetlist (get ("setlist", juce::String()).toString());
@@ -2004,6 +2046,7 @@ void MainComponent::afterSongLoaded (const juce::String&, bool ok, bool)
     timeline.songChanged();
     sectionBar.songChanged();
     mixer.rebuild();
+    applySongPad();
     repaint();
 }
 
@@ -2530,4 +2573,427 @@ void MainComponent::showClickOptions (juce::Component& target)
         safe->applyClickLevels();
         safe->saveAppSettings();
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pads by key
+// ---------------------------------------------------------------------------------------------
+
+static const char* const padKeyNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+
+static bool isAudioFile (const juce::File& f)
+{
+    return f.hasFileExtension ("wav;mp3;aif;aiff;flac;m4a;ogg");
+}
+
+void MainComponent::scanPadFolder()
+{
+    padSounds.clear();
+    const juce::File root (settings.padFolder);
+    if (settings.padFolder.isEmpty() || ! root.isDirectory())
+        return;
+
+    for (const auto& dir : root.findChildFiles (juce::File::findDirectories, false))
+    {
+        bool minor = false;
+        const int pitch = pbc::keyPitchClass (dir.getFileName().toStdString(), minor);
+        if (pitch < 0 || minor)
+            continue; // not a key folder (e.g. "Ableton Folder Info")
+        for (const auto& f : dir.findChildFiles (juce::File::findFiles, false))
+        {
+            if (! isAudioFile (f))
+                continue;
+            const int n = pbc::padSoundNumber (f.getFileName().toStdString());
+            if (n <= 0)
+                continue;
+            auto& ps = padSounds[n];
+            if (ps.files[(size_t) pitch] == juce::File())
+                ps.files[(size_t) pitch] = f;
+            if (ps.label.isEmpty())
+                ps.label = juce::String (pbc::padSoundLabel (f.getFileName().toStdString()));
+        }
+    }
+    if (! padSounds.empty() && padSounds.count (settings.padDefault) == 0)
+        settings.padDefault = padSounds.begin()->first;
+}
+
+juce::String MainComponent::padSoundName (int sound) const
+{
+    const auto it = padSounds.find (sound);
+    if (it == padSounds.end())
+        return {};
+    return juce::String (sound).paddedLeft ('0', 2) + "  " + it->second.label;
+}
+
+void MainComponent::choosePadFolder()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Cartella pad (una cartella per tonalita')",
+                                                   settings.padFolder.isNotEmpty() ? juce::File (settings.padFolder) : lastFolder);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this] (const juce::FileChooser& fc)
+    {
+        const auto folder = fc.getResult();
+        if (! folder.isDirectory())
+            return;
+        const auto previous = settings.padFolder;
+        settings.padFolder = folder.getFullPathName();
+        scanPadFolder();
+        if (padSounds.empty())
+        {
+            settings.padFolder = previous;
+            scanPadFolder();
+            transientStatus = "Nessun pad trovato: servono cartelle C, C#, D... con file numerati (01, 02...)";
+            return;
+        }
+        transientStatus = "Pad: " + juce::String ((int) padSounds.size()) + " suoni in 12 tonalita'";
+        saveAppSettings();
+        applySongPad();
+    });
+}
+
+MainComponent::PadPick MainComponent::resolveSongPad (const pbc::Song& song, juce::File& file, int& pitch) const
+{
+    pitch = -1;
+    if (! song.padFile.empty())
+    {
+        file = juce::File (juce::String (song.padFile));
+        if (file.existsAsFile())
+            return PadPick::File;
+    }
+    if (padSounds.empty())
+        return song.padSound < 0 ? PadPick::None : PadPick::Keep; // no folder: the pad loaded by hand stays
+    if (song.padSound < 0)
+        return PadPick::None;
+
+    bool minor = false;
+    if (! song.padKey.empty())
+    {
+        pitch = pbc::keyPitchClass (song.padKey, minor);
+        if (pitch >= 0 && minor)
+            pitch = (pitch + 3) % 12; // the relative major has the same notes
+    }
+    else
+    {
+        pitch = pbc::keyPitchClass (song.currentKey(), minor);
+        if (pitch >= 0 && minor)
+            pitch = song.padSound > 0 ? (pitch + 3) % 12 : -1; // minor keys: no pad unless a sound is picked
+    }
+    if (pitch < 0)
+        return PadPick::None;
+
+    auto it = padSounds.find (song.padSound > 0 ? song.padSound : settings.padDefault);
+    if (it == padSounds.end())
+        it = padSounds.begin();
+    file = it->second.files[(size_t) pitch];
+    return file.existsAsFile() ? PadPick::File : PadPick::None;
+}
+
+void MainComponent::applySongPad()
+{
+    const auto& song = engine.getSong();
+    engine.setPadCutoff (song.padCutoffHz);
+    juce::File file;
+    int pitch = -1;
+    switch (resolveSongPad (song, file, pitch))
+    {
+        case PadPick::Keep:
+            break;
+        case PadPick::None:
+            if (engine.hasPad() || engine.padLoading())
+                engine.clearPad(); // fades out
+            padButton.setOn (false);
+            break;
+        case PadPick::File:
+            if (file != engine.currentPadFile() || engine.padLoading())
+                engine.loadPadAsync (file); // cross-fades into it if the pad is playing
+            break;
+    }
+}
+
+void MainComponent::setSongPadSound (int sound)
+{
+    auto& song = engine.songForEditing();
+    song.padSound = sound;
+    song.padFile.clear();
+    syncCurrentSong();
+    applySongPad();
+}
+
+void MainComponent::setSongPadKey (int pitch)
+{
+    auto& song = engine.songForEditing();
+    juce::File file;
+    int shown = -1;
+    resolveSongPad (song, file, shown);
+    if (pitch >= 0 && pitch == shown && engine.isPadPlaying())
+    {
+        engine.setPadPlaying (false); // the lit key again: the pad stops
+        padButton.setOn (false);
+        return;
+    }
+    song.padKey = pitch >= 0 ? padKeyNames[pitch] : "";
+    song.padFile.clear();
+    if (song.padSound < 0)
+        song.padSound = 0;
+    syncCurrentSong();
+
+    if (resolveSongPad (song, file, shown) != PadPick::File)
+    {
+        applySongPad();
+        return;
+    }
+    if (file == engine.currentPadFile() && ! engine.padLoading())
+        engine.setPadPlaying (true);
+    else
+    {
+        if (! engine.isPadPlaying())
+        {
+            engine.setPadPlaying (false);
+            engine.setPadWanted (true); // starts with the new key, not the old one
+        }
+        engine.loadPadAsync (file);
+    }
+    padButton.setOn (true);
+}
+
+void MainComponent::setSongPadLevel (float db, bool done)
+{
+    auto& song = engine.songForEditing();
+    song.padGainDb = db;
+    if (! song.padMuted)
+        engine.setPadGainDb (db);
+    if (done)
+    {
+        syncCurrentSong();
+        mixer.rebuild(); // the Pad strip shows the same level
+    }
+}
+
+void MainComponent::setSongPadCutoff (float hz, bool done)
+{
+    engine.songForEditing().padCutoffHz = hz;
+    engine.setPadCutoff (hz);
+    if (done)
+        syncCurrentSong();
+}
+
+// The pad keys: like a MainStage pad patch - twelve keys, the sound, volume and cutoff.
+class PadPanel : public juce::Component, private juce::Timer
+{
+public:
+    explicit PadPanel (MainComponent& o) : owner (o)
+    {
+        addAndMakeVisible (sound);
+        sound.onChange = [this] { soundChosen(); };
+
+        for (int i = 0; i < 12; ++i)
+        {
+            auto* b = keys.add (new ui::IconButton (ui::IconButton::Icon::None, padKeyNames[i]));
+            b->setToggleable (true);
+            b->setOnColour (juce::Colour (0xff8fb8ff));
+            b->setFontSize (20.0f);
+            b->onClick = [this, i] { owner.setSongPadKey (i); refresh(); };
+            addAndMakeVisible (b);
+        }
+        autoButton.setToggleable (true);
+        autoButton.setOnColour (ui::col::accent);
+        autoButton.onClick = [this] { owner.setSongPadKey (-1); refresh(); };
+        addAndMakeVisible (autoButton);
+        folderButton.onClick = [this] { owner.choosePadFolder(); };
+        addChildComponent (folderButton);
+
+        auto knob = [this] (juce::Slider& k, juce::Label& l, const juce::String& name)
+        {
+            k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            k.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+            k.setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (0xff8fb8ff));
+            k.setColour (juce::Slider::rotarySliderOutlineColourId, ui::col::raised);
+            k.setColour (juce::Slider::thumbColourId, ui::col::text);
+            k.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            k.setColour (juce::Slider::textBoxTextColourId, ui::col::text);
+            addAndMakeVisible (k);
+            l.setText (name, juce::dontSendNotification);
+            l.setJustificationType (juce::Justification::centred);
+            l.setColour (juce::Label::textColourId, ui::col::textDim);
+            l.setFont (ui::font (13.0f));
+            l.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (l);
+            k.onDragStart = [this] { refreshValues(); };
+        };
+        knob (level, levelLabel, "Volume");
+        level.setRange (-40.0, 6.0, 0.1);
+        level.setDoubleClickReturnValue (true, -3.0);
+        level.textFromValueFunction = [] (double v) { return juce::String (v, 1).replaceCharacter ('.', ',') + " dB"; };
+        level.onValueChange = [this] { repaint(); if (! updating) owner.setSongPadLevel ((float) level.getValue(), ! level.isMouseButtonDown()); };
+        level.onDragEnd = [this] { owner.setSongPadLevel ((float) level.getValue(), true); };
+
+        knob (cutoff, cutoffLabel, "Cutoff");
+        cutoff.setRange (200.0, 20000.0, 1.0);
+        cutoff.setSkewFactorFromMidPoint (2000.0);
+        cutoff.setDoubleClickReturnValue (true, 20000.0);
+        cutoff.textFromValueFunction = [] (double v)
+        {
+            if (v >= 19500.0) return juce::String ("Aperto");
+            return v >= 1000.0 ? juce::String (v / 1000.0, 1).replaceCharacter ('.', ',') + " kHz" : juce::String ((int) v) + " Hz";
+        };
+        cutoff.onValueChange = [this] { repaint(); if (! updating) owner.setSongPadCutoff ((float) cutoff.getValue(), ! cutoff.isMouseButtonDown()); };
+        cutoff.onDragEnd = [this] { owner.setSongPadCutoff ((float) cutoff.getValue(), true); };
+
+        refresh();
+        setSize (300, 412);
+        startTimerHz (8);
+    }
+
+    ~PadPanel() override
+    {
+        owner.syncCurrentSong(); // whatever was turned last is kept with the song
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (ui::col::panel);
+        g.setColour (ui::col::textDim);
+        g.setFont (ui::font (13.0f, true));
+        g.drawText ("PAD", 12, 8, 60, 20, juce::Justification::centredLeft);
+        // the knob values, under each knob
+        g.setColour (ui::col::text);
+        g.setFont (ui::font (15.0f, true));
+        g.drawText (level.getTextFromValue (level.getValue()), levelLabel.getBounds().translated (0, -20), juce::Justification::centred);
+        g.drawText (cutoff.getTextFromValue (cutoff.getValue()), cutoffLabel.getBounds().translated (0, -20), juce::Justification::centred);
+        if (owner.padSounds.empty())
+        {
+            g.setColour (ui::col::textDim);
+            g.setFont (ui::font (13.0f));
+            g.drawFittedText ("Scegli la cartella dei pad: dentro, una cartella per tonalita' (C, C#, D...) con i suoni numerati (01, 02...).",
+                              getLocalBounds().reduced (16).withTrimmedTop (60).withHeight (70), juce::Justification::centred, 4);
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12);
+        r.removeFromTop (24);
+        sound.setBounds (r.removeFromTop (30));
+        r.removeFromTop (10);
+        auto grid = r.removeFromTop (3 * 52);
+        const int w = (grid.getWidth() - 3 * 6) / 4;
+        for (int i = 0; i < 12; ++i)
+            keys[i]->setBounds (grid.getX() + (i % 4) * (w + 6), grid.getY() + (i / 4) * 52, w, 46);
+        folderButton.setBounds (grid.withSizeKeepingCentre (160, 36).translated (0, 50));
+        r.removeFromTop (4);
+        autoButton.setBounds (r.removeFromTop (28).withSizeKeepingCentre (150, 28));
+        r.removeFromTop (8);
+        auto knobs = r;
+        auto left = knobs.removeFromLeft (knobs.getWidth() / 2);
+        levelLabel.setBounds (left.removeFromBottom (16));
+        left.removeFromBottom (22); // the value
+        level.setBounds (left);
+        cutoffLabel.setBounds (knobs.removeFromBottom (16));
+        knobs.removeFromBottom (22);
+        cutoff.setBounds (knobs);
+    }
+
+private:
+    void timerCallback() override { refresh(); }
+    void refreshValues() { repaint(); }
+
+    void refresh()
+    {
+        const juce::ScopedValueSetter<bool> svs (updating, true);
+        const auto& song = owner.engine.getSong();
+        const bool haveFolder = ! owner.padSounds.empty();
+
+        // the sound (rebuilt only when something changed: the list may be open)
+        const juce::String sig = owner.settings.padFolder + "|" + juce::String (owner.settings.padDefault) + "|"
+                               + juce::String (song.padSound) + "|" + juce::String (song.padFile);
+        if (sig != soundSig && ! sound.isPopupActive())
+        {
+            soundSig = sig;
+            sound.clear (juce::dontSendNotification);
+            if (haveFolder)
+                sound.addItem ("Base:  " + owner.padSoundName (owner.settings.padDefault), 1);
+            sound.addItem ("Nessun pad", 2);
+            sound.addSeparator();
+            for (const auto& [n, ps] : owner.padSounds)
+                sound.addItem (owner.padSoundName (n), 1000 + n);
+            sound.addSeparator();
+            sound.addItem ("Altro file...", 3);
+            if (! song.padFile.empty())
+                sound.setText (juce::File (juce::String (song.padFile)).getFileNameWithoutExtension(), juce::dontSendNotification);
+            else if (song.padSound < 0)
+                sound.setSelectedId (2, juce::dontSendNotification);
+            else if (song.padSound > 0 && owner.padSounds.count (song.padSound) > 0)
+                sound.setSelectedId (1000 + song.padSound, juce::dontSendNotification);
+            else if (haveFolder)
+                sound.setSelectedId (1, juce::dontSendNotification);
+        }
+
+        // the keys: the one in use is lit while the pad plays, outlined when it is ready
+        juce::File file;
+        int pitch = -1;
+        owner.resolveSongPad (song, file, pitch);
+        const bool playing = owner.engine.isPadPlaying();
+        for (int i = 0; i < 12; ++i)
+        {
+            keys[i]->setVisible (haveFolder);
+            keys[i]->setOn (i == pitch && playing);
+            keys[i]->setOnColour (juce::Colour (0xff8fb8ff));
+        }
+        autoButton.setVisible (haveFolder && ! song.currentKey().empty());
+        bool minor = false;
+        const int songPitch = pbc::keyPitchClass (song.currentKey(), minor);
+        autoButton.setText (song.currentKey().empty() ? juce::String ("Key canzone") : "Key canzone  " + juce::String (song.currentKey()));
+        autoButton.setOn (song.padKey.empty() && songPitch >= 0);
+        folderButton.setVisible (! haveFolder);
+        selectedPitch = pitch;
+
+        if (! level.isMouseButtonDown())
+            level.setValue (song.padGainDb, juce::dontSendNotification);
+        if (! cutoff.isMouseButtonDown())
+            cutoff.setValue (song.padCutoffHz, juce::dontSendNotification);
+        repaint();
+    }
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        // the chosen key, when the pad is not playing: a thin outline
+        if (selectedPitch >= 0 && ! owner.engine.isPadPlaying() && keys[selectedPitch]->isVisible())
+        {
+            g.setColour (juce::Colour (0xff8fb8ff).withAlpha (0.8f));
+            g.drawRoundedRectangle (keys[selectedPitch]->getBounds().toFloat().reduced (0.5f), 6.0f, 1.5f);
+        }
+    }
+
+    void soundChosen()
+    {
+        if (updating)
+            return;
+        const int id = sound.getSelectedId();
+        if (id == 1) owner.setSongPadSound (0);
+        else if (id == 2) owner.setSongPadSound (-1);
+        else if (id == 3) { soundSig.clear(); owner.choosePad(); }
+        else if (id > 1000) owner.setSongPadSound (id - 1000);
+        refresh();
+    }
+
+    MainComponent& owner;
+    juce::ComboBox sound;
+    juce::OwnedArray<ui::IconButton> keys;
+    ui::IconButton autoButton { ui::IconButton::Icon::None, "Key canzone" };
+    ui::IconButton folderButton { ui::IconButton::Icon::None, "Cartella pad..." };
+    juce::Slider level, cutoff;
+    juce::Label levelLabel, cutoffLabel;
+    bool updating = false;
+    int selectedPitch = -1;
+    juce::String soundSig;
+};
+
+void MainComponent::showPadPanel()
+{
+    if (padCallout != nullptr)
+    {
+        padCallout->dismiss(); // a second click closes it
+        return;
+    }
+    padCallout = &juce::CallOutBox::launchAsynchronously (std::make_unique<PadPanel> (*this), padMoreButton.getScreenBounds(), nullptr);
 }

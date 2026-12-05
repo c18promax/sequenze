@@ -2,10 +2,22 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace pbc
 {
+// Pads by key: a folder with one sub-folder per key ("C", "C#", "Db"...), the same numbered sounds in
+// each ("01_D - D Pad - Worship Pads Prayer.mp3"). These helpers read those names.
+
+// Pitch class 0-11 (C = 0) of a key name: "D", "Bb", "F#m", "Am", "Sib", "Re" ... -1 if not a key.
+// minor tells whether it is a minor key.
+int keyPitchClass (const std::string& key, bool& minor);
+// The sound number at the start of a file name ("01_D - ..." -> 1), 0 if none.
+int padSoundNumber (const std::string& fileName);
+// A short label for the sound without the key: "01_D - D Pad - Worship Pads Prayer.mp3" -> "Worship Pads Prayer".
+std::string padSoundLabel (const std::string& fileName);
+
 // A pad is a short seamless loop (already cross-faded), kept in RAM as stereo float.
 struct PadBuffer
 {
@@ -23,7 +35,8 @@ bool makeSeamlessLoop (std::vector<float>& left, std::vector<float>& right, doub
 class PadMixer
 {
 public:
-    void prepare (double sampleRate, double fadeSeconds = 2.0);
+    // fadeSeconds: pad on / off; crossfadeSeconds: from one pad to another (equal power: no dip)
+    void prepare (double sampleRate, double fadeSeconds = 2.0, double crossfadeSeconds = 6.0);
     void setGain (float linearGain) { gain_.store (linearGain); }
 
     void play (std::shared_ptr<const PadBuffer> buffer);
@@ -40,9 +53,12 @@ private:
     {
         std::shared_ptr<const PadBuffer> buffer;
         size_t pos = 0;
-        float level = 0.0f;
+        float level = 0.0f;   // 0..1 along the fade
         float target = 0.0f;
+        float step = 0.0f;    // per sample
+        bool crossfade = false; // equal-power curve (two pads at once) or a soft S curve (alone)
     };
+    static float fadeGain (float level, bool crossfade);
 
     enum class Command { None, Play, Stop };
 
@@ -57,6 +73,7 @@ private:
     std::vector<std::shared_ptr<const PadBuffer>> keepAlive_; // message thread: last owner of every buffer
 
     float step_ = 1.0f / 96000.0f;
+    float crossStep_ = 1.0f / 288000.0f;
     std::atomic<float> gain_ { 0.8f };
     std::atomic<bool> active_ { false };
 };
