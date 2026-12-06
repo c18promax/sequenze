@@ -12,11 +12,13 @@ struct ClickSettings
     float quarter = 0.7f;   // other beats
     float eighth = 0.0f;
     float sixteenth = 0.0f;
-    int sound = 0;          // ClickSound
+    int sound = 6;          // ClickSound (ClickBase)
     bool accentOn = true;   // false: the first beat sounds like the others
 };
 
-enum ClickSound : int { ClickBeep = 0, ClickWoodblock, ClickCowbell, ClickSticks, ClickHiHat, ClickDigital, clickSoundCount };
+// ClickBase is last so saved settings keep their meaning; it is the default and listed first.
+enum ClickSound : int { ClickBeep = 0, ClickWoodblock, ClickCowbell, ClickSticks, ClickHiHat, ClickDigital, ClickBase, clickSoundCount };
+constexpr int clickSoundMenuOrder[] = { ClickBase, ClickBeep, ClickWoodblock, ClickCowbell, ClickSticks, ClickHiHat, ClickDigital };
 const char* clickSoundName (int sound);
 
 // Synthesised click (no audio files). Stateless: the output depends only on the sample

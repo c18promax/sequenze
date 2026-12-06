@@ -2001,6 +2001,7 @@ void MainComponent::saveAppSettings()
     o->setProperty ("guideChannel", settings.guideChannel);
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
     o->setProperty ("clickSound", settings.clickSound);
+    o->setProperty ("clickBaseChosen", true);
     o->setProperty ("clickAccentOn", settings.clickAccentOn);
     o->setProperty ("timelineHidden", settings.timelineHidden);
     o->setProperty ("midiClockOuts", settings.midiClockOuts.joinIntoString ("\n"));
@@ -2058,6 +2059,8 @@ void MainComponent::loadAppSettings()
         settings.guideChannel = (int) get ("guideChannel", settings.guideChannel);
         settings.clickSubdivision = juce::jlimit (0, 2, (int) get ("clickSubdivision", settings.clickSubdivision));
         settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
+        if (! (bool) get ("clickBaseChosen", false))
+            settings.clickSound = pbc::ClickBase; // the recorded click is the sound to start from (once: then it is your choice)
         settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
         settings.timelineHidden = (bool) get ("timelineHidden", settings.timelineHidden);
         settings.midiClockOuts = juce::StringArray::fromLines (get ("midiClockOuts", juce::String()).toString());
@@ -2617,7 +2620,7 @@ void MainComponent::applyClickLevels()
 void MainComponent::showClickOptions (juce::Component& target)
 {
     juce::PopupMenu sounds;
-    for (int i = 0; i < pbc::clickSoundCount; ++i)
+    for (int i : pbc::clickSoundMenuOrder)
         sounds.addItem (10 + i, pbc::clickSoundName (i), true, settings.clickSound == i);
 
     juce::PopupMenu m;

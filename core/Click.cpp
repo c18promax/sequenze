@@ -1,4 +1,5 @@
 #include "Click.h"
+#include "ClickSamples.h"
 #include <algorithm>
 #include <cmath>
 
@@ -13,6 +14,7 @@ const char* clickSoundName (int sound)
         case ClickSticks:    return "Bacchette";
         case ClickHiHat:     return "Hi-hat";
         case ClickDigital:   return "Bip digitale";
+        case ClickBase:      return "Base";
         default:             return "Classico";
     }
 }
@@ -26,6 +28,7 @@ double clickLengthSeconds (int sound)
         case ClickCowbell: return 0.16;
         case ClickHiHat:   return 0.08;
         case ClickWoodblock: return 0.06;
+        case ClickBase:      return 0.02;
         default:           return 0.03;
     }
 }
@@ -46,6 +49,18 @@ double voice (int sound, int level, int64_t n, double sr)
     const double up = level == 0 ? 1.0 : (level == 1 ? 0.75 : (level == 2 ? 0.6 : 0.5)); // pitch per level
     switch (sound)
     {
+        case ClickBase:
+        {
+            // the recorded hits (48 kHz), read at the device rate; 1/8 and 1/16 use the beat, softer
+            const float* h = level == 0 ? clicksamples::baseAccent : clicksamples::baseBeat;
+            const int len = level == 0 ? clicksamples::baseAccentLength : clicksamples::baseBeatLength;
+            const double pos = (double) n * clicksamples::rate / sr;
+            const int i = (int) pos;
+            if (i < 0 || i + 1 >= len)
+                return 0.0;
+            const double f = pos - (double) i;
+            return (h[i] * (1.0 - f) + h[i + 1] * f) * (level >= 2 ? 0.7 : 1.0);
+        }
         case ClickWoodblock:
             return std::exp (-70.0 * t) * (0.7 * std::sin (twoPi * 2400.0 * up * t) + 0.3 * std::sin (twoPi * 3350.0 * up * t))
                  + std::exp (-900.0 * t) * 0.4 * noiseAt (n);

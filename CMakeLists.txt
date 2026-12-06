@@ -16,6 +16,7 @@ add_library(pbc_core STATIC
     core/Jump.cpp
     core/Ltc.cpp
     core/Click.cpp
+    core/ClickSamples.cpp
     core/Pad.cpp
     core/Resampler.cpp
     core/Loudness.cpp

@@ -361,7 +361,7 @@ private:
     std::atomic<bool> guideMuted { false };
     std::atomic<bool> resetVoices { false };
     std::atomic<bool> genGuideOn { false };
-    std::atomic<int> clickSound { 0 };
+    std::atomic<int> clickSound { 6 }; // pbc::ClickBase
     std::atomic<bool> clickAccentOn { true };
     std::atomic<float> guideGain { 1.0f };
     std::atomic<int> guideChannel { 1 };

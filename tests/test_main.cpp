@@ -1041,9 +1041,41 @@ static void testPadNames()
     CHECK (pbc::padSoundLabel ("06_E - E - Dark Pads - Lukas Bueno Jr.mp3") == "Dark Pads - Lukas Bueno Jr");
 }
 
+static void testBaseClick()
+{
+    // the recorded "Base" click: on time at 48 and 44.1 kHz, accent louder than the beat, nothing between hits
+    for (double sr : { 48000.0, 44100.0 })
+    {
+        TempoMap tm (128.0, { 4, 4 }, 0.0);
+        ClickSettings s;
+        CHECK (s.sound == ClickBase);
+        std::vector<float> out ((size_t) (sr * 4.0), 0.0f);
+        ClickGenerator::render (tm, s, sr, 0, out.data(), (int) out.size());
+        const double beat = 60.0 / 128.0 * sr;
+        for (int b = 0; b < 8; ++b)
+        {
+            const auto at = (size_t) std::llround (b * beat);
+            float peak = 0.0f;
+            size_t first = 0;
+            for (size_t i = at; i < at + (size_t) (0.02 * sr) && i < out.size(); ++i)
+            {
+                if (first == 0 && std::abs (out[i]) > 0.05f) first = i;
+                peak = std::max (peak, std::abs (out[i]));
+            }
+            CHECK (first >= at && first - at < (size_t) (0.001 * sr)); // starts within 1 ms of the beat
+            CHECK (b % 4 == 0 ? peak > 0.8f : (peak > 0.4f && peak < 0.8f));
+            float between = 0.0f;
+            for (size_t i = at + (size_t) (0.03 * sr); i < at + (size_t) (beat * 0.9); ++i) between = std::max (between, std::abs (out[i]));
+            CHECK (between < 1.0e-6f);
+        }
+    }
+    CHECK (std::string (clickSoundName (ClickBase)) == "Base");
+}
+
 int main()
 {
     testPadNames();
+    testBaseClick();
     testClickSounds();
     testEmptySongEditing();
     testHalveTempo();
