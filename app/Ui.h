@@ -69,7 +69,7 @@ public:
 class IconButton : public juce::Component
 {
 public:
-    enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu, TriDown, TriRight }; // Tri*: a small disclosure triangle + text
+    enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu, TriDown, TriRight, Metronome }; // Tri*: a small disclosure triangle + text
 
     explicit IconButton (Icon i = Icon::None, juce::String t = {}) : icon (i), text (std::move (t)) {}
 
@@ -147,6 +147,18 @@ public:
                 p.cubicTo (c.x - s * 0.1f, c.y - s * 0.9f, c.x + s * 0.2f, c.y + s * 0.7f, c.x + s * 1.1f, c.y + s * 0.9f);
                 g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 break;
+            case Icon::Metronome:
+            {
+                juce::Path body; // a metronome: a tall trapezoid with its arm
+                body.startNewSubPath (c.x - s * 0.45f, c.y - s * 1.0f);
+                body.lineTo (c.x + s * 0.45f, c.y - s * 1.0f);
+                body.lineTo (c.x + s * 0.95f, c.y + s * 1.0f);
+                body.lineTo (c.x - s * 0.95f, c.y + s * 1.0f);
+                body.closeSubPath();
+                g.strokePath (body, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.drawLine (c.x, c.y + s * 0.6f, c.x + s * 0.75f, c.y - s * 1.15f, 1.8f);
+                break;
+            }
             case Icon::Menu:
                 for (int i = -1; i <= 1; ++i)
                     g.fillRoundedRectangle (c.x - s, c.y + (float) i * s * 0.7f - 1.0f, s * 2.0f, 2.0f, 1.0f);

@@ -202,7 +202,7 @@ endif()
 option(PBC_BUILD_ENGINE_TEST "Build the audio engine test" OFF)
 if(PBC_BUILD_APP AND PBC_BUILD_ENGINE_TEST)
     juce_add_console_app(pbc_engine_test PRODUCT_NAME "pbc_engine_test")
-    target_sources(pbc_engine_test PRIVATE tests/engine_test.cpp app/AudioEngine.cpp app/Transposer.cpp app/Library.cpp app/GuideAnalyzer.cpp)
+    target_sources(pbc_engine_test PRIVATE tests/engine_test.cpp app/AudioEngine.cpp app/Transposer.cpp app/Library.cpp app/GuideAnalyzer.cpp app/MidiClock.cpp)
     target_include_directories(pbc_engine_test PRIVATE app)
     target_compile_definitions(pbc_engine_test PRIVATE PBC_HAS_WHISPER=$<BOOL:${PBC_WITH_WHISPER}> JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
     target_link_libraries(pbc_engine_test PRIVATE pbc_core pbc_rubberband $<$<BOOL:${PBC_WITH_WHISPER}>:whisper>

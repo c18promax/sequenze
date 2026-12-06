@@ -192,6 +192,16 @@ public:
     void setClick (bool enabled, float accent, float quarter, float eighth, float sixteenth, int outputChannel);
     void setClickChannel (int outputChannel) { clickChannel = juce::jmax (0, outputChannel); }
     void setClickEnabled (bool on) { clickOn = on; }
+    // Click first: the click alone at the tempo where the song starts, so the band can begin before the
+    // sequence. armClickFirstStart() then starts the sequence on the next downbeat of that click.
+    void startClickFirst();
+    void stopClickFirst();
+    void armClickFirstStart();
+    void disarmClickFirstStart() { prerollArm = false; }
+    bool isClickFirst() const { return prerollOn.load(); }
+    bool clickFirstArmed() const { return prerollArm.load(); }
+    double clickFirstBeat() const;   // beats since the click started (for the lights and the MIDI clock)
+    double clickFirstBpm() const { return prerollBpm.load(); }
     bool isClickEnabled() const { return clickOn.load(); }
     void setClickGainDb (float db) { clickGain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
     void setClickLevels (float accent, float quarter, float eighth, float sixteenth)
@@ -449,6 +459,14 @@ private:
     std::atomic<int> padPair { 0 };
     std::atomic<float> padPeak { 0.0f };
     std::vector<float> padL, padR;
+    // click first
+    std::atomic<bool> prerollOn { false }, prerollArm { false };
+    std::atomic<int64_t> prerollPos { 0 };
+    std::atomic<double> prerollBpm { 120.0 }, prerollMs { 0.0 };
+    std::atomic<pbc::TempoMap*> prerollTempoPtr { nullptr };
+    std::vector<std::shared_ptr<pbc::TempoMap>> prerollTempos; // kept: the audio thread may still read one
+    void renderPreroll (float* const* out, int numOut, int numSamples);
+    void renderClickInto (float* const* out, int numOut, int offset, const pbc::TempoMap& tm, int64_t pos, int n);
     std::atomic<float> padCutoffTarget { 20000.0f };
     float padCutoffNow = 20000.0f;        // audio thread
     float padCutoffApplied = -1.0f;       // audio thread

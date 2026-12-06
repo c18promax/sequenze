@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include "TempoMap.h"
 #include <cstdint>
 #include <string>
@@ -126,6 +127,9 @@ public:
     std::string currentKey() const;
 
     bool isEmpty() const { return tracks.empty(); }
+    // Every audio file path the song uses (tracks, recorded key versions, loops, pad), so missing ones can be
+    // found again: fix gets each path and returns the new one, or "" to keep it. Returns how many changed.
+    int relinkFiles (const std::function<std::string (const std::string&)>& fix);
     int totalBars() const;
     int sectionIndexAtBar (int bar) const; // -1 if none
 

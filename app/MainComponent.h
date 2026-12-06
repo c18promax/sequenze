@@ -26,6 +26,8 @@ struct AppSettings
     bool timelineHidden = false; // only the arrangement bar (big) and the mixer
     juce::StringArray midiClockOuts; // MIDI outputs that get the clock (identifiers)
     bool midiClockVirtual = false;   // Mac: the virtual port "Sequenze" (MainStage...)
+    int midiClockOffsetMs = 0;       // manual correction of the MIDI clock (+ later, - earlier)
+    int midiClockReceiverBuffer = 128; // the buffer of the app that follows the clock (MainStage)
     double lastBpm = 100.0;
     double lastFirstBar = 0.0;
     bool levellerOn = true;
@@ -139,6 +141,19 @@ private:
     void setSongPadCutoff (float hz, bool done);
     juce::String padSoundName (int sound) const;
     void showPadPanel();
+    // ---- files that moved (a disk not connected, a renamed folder) ----
+    juce::File resolveSongPath (const std::string& path) const;
+    int countMissingFiles (const pbc::Song& song) const;
+    void offerRelink (const juce::String& songId, int missing);
+    void chooseRelinkFolder();
+    void relinkFromFolder (const juce::File& folder);
+    // ---- diagnosis ----
+    static juce::File diagnosisFile();
+    static void logDiagnosis (const juce::String& line);
+    void logAudioHealth();
+    juce::String lastDiagSetup;
+    int lastXruns = -1;
+    bool diagWasSounding = false;
     juce::Component::SafePointer<juce::CallOutBox> padCallout;
     ui::IconButton padMoreButton { ui::IconButton::Icon::TriDown, "" };
     void startPeaks (const pbc::Song& song);
@@ -209,6 +224,7 @@ private:
 
     ui::IconButton padButton { ui::IconButton::Icon::None, "PAD" };
     ui::IconButton keyButton { ui::IconButton::Icon::None, "TONO" };
+    ui::IconButton clickFirstButton { ui::IconButton::Icon::Metronome };
     ui::IconButton rewindButton { ui::IconButton::Icon::Rewind };
     ui::IconButton playButton { ui::IconButton::Icon::Play };
     ui::IconButton fadeButton { ui::IconButton::Icon::Fade };

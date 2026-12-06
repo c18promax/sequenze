@@ -66,6 +66,8 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     prepared = false;
     songLoaded = false;
 
+    prerollOn = false;
+    prerollArm = false;
     song = newSong;
     ltcOffsetSeconds = song.ltcOffsetHours * 3600.0;
 
@@ -1717,8 +1719,131 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const*, int,
             }
         }
 
+    if (! playing.load() && songLoaded && prerollOn.load())
+    {
+        renderPreroll (out, numOut, numSamples);
+        renderPad (out, numOut, numSamples);
+        return;
+    }
+
     renderTransport (out, numOut, numSamples);
     renderPad (out, numOut, numSamples);
+}
+
+// ---------------------------------------------------------------------------------------
+// Click first
+// ---------------------------------------------------------------------------------------
+
+void AudioEngine::startClickFirst()
+{
+    if (! songLoaded || playing.load() || prerollOn.load())
+        return;
+    const double seconds = (double) positionSamples.load() / sampleRate;
+    const double beat = juce::jmax (0.0, song.tempo.secondsToBeat (seconds));
+    const double bpm = song.tempo.bpmAtBeat (beat);
+    auto tm = std::make_shared<pbc::TempoMap> (bpm, song.tempo.timeSignature(), 0.0);
+    if (prerollTempos.size() > 8)
+        prerollTempos.erase (prerollTempos.begin(), prerollTempos.end() - 4); // old ones, long unused
+    prerollTempos.push_back (tm);
+    prerollTempoPtr = tm.get();
+    prerollBpm = bpm;
+    prerollPos = 0;
+    prerollArm = false;
+    prerollMs = juce::Time::getMillisecondCounterHiRes();
+    prerollOn = true;
+}
+
+void AudioEngine::stopClickFirst()
+{
+    prerollArm = false;
+    prerollOn = false;
+}
+
+void AudioEngine::armClickFirstStart()
+{
+    if (! prerollOn.load())
+        return;
+    // the disk readers fill their first buffers now, so the start on the downbeat is clean
+    if (prepared)
+    {
+        const int bank = activeBank.load();
+        for (auto& st : stems)
+        {
+            juce::AudioBuffer<float> view (probeScratch.getArrayOfWritePointers(), st->numChannels, probeSamples);
+            juce::AudioSourceChannelInfo info (&view, 0, probeSamples);
+            st->stream[bank]->waitForNextAudioBlockReady (info, 300);
+        }
+    }
+    fadeTarget = 1.0f;
+    stopWhenFaded = false;
+    fadeGain = 1.0f;
+    prerollArm = true;
+}
+
+double AudioEngine::clickFirstBeat() const
+{
+    if (! prerollOn.load())
+        return 0.0;
+    // samples rendered, moved on with the clock like positionSmooth()
+    const double elapsed = juce::jlimit (0.0, 2.0 * blockSize, (juce::Time::getMillisecondCounterHiRes() - blockStartMs.load()) * 0.001 * sampleRate);
+    const double pos = (double) prerollPos.load() - (double) blockSize + elapsed; // the block being heard
+    return juce::jmax (0.0, pos) / sampleRate * prerollBpm.load() / 60.0;
+}
+
+void AudioEngine::renderClickInto (float* const* out, int numOut, int offset, const pbc::TempoMap& tm, int64_t pos, int n)
+{
+    pbc::ClickSettings cs;
+    cs.accent = clickAccent.load();
+    cs.quarter = clickQuarter.load();
+    cs.eighth = clickEighth.load();
+    cs.sixteenth = clickSixteenth.load();
+    cs.sound = clickSound.load();
+    cs.accentOn = clickAccentOn.load();
+    int done = 0;
+    while (done < n)
+    {
+        const int chunk = juce::jmin (n - done, maxBlock);
+        juce::FloatVectorOperations::clear (clickScratch.data(), chunk);
+        pbc::ClickGenerator::render (tm, cs, sampleRate, pos + done, clickScratch.data(), chunk);
+        juce::FloatVectorOperations::multiply (clickScratch.data(), clickGain.load(), chunk);
+        keepMax (clickPeak, peakOf (clickScratch.data(), chunk));
+        const int ch = clickChannel.load();
+        if (ch >= 0 && ch < numOut)
+            juce::FloatVectorOperations::add (out[ch] + offset + done, clickScratch.data(), chunk);
+        done += chunk;
+    }
+}
+
+void AudioEngine::renderPreroll (float* const* out, int numOut, int numSamples)
+{
+    const auto* tm = prerollTempoPtr.load();
+    if (tm == nullptr)
+        return;
+    const int64_t v = prerollPos.load();
+    int cut = numSamples;
+    if (prerollArm.load())
+    {
+        // the sequence starts on the next downbeat of this click
+        const double bar = 60.0 / prerollBpm.load() * tm->beatsPerBar() * sampleRate;
+        const int64_t k = (int64_t) std::ceil (((double) v - 0.5) / bar);
+        const int64_t next = (int64_t) std::llround ((double) k * bar);
+        if (next - v < numSamples)
+            cut = (int) juce::jmax<int64_t> (0, next - v);
+    }
+    if (cut > 0)
+        renderClickInto (out, numOut, 0, *tm, v, cut);
+    prerollPos = v + cut;
+
+    if (cut < numSamples)
+    {
+        prerollArm = false;
+        prerollOn = false;
+        startFromAudioThread();
+        float* shifted[64];
+        const int n = juce::jmin (numOut, 64);
+        for (int ch = 0; ch < n; ++ch) shifted[ch] = out[ch] + cut;
+        renderTransport (shifted, n, numSamples - cut);
+    }
 }
 
 int64_t AudioEngine::leaderPositionAtBlockStart (const AudioEngine& leader) const

@@ -1,7 +1,9 @@
+#include <mutex>
 // End-to-end test of AudioEngine with a fake audio device (no sound card needed).
 // It writes small synthetic stems, plays them through the real callback and checks the output:
 // routing, gain, mute, solo, master, click, LTC and the bar-quantised section jump.
 #include "AudioEngine.h"
+#include "MidiClock.h"
 #include "Parts.h"
 #include "Transposer.h"
 #include "Library.h"
@@ -1219,6 +1221,93 @@ int main()
         e.clearPad();
         CHECK (! e.hasPad() && ! e.isPadPlaying());
         e.audioDeviceStopped();
+    }
+
+    // ---- 21. click first: the click alone, then the sequence starts on the next downbeat ------------
+    {
+        AudioEngine e (dm);
+        e.loadSong (makeSong ({ fileA }, { 0 }), dir); // 120 BPM: one bar = 2 s
+        e.audioDeviceAboutToStart (&device);
+        pump (500);
+        e.setClickLevels (1.0f, 0.7f, 0.0f, 0.0f);
+        e.setClickChannel (5);
+        e.setClickEnabled (false); // a multitrack: its own click track
+        e.startClickFirst();
+        CHECK (e.isClickFirst() && ! e.isPlaying());
+        Capture c;
+        render (e, c, 1.3);
+        double clickPeak = 0.0;
+        for (float v : c.ch[5]) clickPeak = std::max (clickPeak, (double) std::abs (v));
+        CHECK (clickPeak > 0.4);                                 // the click sounds
+        CHECK_NEAR (meanAbs (c.ch[0], 0, c.size()), 0.0, 1.0e-6); // the sequence does not
+        e.armClickFirstStart();
+        render (e, c, 1.5);
+        size_t first = 0;
+        while (first < c.size() && std::abs (c.ch[0][first]) < 1.0e-4f) ++first;
+        std::printf ("click first: sequence starts at %.4f s (downbeat at 2.0000)\n", (double) first / sr);
+        CHECK (first == (size_t) (2.0 * sr));                    // exactly on the downbeat
+        CHECK (e.isPlaying() && ! e.isClickFirst());
+        CHECK_NEAR (e.positionSeconds(), (double) c.size() / sr - 2.0, 0.001); // the song from its start, since the downbeat
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
+    // ---- 22. MIDI clock: locked to the audio position, delayed by the latency, continuous on jumps ----
+    {
+        MidiClock clock;
+        std::vector<std::pair<int, double>> got; // 0 = clock, 1 = start, 2 = stop, 3 = continue
+        std::mutex m;
+        clock.setTestSink ([&] (const juce::MidiMessage& msg, double ms)
+        {
+            const std::lock_guard<std::mutex> l (m);
+            const int kind = msg.isMidiClock() ? 0 : msg.isMidiStart() ? 1 : msg.isMidiStop() ? 2 : msg.isMidiContinue() ? 3 : 4;
+            got.emplace_back (kind, ms);
+        });
+        clock.setDelayMs (20.0);
+        const double bpm = 120.0; // a pulse every 1000/48 ms
+        pump (50);
+        {
+            const std::lock_guard<std::mutex> l (m);
+            got.clear(); // the free-running pulses while stopped
+        }
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        // the audio "plays" from beat 0 at t0; after 1 s it jumps back 2 bars (an arrangement), in phase
+        double lastUpdate = 0.0;
+        while (juce::Time::getMillisecondCounterHiRes() - t0 < 2000.0)
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            if (now - lastUpdate >= 33.0)
+            {
+                lastUpdate = now;
+                double beat = (now - t0) / 1000.0 * bpm / 60.0;
+                if (now - t0 > 1000.0) beat -= 8.0;
+                clock.update (bpm, true, beat, now);
+            }
+            juce::Thread::sleep (2);
+        }
+        clock.update (bpm, false, 0.0, juce::Time::getMillisecondCounterHiRes());
+        pump (30);
+        const std::lock_guard<std::mutex> l (m);
+        double startMs = -1.0;
+        int pulses = 0;
+        double worst = 0.0;
+        for (const auto& [kind, ms] : got)
+        {
+            if (kind == 2) break; // stopped: free-running pulses from here on
+            if (kind == 1) startMs = ms;
+            if (kind == 0 && startMs >= 0.0)
+            {
+                // pulse n is due at t0 + delay + n * period
+                const double due = t0 + 20.0 + pulses * (1000.0 / 48.0);
+                worst = std::max (worst, std::abs (ms - due));
+                ++pulses;
+            }
+        }
+        std::printf ("midi clock: start %.1f ms after the audio (want 20), %d pulses in ~1.98 s (want ~95), worst timing %.1f ms\n",
+                     startMs - t0, pulses, worst);
+        CHECK (startMs - t0 > 15.0 && startMs - t0 < 30.0);
+        CHECK (pulses >= 92 && pulses <= 98);
+        CHECK (worst < 6.0); // no drift, no burst on the jump
     }
 
     dir.deleteRecursively();

@@ -338,7 +338,7 @@ MainComponent::MainComponent()
     addAndMakeVisible (sectionBar);
     addAndMakeVisible (timeline);
     addAndMakeVisible (mixer);
-    for (auto* b : { &keyButton, &padButton, &padMoreButton, &rewindButton, &playButton, &fadeButton, &editButton, &menuButton,
+    for (auto* b : { &keyButton, &padButton, &padMoreButton, &clickFirstButton, &rewindButton, &playButton, &fadeButton, &editButton, &menuButton,
                      &followButton, &zoomOutButton, &zoomInButton, &fitButton })
         addAndMakeVisible (b);
     padMoreButton.onClick = [this] { showPadPanel(); };
@@ -375,7 +375,21 @@ MainComponent::MainComponent()
         }
         engine.setPadPlaying (padButton.isOn());
     };
-    rewindButton.onClick = [this] { if (deckAudible()) retireDeck(); engine.stop(); repaint(); };
+    rewindButton.onClick = [this] { if (deckAudible()) retireDeck(); engine.stopClickFirst(); engine.stop(); repaint(); };
+    clickFirstButton.setToggleable (true);
+    clickFirstButton.setOnColour (ui::col::accent);
+    clickFirstButton.onClick = [this]
+    {
+        // the click alone first (the band starts), then Play starts the sequence on the next downbeat
+        if (engine.isClickFirst())
+            engine.stopClickFirst();
+        else if (! engine.isPlaying() && ! deckAudible())
+        {
+            engine.startClickFirst();
+            transientStatus = engine.isClickFirst() ? "Click: premi Play, la sequenza parte sul prossimo 1" : juce::String();
+        }
+        clickFirstButton.setOn (engine.isClickFirst());
+    };
     playButton.onClick = [this] { togglePlay(); };
     fadeButton.setToggleable (true);
     fadeButton.setOnColour (ui::col::warn);
@@ -518,11 +532,12 @@ void MainComponent::resized()
     place (padButton, 60, 8);
     place (keyButton, 96, 0);
     // the transport in the middle of the window (not over the title, not over the buttons on the right)
-    const int transportW = 54 + 8 + 86 + 8 + 54;
+    const int transportW = 54 + 8 + 54 + 8 + 86 + 8 + 54;
     const int tx = juce::jlimit (336 + 180, juce::jmax (336 + 180, keyButton.getX() - 24 - transportW), getWidth() / 2 - transportW / 2);
-    rewindButton.setBounds (tx, by, 54, bh);
-    playButton.setBounds (tx + 62, by, 86, bh);
-    fadeButton.setBounds (tx + 156, by, 54, bh);
+    clickFirstButton.setBounds (tx, by, 54, bh);
+    rewindButton.setBounds (tx + 62, by, 54, bh);
+    playButton.setBounds (tx + 124, by, 86, bh);
+    fadeButton.setBounds (tx + 218, by, 54, bh);
 
     r.removeFromTop (headerH);
 
@@ -876,6 +891,13 @@ void MainComponent::togglePlay()
     }
     if (engine.isPlaying())
         engine.pause();
+    else if (engine.isClickFirst())
+    {
+        if (engine.clickFirstArmed())
+            engine.disarmClickFirstStart(); // Play again: not yet (the click goes on)
+        else
+            engine.armClickFirstStart(); // on the next downbeat
+    }
     else
         engine.play();
 }
@@ -907,9 +929,20 @@ void MainComponent::timerCallback()
         // MIDI clock: the tempo of what is sounding (the next song once it has started on the second engine)
         const AudioEngine& src = (nextDeck != nullptr && nextDeck->isPlaying()) ? *nextDeck : engine;
         const auto& tm = src.getSong().tempo;
-        const double beat = tm.secondsToBeat (src.positionSeconds());
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
         const bool sounding = engine.isPlaying() || deckAudible();
-        midiClock.update (sounding ? tm.bpmAtBeat (juce::jmax (0.0, beat)) : tm.initialBpm(), sounding, juce::jmax (0.0, beat));
+        if (! sounding && engine.isClickFirst()) // the click alone: MainStage follows it already
+            midiClock.update (engine.clickFirstBpm(), true, engine.clickFirstBeat(), nowMs);
+        else
+        {
+            const double beat = tm.secondsToBeat (src.positionSecondsSmooth());
+            midiClock.update (sounding ? tm.bpmAtBeat (juce::jmax (0.0, beat)) : tm.initialBpm(), sounding, juce::jmax (0.0, beat), nowMs);
+        }
+        // the clock goes out when the audio is heard: our buffer later, minus the buffer of the app that follows it
+        if (auto* dev = deviceManager.getCurrentAudioDevice())
+            midiClock.setDelayMs ((dev->getCurrentBufferSizeSamples() - settings.midiClockReceiverBuffer) * 1000.0
+                                      / juce::jmax (8000.0, dev->getCurrentSampleRate())
+                                  + settings.midiClockOffsetMs);
     }
 
     if (! engine.isPlaying() && ! deckAudible())
@@ -950,6 +983,7 @@ void MainComponent::timerCallback()
     if (++autosaveTicks >= 30) // about once a second: save what changed (title, mixer, structure...)
     {
         autosaveTicks = 0;
+        logAudioHealth();
         syncCurrentSong();
         saveAppSettings();
     }
@@ -958,7 +992,15 @@ void MainComponent::timerCallback()
 
     const bool sounding = engine.isPlaying() || deckAudible();
     playButton.setIcon (sounding ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
-    playButton.setOn (sounding);
+    {
+        // click first: its button pulses on the beat; Play blinks while it waits for the downbeat
+        const bool cf = engine.isClickFirst();
+        const double ph = cf ? engine.clickFirstBeat() : 0.0;
+        const bool onBeat = cf && ph - std::floor (ph) < 0.2;
+        clickFirstButton.setOn (cf);
+        clickFirstButton.setOnColour (onBeat ? ui::col::accent.brighter (0.6f) : ui::col::accent);
+        playButton.setOn (sounding || (cf && engine.clickFirstArmed() && onBeat));
+    }
 
     const double t = engine.positionSeconds();
     const juce::String key = formatClock (t) + (engine.isPlaying() ? "|p" : "|s") + (engine.isFading() ? "|f" : "|n");
@@ -1012,6 +1054,17 @@ void MainComponent::addMidiClockMenu (juce::PopupMenu& m)
     sub.addSeparator();
     sub.addItem ("Spento", settings.midiClockOuts.size() > 0 || settings.midiClockVirtual, false,
                  [this] { settings.midiClockOuts.clear(); settings.midiClockVirtual = false; applyMidiClock(); saveAppSettings(); });
+    sub.addSeparator();
+    juce::PopupMenu fix;
+    for (int ms : { -20, -10, -5, 0, 5, 10, 20, 30 })
+        fix.addItem ((ms > 0 ? "+" : "") + juce::String (ms) + " ms" + (ms == 0 ? "  (auto)" : ms < 0 ? "  prima" : "  dopo"), true, settings.midiClockOffsetMs == ms,
+                     [this, ms] { settings.midiClockOffsetMs = ms; saveAppSettings(); });
+    sub.addSubMenu ("Correzione", fix);
+    juce::PopupMenu recv;
+    for (int b : { 32, 64, 128, 256, 512 })
+        recv.addItem (juce::String (b), true, settings.midiClockReceiverBuffer == b,
+                      [this, b] { settings.midiClockReceiverBuffer = b; saveAppSettings(); });
+    sub.addSubMenu ("Buffer di MainStage", recv);
     const auto open = midiClock.openNames();
     m.addSubMenu ("MIDI Clock" + (open.isEmpty() ? juce::String() : "  (" + open.joinIntoString (", ") + ")"), sub);
 }
@@ -1034,6 +1087,8 @@ void MainComponent::showMenu()
         pads.addItem (3, "Carica un file per questa canzone...");
         m.addSubMenu ("Pad", pads);
     }
+    m.addItem (51, "Ricollega file mancanti...");
+    m.addItem (52, "Mostra diagnosi audio");
     m.addSeparator();
     const bool hasSong = currentSongId.isNotEmpty() && ! engine.getSong().isEmpty();
     m.addItem (6, "Rianalizza griglia (click) e struttura (guida)", hasSong && analyzer == nullptr);
@@ -1073,6 +1128,8 @@ void MainComponent::showMenu()
             case 2: askEmptySong(); break;
             case 3: choosePad(); break;
             case 50: choosePadFolder(); break;
+            case 51: chooseRelinkFolder(); break;
+            case 52: diagnosisFile().create(); diagnosisFile().revealToUser(); break;
             case 4: showSettings(); break;
             case 5: showAudioSettings(); break;
             case 6:
@@ -1489,6 +1546,12 @@ void MainComponent::loadSongById (const juce::String& id)
     queuedSongId.clear();
     ++songSerial;
     transientStatus = result.ok ? juce::String() : result.message;
+    if (! result.ok)
+    {
+        logDiagnosis ("non caricata: " + juce::String (song.title) + " - " + result.message);
+        if (const int missing = countMissingFiles (song); missing > 0)
+            offerRelink (id, missing);
+    }
     engine.setClickEnabled (song.clickEnabledByDefault()); // multitracks carry their own click: opt in from the mixer (saved per song)
     afterSongLoaded (result.message, result.ok, song.isEmpty());
     timeline.setClickOnsets (clickOnsets.count (id) ? clickOnsets[id] : std::vector<double>());
@@ -1941,6 +2004,8 @@ void MainComponent::saveAppSettings()
     o->setProperty ("timelineHidden", settings.timelineHidden);
     o->setProperty ("midiClockOuts", settings.midiClockOuts.joinIntoString ("\n"));
     o->setProperty ("midiClockVirtual", settings.midiClockVirtual);
+    o->setProperty ("midiClockOffsetMs", settings.midiClockOffsetMs);
+    o->setProperty ("midiClockReceiverBuffer", settings.midiClockReceiverBuffer);
     o->setProperty ("lastBpm", settings.lastBpm);
     o->setProperty ("setlist", setlistPanel.currentSetlistId());
     o->setProperty ("song", currentSongId);
@@ -1997,6 +2062,8 @@ void MainComponent::loadAppSettings()
         settings.midiClockOuts = juce::StringArray::fromLines (get ("midiClockOuts", juce::String()).toString());
         settings.midiClockOuts.removeEmptyStrings();
         settings.midiClockVirtual = (bool) get ("midiClockVirtual", settings.midiClockVirtual);
+        settings.midiClockOffsetMs = (int) get ("midiClockOffsetMs", settings.midiClockOffsetMs);
+        settings.midiClockReceiverBuffer = (int) get ("midiClockReceiverBuffer", settings.midiClockReceiverBuffer);
         applyClickLevels();
         engine.setGuideChannel (settings.guideChannel);
         if (settings.guideKitFolder.isNotEmpty())
@@ -2996,4 +3063,187 @@ void MainComponent::showPadPanel()
         return;
     }
     padCallout = &juce::CallOutBox::launchAsynchronously (std::make_unique<PadPanel> (*this), padMoreButton.getScreenBounds(), nullptr);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files that moved: find them again by name in a folder the user picks
+// ---------------------------------------------------------------------------------------------
+
+juce::File MainComponent::resolveSongPath (const std::string& path) const
+{
+    const juce::String p (path);
+    return juce::File::isAbsolutePath (p) ? juce::File (p) : lastFolder.getChildFile (p);
+}
+
+int MainComponent::countMissingFiles (const pbc::Song& song) const
+{
+    int missing = 0;
+    auto copy = song;
+    copy.relinkFiles ([&] (const std::string& path)
+    {
+        if (! resolveSongPath (path).existsAsFile())
+            ++missing;
+        return std::string();
+    });
+    return missing;
+}
+
+void MainComponent::offerRelink (const juce::String& songId, int missing)
+{
+    const auto* ls = library.findSong (songId);
+    const juce::String title = ls != nullptr ? juce::String (ls->song.title) : juce::String();
+    auto options = juce::MessageBoxOptions()
+                       .withIconType (juce::MessageBoxIconType::WarningIcon)
+                       .withTitle ("File non trovati")
+                       .withMessage (juce::String (missing) + (missing == 1 ? " file di \"" : " file di \"") + title
+                                     + "\" non si trovano.\nForse sono su un disco non collegato o in una cartella spostata.\n\n"
+                                       "Scegli la cartella dove sono ora: Sequenze li ritrova per nome (anche per le altre canzoni).")
+                       .withButton ("Cerca cartella...")
+                       .withButton ("Annulla");
+    juce::AlertWindow::showAsync (options, [this] (int r) { if (r == 1) chooseRelinkFolder(); });
+}
+
+void MainComponent::chooseRelinkFolder()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Dove sono ora i file?", lastFolder);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this] (const juce::FileChooser& fc)
+    {
+        const auto folder = fc.getResult();
+        if (folder.isDirectory())
+            relinkFromFolder (folder);
+    });
+}
+
+void MainComponent::relinkFromFolder (const juce::File& folder)
+{
+    // every audio file under the folder, by name (several songs often have a "Click.wav")
+    std::map<juce::String, juce::Array<juce::File>> byName;
+    int scanned = 0;
+    for (const auto& entry : juce::RangedDirectoryIterator (folder, true, "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a;*.ogg", juce::File::findFiles))
+    {
+        byName[entry.getFile().getFileName().toLowerCase()].add (entry.getFile());
+        if (++scanned > 100000)
+            break;
+    }
+
+    // the best match: same name, and the most folder names in common going up (".../Song X/Click.wav")
+    auto find = [&] (const std::string& oldPath) -> std::string
+    {
+        if (resolveSongPath (oldPath).existsAsFile())
+            return {};
+        const juce::File old (juce::String (oldPath).replaceCharacter ('\\', '/'));
+        const auto it = byName.find (old.getFileName().toLowerCase());
+        if (it == byName.end())
+            return {};
+        const juce::File* best = nullptr;
+        int bestScore = -1;
+        bool tie = false;
+        for (const auto& f : it->second)
+        {
+            int score = 0;
+            auto a = old.getParentDirectory();
+            auto b = f.getParentDirectory();
+            while (score < 8 && a.getFileName().isNotEmpty() && a.getFileName().equalsIgnoreCase (b.getFileName()))
+            {
+                ++score;
+                a = a.getParentDirectory();
+                b = b.getParentDirectory();
+            }
+            if (score > bestScore) { best = &f; bestScore = score; tie = false; }
+            else if (score == bestScore) tie = true;
+        }
+        if (best == nullptr || (tie && it->second.size() > 1))
+            return {}; // not sure which one: leave it
+        return best->getFullPathName().toStdString();
+    };
+
+    syncCurrentSong();
+    int files = 0, songs = 0, still = 0;
+    std::vector<std::pair<juce::String, pbc::Song>> changed;
+    for (const auto& ls : library.songs())
+    {
+        auto song = ls.song;
+        const int n = song.relinkFiles (find);
+        if (n > 0)
+        {
+            files += n;
+            ++songs;
+            changed.emplace_back (ls.id, song);
+        }
+        still += countMissingFiles (song);
+    }
+    for (const auto& [id, song] : changed)
+        library.updateSong (id, song);
+    setlistPanel.refresh();
+
+    transientStatus = files == 0 ? juce::String ("Nessun file ritrovato in questa cartella")
+                                 : "Ritrovati " + juce::String (files) + " file in " + juce::String (songs)
+                                       + (songs == 1 ? " canzone" : " canzoni")
+                                       + (still > 0 ? " - ne mancano ancora " + juce::String (still) : juce::String());
+
+    // the current song again, with its files
+    if (currentSongId.isNotEmpty() && ! engine.isPlaying())
+    {
+        const bool touched = std::any_of (changed.begin(), changed.end(), [&] (const auto& c) { return c.first == currentSongId; });
+        if (touched)
+        {
+            const auto id = currentSongId;
+            const auto message = transientStatus;
+            currentSongId.clear();
+            loadSongById (id);
+            transientStatus = message;
+        }
+    }
+    repaint();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnosis: audio dropouts and CPU, written to a text file (to look at after a service)
+// ---------------------------------------------------------------------------------------------
+
+juce::File MainComponent::diagnosisFile()
+{
+    return Library::appDataFolder().getChildFile ("diagnosi.txt");
+}
+
+void MainComponent::logDiagnosis (const juce::String& line)
+{
+    auto f = diagnosisFile();
+    if (f.getSize() > 2 * 1024 * 1024) // keep it small
+        f.replaceWithText ("");
+    f.appendText (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M:%S") + "  " + line + "\n");
+}
+
+void MainComponent::logAudioHealth()
+{
+    auto* dev = deviceManager.getCurrentAudioDevice();
+    if (dev == nullptr)
+        return;
+    const bool sounding = engine.isPlaying() || deckAudible() || engine.isClickFirst();
+    const int xruns = dev->getXRunCount();
+    const double cpu = deviceManager.getCpuUsage();
+    const juce::String setup = dev->getName() + " " + juce::String (dev->getCurrentSampleRate(), 0) + " Hz, buffer "
+                               + juce::String (dev->getCurrentBufferSizeSamples());
+    if (setup != lastDiagSetup)
+    {
+        lastDiagSetup = setup;
+        logDiagnosis ("scheda: " + setup + ", latenza uscita " + juce::String (dev->getOutputLatencyInSamples()) + " campioni");
+    }
+    const juce::String song = currentSongId.isNotEmpty() ? juce::String (engine.getSong().title) : juce::String ("-");
+    if (xruns > lastXruns && lastXruns >= 0)
+    {
+        logDiagnosis ("INTERRUZIONE AUDIO x" + juce::String (xruns - lastXruns) + "  cpu " + juce::String (juce::roundToInt (cpu * 100)) + "%  "
+                      + (sounding ? "in play: " : "fermo: ") + song);
+        if (sounding)
+            transientStatus = "Interruzione audio (" + juce::String (xruns) + "): se si ripete, buffer piu' grande";
+    }
+    else if (sounding && cpu > 0.75)
+        logDiagnosis ("cpu alta " + juce::String (juce::roundToInt (cpu * 100)) + "%  " + song);
+    lastXruns = xruns;
+    if (sounding != diagWasSounding)
+    {
+        diagWasSounding = sounding;
+        logDiagnosis ((sounding ? "play: " : "stop: ") + song + "  cpu " + juce::String (juce::roundToInt (cpu * 100)) + "%");
+    }
 }

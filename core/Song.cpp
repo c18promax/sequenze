@@ -465,4 +465,29 @@ double guessLoopBpm (double seconds, double songBpm, const std::string& name, in
     }
     return best > 0.0 ? best : songBpm;
 }
+int Song::relinkFiles (const std::function<std::string (const std::string&)>& fix)
+{
+    int changed = 0;
+    auto one = [&] (std::string& path)
+    {
+        if (path.empty())
+            return;
+        auto now = fix (path);
+        if (! now.empty() && now != path)
+        {
+            path = now;
+            ++changed;
+        }
+    };
+    for (auto& t : tracks)
+        one (t.file);
+    for (auto& v : versions)
+        if (! v.generated) // rendered by the app: made again when missing
+            for (auto& f : v.files)
+                one (f);
+    for (auto& l : loopLanes)
+        one (l.file);
+    one (padFile);
+    return changed;
+}
 } // namespace pbc
