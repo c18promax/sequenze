@@ -145,6 +145,8 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
         appliedMaster = -1.0f;
         prepared = true;
     }
+    songBaseFolder = baseFolder;
+    analyseSongClick(); // which beats already have the song's own click (background)
     return { true, stems.empty() ? juce::String ("canzone vuota (click e pad)")
                                  : juce::String ((int) stems.size()) + " tracce caricate" };
 }
@@ -278,6 +280,8 @@ void AudioEngine::locateBlock (int blockIndex)
 void AudioEngine::publishTempo()
 {
     auto t = std::make_shared<pbc::TempoMap> (song.tempo);
+    if (songHasClick.load())
+        analyseSongClick(); // the beats moved: find the song's click on the new grid
     if (audioTempo != nullptr) oldTempos.push_back (audioTempo);
     if (oldTempos.size() > 16) oldTempos.erase (oldTempos.begin()); // long out of use by the audio thread
     audioTempo = t;
@@ -1412,13 +1416,75 @@ AudioEngine::LoadResult AudioEngine::loadPad (const juce::File& file)
     return { true, "Pad caricato: " + file.getFileName() };
 }
 
-void AudioEngine::loadPadAsync (const juce::File& file)
+juce::ThreadPool& AudioEngine::backgroundPool()
 {
     if (padPool == nullptr)
-        padPool = std::make_unique<juce::ThreadPool> (juce::ThreadPoolOptions{}.withThreadName ("Pad loader").withNumberOfThreads (1));
+        padPool = std::make_unique<juce::ThreadPool> (juce::ThreadPoolOptions{}.withThreadName ("Sequenze background").withNumberOfThreads (1));
+    return *padPool;
+}
+
+void AudioEngine::analyseSongClick()
+{
+    // message thread: which beats have a click on the song's Click track (read in the background)
+    const int request = ++clickMaskRequest;
+    clickMaskPtr = nullptr;
+    songHasClick = false;
+    juce::File file;
+    for (const auto& t : song.tracks)
+        if (t.role == (int) pbc::TrackRole::Click && t.active)
+        {
+            const juce::String p (t.file);
+            file = juce::File::isAbsolutePath (p) ? juce::File (p) : songBaseFolder.getChildFile (p);
+            break;
+        }
+    if (! file.existsAsFile())
+        return;
+    songHasClick = true;
+    const pbc::TempoMap tempo = song.tempo;
+    backgroundPool().addJob ([this, file, tempo, request]
+    {
+        if (clickMaskRequest.load() != request)
+            return;
+        std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
+        if (reader == nullptr)
+            return;
+        const double frameSeconds = 0.005;
+        const int frame = juce::jmax (1, (int) std::lround (reader->sampleRate * frameSeconds));
+        std::vector<float> peaks;
+        peaks.reserve ((size_t) (reader->lengthInSamples / frame + 1));
+        const int channels = juce::jmin (2, (int) reader->numChannels);
+        juce::AudioBuffer<float> buf (channels, frame * 400);
+        for (juce::int64 pos = 0; pos < reader->lengthInSamples; pos += buf.getNumSamples())
+        {
+            if (clickMaskRequest.load() != request)
+                return; // another song meanwhile
+            const int n = (int) juce::jmin ((juce::int64) buf.getNumSamples(), reader->lengthInSamples - pos);
+            reader->read (&buf, 0, n, pos, true, channels > 1);
+            for (int f = 0; f < n; f += frame)
+            {
+                const int len = juce::jmin (frame, n - f);
+                float pk = 0.0f;
+                for (int ch = 0; ch < channels; ++ch)
+                    pk = juce::jmax (pk, buf.getMagnitude (ch, f, len));
+                peaks.push_back (pk);
+            }
+        }
+        auto mask = std::make_shared<pbc::ClickMask> (pbc::detectClickBeats (peaks, (double) frame / reader->sampleRate, tempo));
+        const std::lock_guard<std::mutex> l (clickMaskLock);
+        if (clickMaskRequest.load() != request)
+            return;
+        if (clickMasks.size() > 6)
+            clickMasks.erase (clickMasks.begin(), clickMasks.end() - 3);
+        clickMasks.push_back (mask);
+        clickMaskPtr = mask.get();
+    });
+}
+
+void AudioEngine::loadPadAsync (const juce::File& file)
+{
     const int request = ++padRequest;
     const double rate = sampleRate;
-    padPool->addJob ([this, file, request, rate]
+    backgroundPool().addJob ([this, file, request, rate]
     {
         if (padRequest.load() != request)
             return; // a newer request is queued
@@ -1898,6 +1964,7 @@ void AudioEngine::copySettingsFrom (const AudioEngine& o)
     clickSixteenth = o.clickSixteenth.load();
     clickSound = o.clickSound.load();
     clickAccentOn = o.clickAccentOn.load();
+    clickAuto = o.clickAuto.load();
     clickChannel = o.clickChannel.load();
     clickGain = o.clickGain.load();
     guideGain = o.guideGain.load();
@@ -2077,7 +2144,10 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
         }
         keepMax (masterPeak, mp);
 
-        if (clickOn.load())
+        // the song's own click wins: the app's click only on the beats where it is silent
+        const bool masked = clickAuto.load() && songHasClick.load();
+        const auto* mask = masked ? clickMaskPtr.load() : nullptr;
+        if (clickOn.load() && (! masked || mask != nullptr))
         {
             pbc::ClickSettings cs;
             cs.accent = clickAccent.load();
@@ -2086,6 +2156,7 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
             cs.sixteenth = clickSixteenth.load();
             cs.sound = clickSound.load();
             cs.accentOn = clickAccentOn.load();
+            cs.mask = mask;
 
             juce::FloatVectorOperations::clear (clickScratch.data(), chunk);
             if (const auto* tm = audioTempoPtr.load())

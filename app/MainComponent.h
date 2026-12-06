@@ -22,6 +22,7 @@ struct AppSettings
     float clickAccent = 1.0f, clickQuarter = 0.7f, clickEighth = 0.0f, clickSixteenth = 0.0f;
     int clickSubdivision = 0; // 0 = 1/4, 1 = 1/8, 2 = 1/16 ("..." on the click strip)
     int clickSound = 6;       // pbc::ClickSound (6 = Base, the recorded click)
+    bool clickAuto = true;    // the app's click only where the song's own click is silent
     bool clickAccentOn = true;
     bool timelineHidden = false; // only the arrangement bar (big) and the mixer
     juce::StringArray midiClockOuts; // MIDI outputs that get the clock (identifiers)

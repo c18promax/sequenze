@@ -1310,6 +1310,46 @@ int main()
         CHECK (worst < 6.0); // no drift, no burst on the jump
     }
 
+    // ---- 23. the song's own click: the app's click is silent where it plays, back where it stops ------
+    {
+        const auto songClick = dir.getChildFile ("songclick.wav");
+        // clicks on every beat for the first 4 s (2 bars at 120), then nothing
+        writeWav (songClick, 8.0, [] (double t)
+        {
+            const double inBeat = std::fmod (t, 0.5);
+            return (t < 4.0 && inBeat < 0.01) ? 0.8f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1500.0 * t) : 0.0f;
+        });
+        auto song = makeSong ({ songClick }, { 0 });
+        song.tracks[0].role = (int) pbc::TrackRole::Click;
+        CHECK (song.clickEnabledByDefault());
+        AudioEngine e (dm);
+        e.loadSong (song, dir);
+        e.audioDeviceAboutToStart (&device);
+        e.setClickLevels (1.0f, 0.7f, 0.0f, 0.0f);
+        e.setClickChannel (5);
+        e.setClickEnabled (true);
+        for (int i = 0; i < 200 && ! e.clickMaskReady(); ++i) pump (10);
+        CHECK (e.clickMaskReady());
+        e.play();
+        Capture c;
+        render (e, c, 7.5);
+        auto peak = [&] (double from, double to) { double p = 0; for (size_t i = (size_t) (from * sr); i < (size_t) (to * sr); ++i) p = std::max (p, (double) std::abs (c.ch[5][i])); return p; };
+        const double during = peak (0.0, 3.9), after = peak (4.4, 7.4);
+        std::printf ("app click: %.3f while the song's click plays, %.3f after it stops\n", during, after);
+        CHECK (during < 1.0e-6);
+        CHECK (after > 0.3);
+        // the option off: the app's click everywhere
+        e.setClickAuto (false);
+        e.stop();
+        e.play();
+        Capture c2;
+        render (e, c2, 2.0);
+        double p2 = 0; for (size_t i = 0; i < c2.size(); ++i) p2 = std::max (p2, (double) std::abs (c2.ch[5][i]));
+        CHECK (p2 > 0.3);
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
     dir.deleteRecursively();
     if (failures == 0) std::printf ("Engine tests passed.\n");
     else std::printf ("%d engine check(s) failed.\n", failures);

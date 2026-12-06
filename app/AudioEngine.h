@@ -192,6 +192,9 @@ public:
     void setClick (bool enabled, float accent, float quarter, float eighth, float sixteenth, int outputChannel);
     void setClickChannel (int outputChannel) { clickChannel = juce::jmax (0, outputChannel); }
     void setClickEnabled (bool on) { clickOn = on; }
+    // the app's click only where the multitrack's Click track is silent (analysed in the background on load)
+    void setClickAuto (bool on) { clickAuto = on; }
+    bool clickMaskReady() const { return clickMaskPtr.load() != nullptr; }
     // Click first: the click alone at the tempo where the song starts, so the band can begin before the
     // sequence. armClickFirstStart() then starts the sequence on the next downbeat of that click.
     void startClickFirst();
@@ -459,6 +462,15 @@ private:
     std::atomic<int> padPair { 0 };
     std::atomic<float> padPeak { 0.0f };
     std::vector<float> padL, padR;
+    // the song's own click (ClickMask)
+    std::atomic<bool> clickAuto { true }, songHasClick { false };
+    juce::File songBaseFolder;
+    std::atomic<const pbc::ClickMask*> clickMaskPtr { nullptr };
+    std::atomic<int> clickMaskRequest { 0 };
+    std::mutex clickMaskLock;
+    std::vector<std::shared_ptr<pbc::ClickMask>> clickMasks; // kept: the audio thread may still read one
+    void analyseSongClick();
+    juce::ThreadPool& backgroundPool();
     // click first
     std::atomic<bool> prerollOn { false }, prerollArm { false };
     std::atomic<int64_t> prerollPos { 0 };

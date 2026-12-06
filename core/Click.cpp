@@ -127,11 +127,57 @@ void ClickGenerator::render (const TempoMap& tempo, const ClickSettings& s, doub
 
         if (gain <= 0.0f)
             continue;
+        if (s.mask != nullptr && s.mask->covers ((int64_t) std::floor (beat + 1e-9)))
+            continue; // the song plays its own click on this beat
 
         const int64_t from = std::max (clickStart, startSample);
         const int64_t to = std::min (clickStart + clickLength, endSample);
         for (int64_t i = from; i < to; ++i)
             out[i - startSample] += static_cast<float> (gain * voice (s.sound, level, i - clickStart, sampleRate));
     }
+}
+ClickMask detectClickBeats (const std::vector<float>& framePeaks, double frameSeconds, const TempoMap& tempo)
+{
+    ClickMask m;
+    if (framePeaks.empty() || frameSeconds <= 0.0)
+        return m;
+    const float loudest = *std::max_element (framePeaks.begin(), framePeaks.end());
+    if (loudest < 1.0e-4f)
+        return m; // a silent click track: the app's click plays everywhere
+    const float threshold = loudest * 0.12f; // about -18 dB under the loudest hit
+
+    const double length = (double) framePeaks.size() * frameSeconds;
+    const auto first = (int64_t) std::floor (tempo.secondsToBeat (0.0));
+    const auto last = (int64_t) std::ceil (tempo.secondsToBeat (length));
+    m.firstBeat = first;
+    m.on.assign ((size_t) std::max<int64_t> (0, last - first + 1), 0);
+
+    auto loudIn = [&] (double from, double to)
+    {
+        const auto a = (int64_t) std::max (0.0, std::floor (from / frameSeconds));
+        const auto b = (int64_t) std::min ((double) framePeaks.size(), std::ceil (to / frameSeconds));
+        for (int64_t i = a; i < b; ++i)
+            if (framePeaks[(size_t) i] >= threshold)
+                return true;
+        return false;
+    };
+    for (int64_t b = first; b <= last; ++b)
+    {
+        const double t = tempo.beatToSeconds ((double) b);
+        if (loudIn (t - 0.035, t + 0.035)) // a hit on this beat (hits between beats are 8ths, not counted alone)
+            m.on[(size_t) (b - first)] = 1;
+    }
+    // a song click playing half notes or with a beat left out: fill holes of up to 2 beats
+    for (size_t i = 0; i < m.on.size(); ++i)
+    {
+        if (m.on[i] != 0)
+            continue;
+        size_t j = i;
+        while (j < m.on.size() && m.on[j] == 0) ++j;
+        if (i > 0 && j < m.on.size() && j - i <= 2)
+            for (size_t k = i; k < j; ++k) m.on[k] = 1;
+        i = j;
+    }
+    return m;
 }
 } // namespace pbc

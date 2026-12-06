@@ -1072,9 +1072,43 @@ static void testBaseClick()
     CHECK (std::string (clickSoundName (ClickBase)) == "Base");
 }
 
+static void testClickMask()
+{
+    // a song click on bars 1-4 (4/4, 120 BPM), silence, then again on bar 7; the frames are 5 ms
+    TempoMap tm (120.0, { 4, 4 }, 0.0);
+    const double fs = 0.005;
+    std::vector<float> peaks ((size_t) (16.0 / fs), 0.0f);
+    auto hit = [&] (double t) { peaks[(size_t) (t / fs)] = 0.8f; };
+    for (int b = 0; b < 16; ++b) hit (b * 0.5);          // bars 1-4
+    for (int b = 24; b < 28; ++b) hit (b * 0.5 + 0.004); // bar 7, 4 ms late
+    peaks[(size_t) (6.0 / fs)] = 0.8f;                   // a hole of 2 beats in bars 1-4 is filled...
+    peaks[(size_t) (6.5 / fs)] = 0.0f;
+    peaks[(size_t) (7.0 / fs)] = 0.0f;
+    const auto m = detectClickBeats (peaks, fs, tm);
+    for (int b = 0; b < 16; ++b) CHECK (m.covers (b));   // ...so all of bars 1-4 are covered
+    for (int b = 16; b < 24; ++b) CHECK (! m.covers (b)); // bars 5-6: the app's click plays
+    for (int b = 24; b < 28; ++b) CHECK (m.covers (b));
+    CHECK (! m.covers (40));
+
+    // rendering with the mask: nothing on covered beats, the click on the others
+    ClickSettings s;
+    s.mask = &m;
+    std::vector<float> out (48000 * 16, 0.0f);
+    ClickGenerator::render (tm, s, 48000.0, 0, out.data(), (int) out.size());
+    auto peakAt = [&] (double t) { float p = 0; for (int i = 0; i < 1000; ++i) p = std::max (p, std::abs (out[(size_t) (t * 48000) + i])); return p; };
+    CHECK (peakAt (1.0) < 1.0e-6f);
+    CHECK (peakAt (8.5) > 0.3f);
+    CHECK (peakAt (12.0) < 1.0e-6f);
+
+    // a silent click track: no mask at all
+    std::vector<float> silent (1000, 0.0f);
+    CHECK (detectClickBeats (silent, fs, tm).on.empty());
+}
+
 int main()
 {
     testPadNames();
+    testClickMask();
     testBaseClick();
     testClickSounds();
     testEmptySongEditing();

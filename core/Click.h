@@ -1,6 +1,7 @@
 #pragma once
 #include "TempoMap.h"
 #include <cstdint>
+#include <vector>
 
 namespace pbc
 {
@@ -14,7 +15,24 @@ struct ClickSettings
     float sixteenth = 0.0f;
     int sound = 6;          // ClickSound (ClickBase)
     bool accentOn = true;   // false: the first beat sounds like the others
+    const struct ClickMask* mask = nullptr; // beats where the multitrack has its own click: silent here
 };
+
+// Which beats of a multitrack already have a click on its Click track (1 = yes). The app's click stays
+// silent on those beats and plays where the song's click stops (free endings, parts without click).
+struct ClickMask
+{
+    int64_t firstBeat = 0;            // beat number of on[0] (can be negative: before bar 1)
+    std::vector<uint8_t> on;
+    bool covers (int64_t beat) const
+    {
+        const int64_t i = beat - firstBeat;
+        return i >= 0 && i < (int64_t) on.size() && on[(size_t) i] != 0;
+    }
+};
+
+// framePeaks: the loudest sample of the click track in frames of frameSeconds each.
+ClickMask detectClickBeats (const std::vector<float>& framePeaks, double frameSeconds, const TempoMap& tempo);
 
 // ClickBase is last so saved settings keep their meaning; it is the default and listed first.
 enum ClickSound : int { ClickBeep = 0, ClickWoodblock, ClickCowbell, ClickSticks, ClickHiHat, ClickDigital, ClickBase, clickSoundCount };

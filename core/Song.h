@@ -99,7 +99,16 @@ public:
     float clickGainDb = 0.0f, guideGainDb = 0.0f, padGainDb = -3.0f;
     int clickOn = -1;            // -1: default (on for empty songs, off for multitracks with their own click)
     bool guideMuted = false, padMuted = false;
-    bool clickEnabledByDefault() const { return clickOn >= 0 ? clickOn == 1 : isEmpty(); }
+    // the app's click: on by default in empty songs, and in multitracks with a Click track (it then plays only
+    // where that track has no click: see ClickMask); multitracks without a Click track: opt in from the mixer
+    bool clickEnabledByDefault() const { return clickOn >= 0 ? clickOn == 1 : (isEmpty() || hasClickTrack()); }
+    bool hasClickTrack() const
+    {
+        for (const auto& t : tracks)
+            if (t.role == 1 && t.active) // TrackRole::Click
+                return true;
+        return false;
+    }
     bool originalGuideInArrangements = false; // multitracks: keep the song's own guide in arrangements
     // pad by key (from the pad folder): 0 = the default sound, -1 = no pad, n = sound n
     int padSound = 0;

@@ -2002,6 +2002,7 @@ void MainComponent::saveAppSettings()
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
     o->setProperty ("clickSound", settings.clickSound);
     o->setProperty ("clickBaseChosen", true);
+    o->setProperty ("clickAuto", settings.clickAuto);
     o->setProperty ("clickAccentOn", settings.clickAccentOn);
     o->setProperty ("timelineHidden", settings.timelineHidden);
     o->setProperty ("midiClockOuts", settings.midiClockOuts.joinIntoString ("\n"));
@@ -2059,6 +2060,7 @@ void MainComponent::loadAppSettings()
         settings.guideChannel = (int) get ("guideChannel", settings.guideChannel);
         settings.clickSubdivision = juce::jlimit (0, 2, (int) get ("clickSubdivision", settings.clickSubdivision));
         settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
+        settings.clickAuto = (bool) get ("clickAuto", settings.clickAuto);
         if (! (bool) get ("clickBaseChosen", false))
             settings.clickSound = pbc::ClickBase; // the recorded click is the sound to start from (once: then it is your choice)
         settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
@@ -2614,6 +2616,7 @@ void MainComponent::applyClickLevels()
     const float sixteenth = sub >= 2 ? (settings.clickSixteenth > 0.0f ? settings.clickSixteenth : 0.35f) : 0.0f;
     engine.setClickLevels (settings.clickAccent, settings.clickQuarter, eighth, sixteenth);
     engine.setClickSound (settings.clickSound);
+    engine.setClickAuto (settings.clickAuto);
     engine.setClickAccentOn (settings.clickAccentOn);
 }
 
@@ -2627,6 +2630,7 @@ void MainComponent::showClickOptions (juce::Component& target)
     m.addSectionHeader ("CLICK");
     m.addSubMenu ("Suono: " + juce::String (pbc::clickSoundName (settings.clickSound)), sounds);
     m.addItem (2, "Accento sul primo battito", true, settings.clickAccentOn);
+    m.addItem (3, "Tace dove suona il click della base", true, settings.clickAuto);
     m.addSeparator();
     m.addSectionHeader ("SUDDIVISIONE");
     m.addItem (20, "1/4", true, settings.clickSubdivision == 0);
@@ -2640,6 +2644,7 @@ void MainComponent::showClickOptions (juce::Component& target)
         auto& st = safe->settings;
         if (r >= 10 && r < 10 + pbc::clickSoundCount) st.clickSound = r - 10;
         else if (r == 2) st.clickAccentOn = ! st.clickAccentOn;
+        else if (r == 3) st.clickAuto = ! st.clickAuto;
         else if (r >= 20 && r <= 22) st.clickSubdivision = r - 20;
         safe->applyClickLevels();
         safe->saveAppSettings();
