@@ -1002,6 +1002,9 @@ int main()
         arr.blocks = { s2.sections[0].id, s2.sections[2].id, s2.sections[2].id };
         e.arrangementChanged (0);
         e.housekeeping();
+        CHECK (! e.generatedGuideActive());                    // an arrangement alone does not switch it on
+        e.setOriginalGuideInArrangements (false);              // "Generata" chosen for this song
+        e.housekeeping();
         CHECK (e.generatedGuideActive());
         pump (300);
         e.play();

@@ -109,7 +109,7 @@ public:
                 return true;
         return false;
     }
-    bool originalGuideInArrangements = false; // multitracks: keep the song's own guide in arrangements
+    bool originalGuideInArrangements = true; // multitracks: the song's own guide also in arrangements (the generated one only if chosen)
     // pad by key (from the pad folder): 0 = the default sound, -1 = no pad, n = sound n
     int padSound = 0;
     std::string padFile;         // a file chosen by hand for this song (wins over the folder)

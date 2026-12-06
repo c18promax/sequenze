@@ -155,7 +155,7 @@ juce::var Library::songToVar (const pbc::Song& s)
     set (o, "activeArrangement", s.activeArrangement);
     set (o, "nextSectionId", s.nextSectionId);
     set (o, "generatedGuide", s.generatedGuide);
-    set (o, "originalGuideInArrangements", s.originalGuideInArrangements);
+    set (o, "guideInArrangements", juce::String (s.originalGuideInArrangements ? "base" : "generata"));
     set (o, "clickGainDb", s.clickGainDb);
     set (o, "clickOn", s.clickOn);
     set (o, "guideGainDb", s.guideGainDb);
@@ -272,7 +272,9 @@ pbc::Song Library::songFromVar (const juce::var& o)
     s.activeArrangement = inum (o, "activeArrangement", -1);
     s.nextSectionId = inum (o, "nextSectionId", 1);
     s.generatedGuide = bval (o, "generatedGuide", false);
-    s.originalGuideInArrangements = bval (o, "originalGuideInArrangements", false);
+    // the song's own guide unless the generated one was chosen (the old key defaulted to the generated
+    // guide without asking: it is not read any more)
+    s.originalGuideInArrangements = o["guideInArrangements"].toString() != "generata";
     s.clickGainDb = (float) num (o, "clickGainDb", 0.0);
     s.clickOn = inum (o, "clickOn", -1);
     s.guideGainDb = (float) num (o, "guideGainDb", 0.0);

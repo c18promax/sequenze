@@ -123,8 +123,9 @@ public:
     juce::File guideKitFolder() const { return guideKitDir; }
     void setGeneratedGuide (bool on);                       // per song (saved with it)
     void setOriginalGuideInArrangements (bool on);          // per song: the base's guide also in arrangements
-    // On in empty songs (or when chosen for a song), and in every arrangement of a multitrack: there the
-    // original guide track is muted and the guide is rebuilt from the kit in the order of the arrangement.
+    // On in empty songs (or when chosen for a song), and in the arrangements of a multitrack only when
+    // "Generata" was chosen for it: then the original guide track is muted and the guide is rebuilt from
+    // the kit in the order of the arrangement. Otherwise the song's own guide plays (joins fixed).
     bool generatedGuideActive() const
     {
         return hasGuideKit() && (song.generatedGuide || song.isEmpty()
