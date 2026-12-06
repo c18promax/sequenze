@@ -567,19 +567,19 @@ void MainComponent::resized()
     if (hidden)
     {
         // no timeline: big blocks to tap, and the rest to the mixer (taller faders)
-        sectionBar.setBounds (r.removeFromTop (juce::jlimit (SectionBar::preferredHeight, 150, r.getHeight() / 4)));
+        sectionBar.setBounds (r.removeFromTop (juce::jlimit (SectionBar::preferredHeight, 150, r.getHeight() / 4)).reduced (gutter, 0));
         // the timeline folded to one thin row: only its toggle, where the ruler's corner was
         const auto row = r.removeFromTop (TimelineComponent::rulerH);
-        timelineButton.setBounds (row.withWidth (TimelineComponent::headerW).reduced (6, 2));
+        timelineButton.setBounds (row.withWidth (TimelineComponent::headerW).reduced (gutter, 2));
         mixer.setBounds (r);
     }
     else
     {
-        sectionBar.setBounds (r.removeFromTop (SectionBar::preferredHeight));
+        sectionBar.setBounds (r.removeFromTop (SectionBar::preferredHeight).reduced (gutter, 0));
         mixer.setBounds (r.removeFromBottom (MixerComponent::preferredHeight));
         timeline.setBounds (r);
         // the toggle in the corner of the ruler (instead of the "BATTUTE" label)
-        timelineButton.setBounds (timeline.getX() + 6, timeline.getY() + 2, TimelineComponent::headerW - 12, TimelineComponent::rulerH - 4);
+        timelineButton.setBounds (timeline.getX() + gutter, timeline.getY() + 2, TimelineComponent::headerW - 2 * gutter, TimelineComponent::rulerH - 4);
     }
     timelineButton.toFront (false);
 }
@@ -608,10 +608,11 @@ void MainComponent::paint (juce::Graphics& g)
     const auto bpm = song.tempo.initialBpm();
     const juce::String bpmText = std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String ((int) std::lround (bpm))
                                                                          : juce::String (bpm, 1);
+    // the tempo in a box like the clock next to it (same height, same corners)
+    g.setColour (draggingBpm ? ui::col::panelHi.brighter (0.15f) : ui::col::panelHi);
+    g.fillRoundedRectangle (bpmArea().toFloat(), 8.0f);
     if (bpmEditable()) // empty song: drag up/down or double click to change it
     {
-        g.setColour (draggingBpm ? ui::col::panelHi.brighter (0.15f) : ui::col::panelHi);
-        g.fillRoundedRectangle (bpmArea().toFloat(), 8.0f);
         g.setColour (ui::col::textFaint);
         const float ax = (float) bpmArea().getRight() - 9.0f;
         juce::Path up, dn;
@@ -622,13 +623,13 @@ void MainComponent::paint (juce::Graphics& g)
     }
     g.setColour (ui::col::text);
     g.setFont (ui::font (24.0f, true));
-    g.drawText (bpmText, 12, 12, 78, 30, juce::Justification::centred, false);
+    g.drawText (bpmText, 12, 12, 80, 30, juce::Justification::centred, false);
     g.setColour (ui::col::line);
-    g.fillRect (26, 43, 50, 1);
+    g.fillRect (27, 43, 50, 1);
     g.setColour (ui::col::textDim);
     g.setFont (ui::font (14.0f, true));
     g.drawText (juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator),
-                12, 47, 78, 20, juce::Justification::centred, false);
+                12, 47, 80, 20, juce::Justification::centred, false);
 
     // clock block
     const double bar = song.tempo.secondsToBar (t);
@@ -638,15 +639,15 @@ void MainComponent::paint (juce::Graphics& g)
     const double startSec = song.sections.empty() ? 0.0 : song.tempo.barToSeconds (song.sections.front().startBar);
 
     g.setColour (ui::col::panelHi);
-    g.fillRoundedRectangle (104.0f, 10.0f, 214.0f, 60.0f, 8.0f);
+    g.fillRoundedRectangle (100.0f, 10.0f, 218.0f, 60.0f, 8.0f); // 8 px after the tempo box
     g.setColour (ui::col::text);
     g.setFont (ui::mono (30.0f));
-    g.drawText (formatClock (t), 112, 12, 200, 34, juce::Justification::centredLeft, false);
+    g.drawText (formatClock (t), 112, 12, 200, 34, juce::Justification::centredLeft, false); // text 12 px in, like the title rows
     g.setColour (ui::col::textDim);
     g.setFont (ui::mono (11.5f));
     g.drawText ("BAR " + juce::String (barInt + 1) + "." + juce::String (beat)
                     + (total > 0.0 ? "   -" + formatShort (engine.remainingSeconds()) : juce::String()),
-                114, 47, 196, 16, juce::Justification::centredLeft, false);
+                112, 47, 198, 16, juce::Justification::centredLeft, false);
     juce::ignoreUnused (startSec);
 
     // title block

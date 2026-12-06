@@ -117,7 +117,8 @@ public:
     static juce::File transposeCacheFolder();
 
 private:
-    static juce::Rectangle<int> bpmArea() { return { 12, 10, 78, 60 }; }
+    static juce::Rectangle<int> bpmArea() { return { 12, 10, 80, 60 }; }
+    static constexpr int gutter = 8; // the same margin left and right of every row
     bool bpmEditable() const { return engine.getSong().isEmpty() && engine.getSong().sections.size() > 0; }
     bool draggingBpm = false;
     double bpmDragStart = 0.0, bpmDragValue = 0.0;

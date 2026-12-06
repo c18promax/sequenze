@@ -86,7 +86,7 @@ void MixerStrip::paint (juce::Graphics& g)
     g.setColour (ui::col::text);
     g.setFont (ui::mono (11.0f));
     {
-        const auto box = juce::Rectangle<float> (6.0f, 3.0f, (float) getWidth() - (moreButton != nullptr ? 36.0f : 12.0f), 18.0f);
+        const auto box = juce::Rectangle<float> (6.0f, 3.0f, (float) getWidth() - 12.0f, 18.0f); // the same in every strip
         g.setColour (juce::Colour (0xff121316));
         g.fillRoundedRectangle (box, 4.0f);
         g.setColour (ui::col::text);
@@ -144,7 +144,7 @@ void MixerStrip::resized()
     // the same rows in every strip: value, fader + meter, mute/solo, output, name
     auto r = getLocalBounds().reduced (4, 0);
     if (moreButton != nullptr)
-        moreButton->setBounds (getWidth() - 26, 3, 22, 16);
+        moreButton->setBounds (getWidth() - 24, getHeight() - nameRowsH + 2, 20, 14); // next to the name: the values stay aligned
     r.removeFromTop (26);
     r.removeFromBottom (nameRowsH);
 
