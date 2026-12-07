@@ -194,15 +194,22 @@ public:
         if (icon == Icon::TriDown || icon == Icon::TriRight)
         {
             // a filled triangle like the Finder's folders: down = open, right = closed
-            const float tx = r.getX() + 13.0f, ty = r.getCentreY(), t = 4.5f;
+            // alone: in the middle of the button; with text: triangle and text centred together
+            const float t = 4.5f;
+            const auto f = font (fontSize, true);
+            const float textW = text.isEmpty() ? 0.0f : juce::GlyphArrangement::getStringWidth (f, text);
+            const float groupW = t * 2.0f + (text.isEmpty() ? 0.0f : 8.0f + textW);
+            const float left = r.getCentreX() - groupW * 0.5f;
+            const float tx = left + t, ty = r.getCentreY() - (text.isEmpty() ? t * 0.1f : 0.0f);
             juce::Path tri;
             if (icon == Icon::TriDown) tri.addTriangle (tx - t, ty - t * 0.6f, tx + t, ty - t * 0.6f, tx, ty + t * 0.8f);
             else                       tri.addTriangle (tx - t * 0.6f, ty - t, tx - t * 0.6f, ty + t, tx + t * 0.8f, ty);
             g.fillPath (tri);
             if (text.isNotEmpty())
             {
-                g.setFont (font (fontSize, true));
-                g.drawText (text, getLocalBounds().withTrimmedLeft (22), juce::Justification::centred, false);
+                g.setFont (f);
+                g.drawText (text, juce::Rectangle<float> (left + t * 2.0f + 8.0f, r.getY(), textW + 4.0f, r.getHeight()),
+                            juce::Justification::centredLeft, false);
             }
             return;
         }

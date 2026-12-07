@@ -147,7 +147,7 @@ void MixerStrip::resized()
     // the same rows in every strip: value, fader + meter, mute/solo, output, name
     auto r = getLocalBounds().reduced (4, 0);
     if (moreButton != nullptr)
-        moreButton->setBounds (getWidth() - 24, getHeight() - nameRowsH + 2, 20, 14); // next to the name: the values stay aligned
+        moreButton->setBounds (getWidth() / 2 - 11, getHeight() - nameRowsH + 18, 22, 14); // under the name, centred
     r.removeFromTop (26);
     r.removeFromBottom (nameRowsH);
 
