@@ -610,7 +610,7 @@ void MainComponent::paint (juce::Graphics& g)
                                                                          : juce::String (bpm, 1);
     // the tempo in a box like the clock next to it (same height, same corners)
     g.setColour (draggingBpm ? ui::col::panelHi.brighter (0.15f) : ui::col::panelHi);
-    g.fillRoundedRectangle (bpmArea().toFloat(), 8.0f);
+    g.fillRoundedRectangle (bpmArea().toFloat(), ui::corner (8.0f));
     if (bpmEditable()) // empty song: drag up/down or double click to change it
     {
         g.setColour (ui::col::textFaint);
@@ -639,7 +639,7 @@ void MainComponent::paint (juce::Graphics& g)
     const double startSec = song.sections.empty() ? 0.0 : song.tempo.barToSeconds (song.sections.front().startBar);
 
     g.setColour (ui::col::panelHi);
-    g.fillRoundedRectangle (100.0f, 10.0f, 218.0f, 60.0f, 8.0f); // 8 px after the tempo box
+    g.fillRoundedRectangle (100.0f, 10.0f, 218.0f, 60.0f, ui::corner (8.0f)); // 8 px after the tempo box
     g.setColour (ui::col::text);
     g.setFont (ui::mono (30.0f));
     g.drawText (formatClock (t), 112, 12, 200, 34, juce::Justification::centredLeft, false); // text 12 px in, like the title rows
@@ -1088,6 +1088,12 @@ void MainComponent::showMenu()
         pads.addItem (3, "Carica un file per questa canzone...");
         m.addSubMenu ("Pad", pads);
     }
+    {
+        juce::PopupMenu skins;
+        for (int k : { 0, 1 })
+            skins.addItem (70 + k, ui::skinName ((ui::Skin) k), true, settings.skin == k);
+        m.addSubMenu ("Skin", skins);
+    }
     m.addItem (51, "Ricollega file mancanti...");
     m.addItem (52, "Mostra diagnosi audio");
     m.addSeparator();
@@ -1130,6 +1136,7 @@ void MainComponent::showMenu()
             case 3: choosePad(); break;
             case 50: choosePadFolder(); break;
             case 51: chooseRelinkFolder(); break;
+            case 70: case 71: settings.skin = r - 70; saveAppSettings(); setSkin (settings.skin); break;
             case 52: diagnosisFile().create(); diagnosisFile().revealToUser(); break;
             case 4: showSettings(); break;
             case 5: showAudioSettings(); break;
@@ -2003,6 +2010,7 @@ void MainComponent::saveAppSettings()
     o->setProperty ("clickSound", settings.clickSound);
     o->setProperty ("clickBaseChosen", true);
     o->setProperty ("clickAuto", settings.clickAuto);
+    o->setProperty ("skin", settings.skin);
     o->setProperty ("clickAccentOn", settings.clickAccentOn);
     o->setProperty ("timelineHidden", settings.timelineHidden);
     o->setProperty ("midiClockOuts", settings.midiClockOuts.joinIntoString ("\n"));
@@ -2061,6 +2069,9 @@ void MainComponent::loadAppSettings()
         settings.clickSubdivision = juce::jlimit (0, 2, (int) get ("clickSubdivision", settings.clickSubdivision));
         settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
         settings.clickAuto = (bool) get ("clickAuto", settings.clickAuto);
+        settings.skin = juce::jlimit (0, 1, (int) get ("skin", 0));
+        if (settings.skin != 0)
+            setSkin (settings.skin);
         if (! (bool) get ("clickBaseChosen", false))
             settings.clickSound = pbc::ClickBase; // the recorded click is the sound to start from (once: then it is your choice)
         settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
@@ -3036,7 +3047,7 @@ private:
         if (selectedPitch >= 0 && ! owner.engine.isPadPlaying() && keys[selectedPitch]->isVisible())
         {
             g.setColour (juce::Colour (0xff8fb8ff).withAlpha (0.8f));
-            g.drawRoundedRectangle (keys[selectedPitch]->getBounds().toFloat().reduced (0.5f), 6.0f, 1.5f);
+            g.drawRoundedRectangle (keys[selectedPitch]->getBounds().toFloat().reduced (0.5f), ui::corner (6.0f), 1.5f);
         }
     }
 
@@ -3255,4 +3266,20 @@ void MainComponent::logAudioHealth()
         diagWasSounding = sounding;
         logDiagnosis ((sounding ? "play: " : "stop: ") + song + "  cpu " + juce::String (juce::roundToInt (cpu * 100)) + "%");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Skins: colours, corners and type for the whole window, at once
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::setSkin (int skin)
+{
+    ui::applySkin ((ui::Skin) skin);
+    if (auto* lf = dynamic_cast<ui::LookAndFeel*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
+        lf->refreshColours();
+    if (auto* top = getTopLevelComponent())
+        top->sendLookAndFeelChange();
+    mixer.rebuild();
+    resized();
+    repaint();
 }

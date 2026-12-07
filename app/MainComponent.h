@@ -23,6 +23,7 @@ struct AppSettings
     int clickSubdivision = 0; // 0 = 1/4, 1 = 1/8, 2 = 1/16 ("..." on the click strip)
     int clickSound = 6;       // pbc::ClickSound (6 = Base, the recorded click)
     bool clickAuto = true;    // the app's click only where the song's own click is silent
+    int skin = 0;             // ui::Skin
     bool clickAccentOn = true;
     bool timelineHidden = false; // only the arrangement bar (big) and the mixer
     juce::StringArray midiClockOuts; // MIDI outputs that get the clock (identifiers)
@@ -149,6 +150,7 @@ private:
     void offerRelink (const juce::String& songId, int missing);
     void chooseRelinkFolder();
     void relinkFromFolder (const juce::File& folder);
+    void setSkin (int skin);
     // ---- diagnosis ----
     static juce::File diagnosisFile();
     static void logDiagnosis (const juce::String& line);

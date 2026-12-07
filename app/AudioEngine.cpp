@@ -1843,6 +1843,20 @@ void AudioEngine::armClickFirstStart()
     fadeTarget = 1.0f;
     stopWhenFaded = false;
     fadeGain = 1.0f;
+
+    // When the sequence starts: one bar of count (at least 4 beats) after Play, and on the click's grid,
+    // also when the song starts off the downbeat (a pick-up before bar 1): its beats continue the click.
+    if (const auto* tm = prerollTempoPtr.load())
+    {
+        const double bpm = prerollBpm.load();
+        const double bpb = juce::jmax (1.0, (double) tm->beatsPerBar());
+        const double now = (double) prerollPos.load() / sampleRate * bpm / 60.0;
+        const double songBeat = song.tempo.secondsToBeat ((double) positionSamples.load() / sampleRate);
+        const double phase = songBeat - bpb * std::floor (songBeat / bpb); // 0 .. bpb: where in the bar it starts
+        const double earliest = now + 4.0 - 0.5;                          // 4 beats (pressed a little late: still)
+        const double at = phase + bpb * std::ceil ((earliest - phase) / bpb);
+        prerollTarget = (int64_t) std::llround (at * 60.0 / bpm * sampleRate);
+    }
     prerollArm = true;
 }
 
@@ -1889,10 +1903,8 @@ void AudioEngine::renderPreroll (float* const* out, int numOut, int numSamples)
     int cut = numSamples;
     if (prerollArm.load())
     {
-        // the sequence starts on the next downbeat of this click
-        const double bar = 60.0 / prerollBpm.load() * tm->beatsPerBar() * sampleRate;
-        const int64_t k = (int64_t) std::ceil (((double) v - 0.5) / bar);
-        const int64_t next = (int64_t) std::llround ((double) k * bar);
+        // the sequence starts where armClickFirstStart() put it (a bar of count, on the click's grid)
+        const int64_t next = juce::jmax (v, prerollTarget.load());
         if (next - v < numSamples)
             cut = (int) juce::jmax<int64_t> (0, next - v);
     }

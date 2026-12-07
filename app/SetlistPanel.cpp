@@ -47,8 +47,8 @@ void drawTransitionIcon (juce::Graphics& g, juce::Rectangle<float> r, Transition
             g.strokePath (p, stroke);
             break;
         case TransitionMode::AutoLink: // two links of a chain
-            p.addRoundedRectangle (c.x - s * 0.85f, c.y - s * 0.32f, s * 1.0f, s * 0.64f, s * 0.32f);
-            p.addRoundedRectangle (c.x - s * 0.15f, c.y - s * 0.32f, s * 1.0f, s * 0.64f, s * 0.32f);
+            p.addRoundedRectangle (c.x - s * 0.85f, c.y - s * 0.32f, s * 1.0f, s * 0.64f, ui::corner (s * 0.32f));
+            p.addRoundedRectangle (c.x - s * 0.15f, c.y - s * 0.32f, s * 1.0f, s * 0.64f, ui::corner (s * 0.32f));
             g.strokePath (p, stroke);
             break;
         case TransitionMode::Overlap: // two lines, the second starting before the first ends
@@ -112,18 +112,18 @@ public:
             const bool dragged = i == dragRow && dragging;
 
             g.setColour (current ? ui::col::accent.withAlpha (0.13f) : (i == hoverRow ? ui::col::panelHi : ui::col::panel));
-            g.fillRoundedRectangle (r.toFloat(), 6.0f);
+            g.fillRoundedRectangle (r.toFloat(), ui::corner (6.0f));
             if (current)
             {
                 g.setColour (ui::col::accent);
-                g.fillRoundedRectangle (r.removeFromLeft (4).toFloat(), 2.0f);
+                g.fillRoundedRectangle (r.removeFromLeft (4).toFloat(), ui::corner (2.0f));
             }
             else
                 r.removeFromLeft (4);
             if (dragged)
             {
                 g.setColour (ui::col::accent.withAlpha (0.6f));
-                g.drawRoundedRectangle (r.toFloat(), 6.0f, 1.0f);
+                g.drawRoundedRectangle (r.toFloat(), ui::corner (6.0f), 1.0f);
             }
 
             r.removeFromLeft (6);
@@ -150,7 +150,7 @@ public:
             {
                 auto badge = top.removeFromRight (62).reduced (0, 7);
                 g.setColour (ui::col::warn);
-                g.fillRoundedRectangle (badge.toFloat(), 3.0f);
+                g.fillRoundedRectangle (badge.toFloat(), ui::corner (3.0f));
                 g.setColour (ui::col::bg);
                 g.setFont (ui::font (10.5f, true));
                 g.drawText ("PROSSIMA", badge, juce::Justification::centred);
@@ -296,9 +296,7 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
                                                             &importButton, &emptyButton, &search, &viewport })
         addAndMakeVisible (c);
 
-    setlistBox.setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
-    setlistBox.setColour (juce::ComboBox::outlineColourId, ui::col::line);
-    setlistBox.setColour (juce::ComboBox::textColourId, ui::col::text);
+    lookAndFeelChanged();
     setlistBox.onChange = [this]
     {
         const int i = setlistBox.getSelectedId() - 1;
@@ -325,11 +323,6 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
     importButton.onClick = [this] { if (onImportMultitrack) onImportMultitrack(); };
     emptyButton.onClick = [this] { if (onNewEmptySong) onNewEmptySong(); };
 
-    search.setTextToShowWhenEmpty ("Cerca...", ui::col::textFaint);
-    search.setFont (ui::font (14.0f));
-    search.setColour (juce::TextEditor::backgroundColourId, ui::col::panelHi);
-    search.setColour (juce::TextEditor::outlineColourId, ui::col::line);
-    search.setColour (juce::TextEditor::textColourId, ui::col::text);
     search.setIndents (8, 5);
     search.onTextChange = [this] { list->update(); };
 
@@ -582,4 +575,18 @@ void SetlistPanel::resized()
     viewport.setBounds (r);
     list->setSize (r.getWidth() - (viewport.isVerticalScrollBarShown() ? 8 : 0), list->getHeight());
     list->update();
+}
+
+void SetlistPanel::lookAndFeelChanged()
+{
+    setlistBox.setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
+    setlistBox.setColour (juce::ComboBox::outlineColourId, ui::col::line);
+    setlistBox.setColour (juce::ComboBox::textColourId, ui::col::text);
+    search.setTextToShowWhenEmpty ("Cerca...", ui::col::textFaint);
+    search.setFont (ui::font (14.0f));
+    search.applyFontToAllText (ui::font (14.0f));
+    search.setColour (juce::TextEditor::backgroundColourId, ui::col::panelHi);
+    search.setColour (juce::TextEditor::outlineColourId, ui::col::line);
+    search.setColour (juce::TextEditor::textColourId, ui::col::text);
+    repaint();
 }

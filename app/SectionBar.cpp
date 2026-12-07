@@ -203,9 +203,9 @@ void SectionBar::paint (juce::Graphics& g)
         {
             if (engine.getSong().sections.empty() && ! engine.getSong().isEmpty()) break;
             g.setColour (ui::col::panelHi);
-            g.fillRoundedRectangle (r.withWidth (44.0f * k), 7.0f);
+            g.fillRoundedRectangle (r.withWidth (44.0f * k), ui::corner (7.0f));
             g.setColour (ui::col::line);
-            g.drawRoundedRectangle (r.withWidth (44.0f * k).reduced (0.5f), 7.0f, 1.0f);
+            g.drawRoundedRectangle (r.withWidth (44.0f * k).reduced (0.5f), ui::corner (7.0f), 1.0f);
             g.setColour (ui::col::textDim);
             g.setFont (ui::heavy (22.0f * k));
             g.drawText ("+", r.withWidth (44.0f * k), juce::Justification::centred);
@@ -220,18 +220,18 @@ void SectionBar::paint (juce::Graphics& g)
         const bool joined = i > 0 && blocks[(size_t) i - 1].end != blocks[(size_t) i].start;
 
         g.setColour (isCurrent ? colour : colour.withAlpha (0.20f));
-        g.fillRoundedRectangle (r, 7.0f);
+        g.fillRoundedRectangle (r, ui::corner (7.0f));
         g.setColour (isCurrent ? colour.brighter (0.3f) : colour.withAlpha (0.55f));
-        g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
+        g.drawRoundedRectangle (r.reduced (0.5f), ui::corner (7.0f), 1.0f);
         if (i == pending)
         {
             g.setColour (juce::Colours::white);
-            g.drawRoundedRectangle (r.reduced (1.5f), 6.0f, 2.0f);
+            g.drawRoundedRectangle (r.reduced (1.5f), ui::corner (6.0f), 2.0f);
         }
         if (dragging && i == dragFrom)
         {
             g.setColour (ui::col::bg.withAlpha (0.55f));
-            g.fillRoundedRectangle (r, 7.0f);
+            g.fillRoundedRectangle (r, ui::corner (7.0f));
         }
         if (joined)
         {
@@ -251,9 +251,9 @@ void SectionBar::paint (juce::Graphics& g)
         if (looped && blinkOn()) // repeat on: the whole block blinks, visible at a glance
         {
             g.setColour (juce::Colours::white.withAlpha (0.22f));
-            g.fillRoundedRectangle (r, 7.0f);
+            g.fillRoundedRectangle (r, ui::corner (7.0f));
             g.setColour (juce::Colours::white);
-            g.drawRoundedRectangle (r.reduced (1.0f), 6.0f, 2.5f);
+            g.drawRoundedRectangle (r.reduced (1.0f), ui::corner (6.0f), 2.5f);
         }
         drawLoopIcon (g, loopIconBounds (i), looped && blinkOn());
 
@@ -266,7 +266,7 @@ void SectionBar::paint (juce::Graphics& g)
             {
                 const float px = r.getX() + 3.0f + p * (r.getWidth() - 6.0f);
                 g.setColour (juce::Colours::black.withAlpha (0.10f)); // what has been played, a touch darker
-                g.fillRoundedRectangle (r.withRight (px), 7.0f);
+                g.fillRoundedRectangle (r.withRight (px), ui::corner (7.0f));
                 g.setColour (juce::Colours::black.withAlpha (0.35f));
                 g.fillRect (px - 0.5f, r.getY() + 2.0f, 3.0f, r.getHeight() - 4.0f);
                 g.setColour (juce::Colours::white);
@@ -288,9 +288,9 @@ void SectionBar::paint (juce::Graphics& g)
     const auto card = juce::Rectangle<float> (0.0f, 8.0f, (float) cardW, (float) h - 16.0f);
     const bool next = pending >= 0;
     g.setColour (next ? ui::col::accent.withAlpha (0.16f) : ui::col::panelHi);
-    g.fillRoundedRectangle (card, 7.0f);
+    g.fillRoundedRectangle (card, ui::corner (7.0f));
     g.setColour (next ? ui::col::accent : ui::col::line);
-    g.drawRoundedRectangle (card.reduced (0.5f), 7.0f, next ? 1.5f : 1.0f);
+    g.drawRoundedRectangle (card.reduced (0.5f), ui::corner (7.0f), next ? 1.5f : 1.0f);
 
     // three rows in proportion to the card's height: small label, the part, what comes next
     const auto rows = textRows (card);

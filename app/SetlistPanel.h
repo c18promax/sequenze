@@ -14,6 +14,7 @@ public:
     static constexpr int preferredWidth = 270;
 
     void refresh();                                   // library / setlists changed
+    void lookAndFeelChanged() override;               // a new skin: colours and type again
     void setCurrent (const juce::String& songId, const juce::String& queuedId);
     juce::String currentSetlistId() const { return setlistId; }
     void selectSetlist (const juce::String& id);

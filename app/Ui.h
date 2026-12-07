@@ -6,22 +6,69 @@
 // Shared look: dark graphite, one green accent, small caps labels. Header-only widgets.
 namespace ui
 {
+// The colours of the current skin (set by applySkin; read at paint time, so a new skin shows at once)
 namespace col
 {
-inline const juce::Colour bg        { 0xff111214 };
-inline const juce::Colour panel     { 0xff181a1e };
-inline const juce::Colour panelHi   { 0xff202328 };
-inline const juce::Colour raised    { 0xff2a2e34 };
-inline const juce::Colour line      { 0xff2a2d33 };
-inline const juce::Colour text      { 0xffe8eaed };
-inline const juce::Colour textDim   { 0xff8a9099 };
-inline const juce::Colour textFaint { 0xff5b616a };
-inline const juce::Colour accent    { 0xff45d07b };
-inline const juce::Colour warn      { 0xffe6b93f };
-inline const juce::Colour hot       { 0xffe5484d };
-inline const juce::Colour solo      { 0xffe6b93f };
-inline const juce::Colour mute      { 0xffe5484d };
+inline juce::Colour bg        { 0xff111214 };
+inline juce::Colour panel     { 0xff181a1e };
+inline juce::Colour panelHi   { 0xff202328 };
+inline juce::Colour raised    { 0xff2a2e34 };
+inline juce::Colour line      { 0xff2a2d33 };
+inline juce::Colour text      { 0xffe8eaed };
+inline juce::Colour textDim   { 0xff8a9099 };
+inline juce::Colour textFaint { 0xff5b616a };
+inline juce::Colour accent    { 0xff45d07b };
+inline juce::Colour warn      { 0xffe6b93f };
+inline juce::Colour hot       { 0xffe5484d };
+inline juce::Colour solo      { 0xffe6b93f };
+inline juce::Colour mute      { 0xffe5484d };
 } // namespace col
+
+// Skins (like REAPER's themes): colours, corners and type.
+enum class Skin { Sequenze = 0, Ableton = 1 };
+inline Skin currentSkin = Skin::Sequenze;
+inline float cornerScale = 1.0f;
+inline float corner (float r) { return r * cornerScale; }
+inline const char* skinName (Skin s) { return s == Skin::Ableton ? "Ableton" : "Sequenze"; }
+inline void applySkin (Skin s)
+{
+    currentSkin = s;
+    if (s == Skin::Ableton)
+    {
+        // Live's dark theme: neutral greys, flat and nearly square, orange for what is on, blue for solo
+        col::bg = juce::Colour (0xff1c1c1c);
+        col::panel = juce::Colour (0xff282828);
+        col::panelHi = juce::Colour (0xff353535);
+        col::raised = juce::Colour (0xff464646);
+        col::line = juce::Colour (0xff121212);
+        col::text = juce::Colour (0xffdcdcdc);
+        col::textDim = juce::Colour (0xff9b9b9b);
+        col::textFaint = juce::Colour (0xff6a6a6a);
+        col::accent = juce::Colour (0xffffa53a);
+        col::warn = juce::Colour (0xffffe14d);
+        col::hot = juce::Colour (0xffff5a3c);
+        col::solo = juce::Colour (0xff5ab4ff);
+        col::mute = juce::Colour (0xffff5a3c);
+        cornerScale = 0.3f;
+    }
+    else
+    {
+        col::bg = juce::Colour (0xff111214);
+        col::panel = juce::Colour (0xff181a1e);
+        col::panelHi = juce::Colour (0xff202328);
+        col::raised = juce::Colour (0xff2a2e34);
+        col::line = juce::Colour (0xff2a2d33);
+        col::text = juce::Colour (0xffe8eaed);
+        col::textDim = juce::Colour (0xff8a9099);
+        col::textFaint = juce::Colour (0xff5b616a);
+        col::accent = juce::Colour (0xff45d07b);
+        col::warn = juce::Colour (0xffe6b93f);
+        col::hot = juce::Colour (0xffe5484d);
+        col::solo = juce::Colour (0xffe6b93f);
+        col::mute = juce::Colour (0xffe5484d);
+        cornerScale = 1.0f;
+    }
+}
 
 // Embedded fonts (SIL Open Font License, see app/fonts): Barlow Semi Condensed for the interface,
 // IBM Plex Mono for clocks and numbers that must not jump around.
@@ -34,13 +81,23 @@ juce::Typeface::Ptr mono();
 } // namespace fonts
 
 // Barlow is narrower than the system font: sizes are scaled up a little so the old values still fit.
+// Ableton skin: the system's sans-serif (wider than Barlow, so a little smaller)
+inline juce::Font systemFont (float size, bool bold)
+{
+    return juce::Font (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), size, bold ? juce::Font::bold : juce::Font::plain));
+}
+
 inline juce::Font font (float size, bool bold = false)
 {
+    if (currentSkin == Skin::Ableton)
+        return systemFont (size * 0.98f, bold);
     return juce::Font (juce::FontOptions (bold ? fonts::semiBold() : fonts::medium()).withHeight (size * 1.18f));
 }
 
 inline juce::Font heavy (float size)
 {
+    if (currentSkin == Skin::Ableton)
+        return systemFont (size * 1.02f, true);
     return juce::Font (juce::FontOptions (fonts::bold()).withHeight (size * 1.18f));
 }
 
@@ -54,6 +111,7 @@ class LookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     LookAndFeel();
+    void refreshColours(); // after applySkin
     juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
     juce::Font getPopupMenuFont() override { return font (15.0f); }
     juce::Font getComboBoxFont (juce::ComboBox& b) override { return font (juce::jmin (15.0f, (float) b.getHeight() * 0.6f)); }
@@ -78,22 +136,25 @@ public:
     void setToggleable (bool b) { toggleable = b; }
     void setOn (bool b) { if (on != b) { on = b; repaint(); } }
     bool isOn() const { return on; }
-    void setOnColour (juce::Colour c) { onColour = c; repaint(); }
+    // the skin's accent unless another colour is given (a skin change then shows at once)
+    void setOnColour (juce::Colour c) { followAccent = (c == col::accent); onColour = c; repaint(); }
     void setFontSize (float s) { fontSize = s; }
 
     std::function<void()> onClick;
 
     void paint (juce::Graphics& g) override
     {
+        if (followAccent)
+            onColour = col::accent;
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         auto fill = down ? col::raised.brighter (0.15f) : (hover ? col::raised : col::panelHi);
         if (on)
             fill = onColour.withAlpha (0.22f);
 
         g.setColour (fill);
-        g.fillRoundedRectangle (r, 6.0f);
+        g.fillRoundedRectangle (r, ui::corner (6.0f));
         g.setColour (on ? onColour.withAlpha (0.9f) : col::line);
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.drawRoundedRectangle (r, ui::corner (6.0f), 1.0f);
 
         const auto ink = on ? onColour : col::text;
         g.setColour (ink);
@@ -131,14 +192,14 @@ public:
                 g.fillPath (p);
                 break;
             case Icon::Pause:
-                g.fillRoundedRectangle (c.x - s * 0.9f, c.y - s, s * 0.7f, s * 2.0f, 1.5f);
-                g.fillRoundedRectangle (c.x + s * 0.2f, c.y - s, s * 0.7f, s * 2.0f, 1.5f);
+                g.fillRoundedRectangle (c.x - s * 0.9f, c.y - s, s * 0.7f, s * 2.0f, ui::corner (1.5f));
+                g.fillRoundedRectangle (c.x + s * 0.2f, c.y - s, s * 0.7f, s * 2.0f, ui::corner (1.5f));
                 break;
             case Icon::Stop:
-                g.fillRoundedRectangle (c.x - s * 0.9f, c.y - s * 0.9f, s * 1.8f, s * 1.8f, 2.0f);
+                g.fillRoundedRectangle (c.x - s * 0.9f, c.y - s * 0.9f, s * 1.8f, s * 1.8f, ui::corner (2.0f));
                 break;
             case Icon::Rewind:
-                g.fillRoundedRectangle (c.x - s * 1.0f, c.y - s, s * 0.35f, s * 2.0f, 1.0f);
+                g.fillRoundedRectangle (c.x - s * 1.0f, c.y - s, s * 0.35f, s * 2.0f, ui::corner (1.0f));
                 p.addTriangle (c.x + s * 1.0f, c.y - s, c.x + s * 1.0f, c.y + s, c.x - s * 0.5f, c.y);
                 g.fillPath (p);
                 break;
@@ -161,7 +222,7 @@ public:
             }
             case Icon::Menu:
                 for (int i = -1; i <= 1; ++i)
-                    g.fillRoundedRectangle (c.x - s, c.y + (float) i * s * 0.7f - 1.0f, s * 2.0f, 2.0f, 1.0f);
+                    g.fillRoundedRectangle (c.x - s, c.y + (float) i * s * 0.7f - 1.0f, s * 2.0f, 2.0f, ui::corner (1.0f));
                 break;
             case Icon::None:
             case Icon::TriDown:
@@ -192,6 +253,7 @@ private:
     juce::String text;
     bool toggleable = false, on = false, down = false, hover = false;
     juce::Colour onColour = col::accent;
+    bool followAccent = true;
     float fontSize = 12.0f;
 };
 
@@ -232,7 +294,7 @@ public:
         auto yFor = [&] (float db) { return top + h * (1.0f - scalePos (db)); };
 
         g.setColour (juce::Colour (0xff0d0e10));
-        g.fillRoundedRectangle (bar, 2.0f);
+        g.fillRoundedRectangle (bar, ui::corner (2.0f));
         const auto inner = bar.reduced (1.5f, 1.5f);
         const float yTop = juce::jmax (inner.getY(), yFor (shown));
         if (shown > -60.0f && yTop < inner.getBottom())
@@ -318,7 +380,7 @@ public:
 
         // thin dark slot
         g.setColour (juce::Colour (0xff070809));
-        g.fillRoundedRectangle (cx - 1.5f, trackTop - 3.0f, 3.0f, trackH + 6.0f, 1.5f);
+        g.fillRoundedRectangle (cx - 1.5f, trackTop - 3.0f, 3.0f, trackH + 6.0f, ui::corner (1.5f));
 
         // ticks on the left (longer at 0 dB and every 10 dB)
         for (float d : { 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -15.0f, -18.0f, -21.0f, -24.0f, -30.0f,
@@ -335,13 +397,13 @@ public:
         const float y = yFor (db);
         const auto cap = juce::Rectangle<float> (cx - capW * 0.5f, y - capH * 0.5f, capW, capH);
         g.setColour (juce::Colours::black.withAlpha (0.4f));
-        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), 3.0f);
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), ui::corner (3.0f));
         juce::ColourGradient body (juce::Colour (0xffb4b8be), cap.getX(), cap.getY(), juce::Colour (0xff80848b), cap.getX(), cap.getBottom(), false);
         body.addColour (0.5, juce::Colour (0xff9a9ea5));
         g.setGradientFill (body);
-        g.fillRoundedRectangle (cap, 3.0f);
+        g.fillRoundedRectangle (cap, ui::corner (3.0f));
         g.setColour (juce::Colours::white.withAlpha (0.4f));
-        g.drawRoundedRectangle (cap.reduced (0.5f), 3.0f, 1.0f);
+        g.drawRoundedRectangle (cap.reduced (0.5f), ui::corner (3.0f), 1.0f);
         g.setColour (juce::Colours::black.withAlpha (0.25f));
         for (float k : { -9.0f, -6.0f, 6.0f, 9.0f })
             g.fillRect (cap.getX() + 4.0f, cap.getCentreY() + k, cap.getWidth() - 8.0f, 1.0f);

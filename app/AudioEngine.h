@@ -474,7 +474,7 @@ private:
     juce::ThreadPool& backgroundPool();
     // click first
     std::atomic<bool> prerollOn { false }, prerollArm { false };
-    std::atomic<int64_t> prerollPos { 0 };
+    std::atomic<int64_t> prerollPos { 0 }, prerollTarget { 0 };
     std::atomic<double> prerollBpm { 120.0 }, prerollMs { 0.0 };
     std::atomic<pbc::TempoMap*> prerollTempoPtr { nullptr };
     std::vector<std::shared_ptr<pbc::TempoMap>> prerollTempos; // kept: the audio thread may still read one

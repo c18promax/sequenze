@@ -94,6 +94,7 @@ private:
     void askCustomName (int sectionIndex);
     void askLength (int sectionIndex);
     void edited();
+    void showRulerMenu (int x, bool free);
     juce::uint32 audibleMask() const;
 
     void paintLanes (juce::Graphics&, juce::Rectangle<int> clip);

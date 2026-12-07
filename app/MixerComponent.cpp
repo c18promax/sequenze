@@ -88,7 +88,7 @@ void MixerStrip::paint (juce::Graphics& g)
     {
         const auto box = juce::Rectangle<float> (6.0f, 3.0f, (float) getWidth() - 12.0f, 18.0f); // the same in every strip
         g.setColour (juce::Colour (0xff121316));
-        g.fillRoundedRectangle (box, 4.0f);
+        g.fillRoundedRectangle (box, ui::corner (4.0f));
         g.setColour (ui::col::text);
         g.drawText (dbString, box.toNearestInt(), juce::Justification::centred, false);
     }

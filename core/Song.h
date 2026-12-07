@@ -139,6 +139,11 @@ public:
     // Every audio file path the song uses (tracks, recorded key versions, loops, pad), so missing ones can be
     // found again: fix gets each path and returns the new one, or "" to keep it. Returns how many changed.
     int relinkFiles (const std::function<std::string (const std::string&)>& fix);
+    // Bar 1 at this point of the audio (like "Set 1.1.1 here"): the parts stay on the same audio
+    // (moved by whole bars), and whatever is left before bar 1 is removed.
+    void setBarOneAt (double seconds);
+    // Removes the parts before bar 1 (a part across it is cut at bar 1). Returns how many changed.
+    int removeBeforeBarOne();
     int totalBars() const;
     int sectionIndexAtBar (int bar) const; // -1 if none
 

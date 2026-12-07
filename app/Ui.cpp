@@ -17,6 +17,11 @@ juce::Typeface::Ptr mono()     { static auto t = load (BinaryData::IBMPlexMonoSe
 
 LookAndFeel::LookAndFeel()
 {
+    refreshColours();
+}
+
+void LookAndFeel::refreshColours()
+{
     setColourScheme ({ col::panel, col::bg, col::panelHi, col::line, col::text, col::accent,
                        col::bg, col::raised, col::text });
     setColour (juce::PopupMenu::backgroundColourId, col::panelHi);
@@ -38,6 +43,8 @@ juce::Typeface::Ptr LookAndFeel::getTypefaceForFont (const juce::Font& f)
     const auto name = f.getTypefaceName();
     if (name == juce::Font::getDefaultMonospacedFontName())
         return fonts::mono();
+    if (currentSkin == Skin::Ableton && name == juce::Font::getDefaultSansSerifFontName())
+        return juce::LookAndFeel_V4::getTypefaceForFont (f); // the Ableton skin: the system's own font
     if (name == juce::Font::getDefaultSansSerifFontName() || name == juce::Font::getDefaultSerifFontName())
         return f.isBold() ? fonts::semiBold() : fonts::medium();
     return juce::LookAndFeel_V4::getTypefaceForFont (f);

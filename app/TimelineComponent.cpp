@@ -490,7 +490,7 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
                 if ((sct.loopMask >> lane) & 1u)
                 {
                     g.setColour (col.withAlpha (0.55f));
-                    g.fillRoundedRectangle (cell, 4.0f);
+                    g.fillRoundedRectangle (cell, ui::corner (4.0f));
                     // one tick per loop repetition (bar lines of the loop)
                     g.setColour (juce::Colours::black.withAlpha (0.25f));
                     for (int bar = 1; bar < item.bars; ++bar)
@@ -502,7 +502,7 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
                 else if (editMode)
                 {
                     g.setColour (col.withAlpha (0.25f));
-                    g.drawRoundedRectangle (cell.reduced (0.5f), 4.0f, 1.0f);
+                    g.drawRoundedRectangle (cell.reduced (0.5f), ui::corner (4.0f), 1.0f);
                 }
             }
         }
@@ -601,12 +601,12 @@ void TimelineComponent::paintSections (juce::Graphics& g, juce::Rectangle<int> c
             colour = colour.brighter (0.25f);
 
         g.setColour (isCurrent ? colour : colour.withAlpha (0.62f));
-        g.fillRoundedRectangle (r.reduced (0.5f, 0.0f), 4.0f);
+        g.fillRoundedRectangle (r.reduced (0.5f, 0.0f), ui::corner (4.0f));
 
         if ((int) i == pending)
         {
             g.setColour (juce::Colours::white);
-            g.drawRoundedRectangle (r.reduced (1.5f), 4.0f, 2.0f);
+            g.drawRoundedRectangle (r.reduced (1.5f), ui::corner (4.0f), 2.0f);
         }
 
         const float visLeft = std::max (r.getX(), (float) headerW);
@@ -697,7 +697,7 @@ void TimelineComponent::paintRuler (juce::Graphics& g, juce::Rectangle<int> clip
         const int w = juce::jmin (getWidth() - headerW - 20, juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), hint) + 16);
         juce::Rectangle<int> box (getWidth() - w - 8, 3, w, rulerH - 8);
         g.setColour (ui::col::bg.withAlpha (0.85f));
-        g.fillRoundedRectangle (box.toFloat(), 3.0f);
+        g.fillRoundedRectangle (box.toFloat(), ui::corner (3.0f));
         g.setColour (ui::col::warn);
         g.drawText (hint, box, juce::Justification::centred, true);
     }
@@ -862,7 +862,9 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
 
     if (e.mods.isPopupMenu())
     {
-        if (editMode)
+        if (pos.y < rulerH && ! engine.isPlaying() && ! song().isEmpty())
+            showRulerMenu (pos.x, e.mods.isAltDown());
+        else if (editMode)
             showEditMenu (pos.x);
         return;
     }
@@ -961,6 +963,46 @@ void TimelineComponent::applyGridDrag (const juce::MouseEvent& e)
     repaint();
     if (onGridChanged)
         onGridChanged();
+}
+
+void TimelineComponent::showRulerMenu (int x, bool free)
+{
+    // like Ableton's "Set 1.1.1 here": bar 1 where you clicked (on the nearest click of the song, Alt: exact)
+    double at = song().tempo.barToSeconds (xToBar (x));
+    if (! free && ! onsets.empty())
+    {
+        const double secondsPerPixel = (song().tempo.barToSeconds (1.0) - song().tempo.barToSeconds (0.0)) / pxPerBar;
+        const auto it = std::lower_bound (onsets.begin(), onsets.end(), at);
+        double best = 1e9;
+        for (auto i = it - (it != onsets.begin() ? 1 : 0); i != onsets.end() && i <= it; ++i)
+            if (std::abs (*i - at) < std::abs (best - at)) best = *i;
+        if (std::abs (best - at) < secondsPerPixel * 12.0)
+            at = best;
+    }
+    at = juce::jmax (0.0, at);
+    bool before = false;
+    for (const auto& sc : song().sections)
+        before = before || sc.startBar < 0;
+
+    juce::PopupMenu m;
+    m.addItem (1, "Battuta 1 qui");
+    m.addItem (2, "Togli le parti prima della battuta 1", before);
+    m.showMenuAsync (juce::PopupMenu::Options(), [this, at] (int r)
+    {
+        if (r == 1)
+            engine.songForEditing().setBarOneAt (at);
+        else if (r == 2)
+            engine.songForEditing().removeBeforeBarOne();
+        else
+            return;
+        engine.songForEditing().fitSectionsToAudio();
+        engine.locate (0);
+        engine.notifyStructureChanged();
+        refreshItems();
+        edited();
+        if (onGridChanged)
+            onGridChanged();
+    });
 }
 
 void TimelineComponent::nudgeGrid (double seconds)

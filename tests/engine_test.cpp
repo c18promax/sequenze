@@ -1243,14 +1243,31 @@ int main()
         for (float v : c.ch[5]) clickPeak = std::max (clickPeak, (double) std::abs (v));
         CHECK (clickPeak > 0.4);                                 // the click sounds
         CHECK_NEAR (meanAbs (c.ch[0], 0, c.size()), 0.0, 1.0e-6); // the sequence does not
-        e.armClickFirstStart();
-        render (e, c, 1.5);
+        e.armClickFirstStart(); // at 1.3 s (beat 2.6): a bar of count, so the downbeat at 4.0 s (not the one at 2.0)
+        render (e, c, 3.5);
         size_t first = 0;
         while (first < c.size() && std::abs (c.ch[0][first]) < 1.0e-4f) ++first;
-        std::printf ("click first: sequence starts at %.4f s (downbeat at 2.0000)\n", (double) first / sr);
-        CHECK (first == (size_t) (2.0 * sr));                    // exactly on the downbeat
+        std::printf ("click first: sequence starts at %.4f s (downbeat after a bar of count: 4.0000)\n", (double) first / sr);
+        CHECK (first == (size_t) (4.0 * sr));
         CHECK (e.isPlaying() && ! e.isClickFirst());
-        CHECK_NEAR (e.positionSeconds(), (double) c.size() / sr - 2.0, 0.001); // the song from its start, since the downbeat
+        CHECK_NEAR (e.positionSeconds(), (double) c.size() / sr - 4.0, 0.001); // the song from its start, since the downbeat
+        e.stop();
+
+        // a song with a pick-up: bar 1 is 0.5 s (one beat) into the file, the sequence starts at the file start.
+        // It must start on beat 4 of the click, so that its bar 1 falls on the click's 1.
+        auto pick = makeSong ({ fileA }, { 0 });
+        pick.tempo.setFirstBarSeconds (0.5);
+        e.loadSong (pick, dir);
+        pump (300);
+        e.startClickFirst();
+        Capture p;
+        render (e, p, 1.3);
+        e.armClickFirstStart(); // earliest 1.3 s + 3.5 beats = beat 6.1 -> beat 7 (= 3.5 s), the beat before a 1
+        render (e, p, 3.0);
+        size_t pf = 0;
+        while (pf < p.size() && std::abs (p.ch[0][pf]) < 1.0e-4f) ++pf;
+        std::printf ("click first with a pick-up: starts at %.4f s (want 3.5000), its bar 1 at 4.0000 = a 1 of the click\n", (double) pf / sr);
+        CHECK (pf == (size_t) (3.5 * sr));
         e.stop();
         e.audioDeviceStopped();
     }

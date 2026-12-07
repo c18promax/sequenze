@@ -1105,9 +1105,37 @@ static void testClickMask()
     CHECK (detectClickBeats (silent, fs, tm).on.empty());
 }
 
+static void testBarOne()
+{
+    // a song whose audio starts one bar before bar 1: a 1-bar "Count-in 1" there, then Count-in 2, Intro
+    Song s;
+    s.tempo = TempoMap (120.0, { 4, 4 }, 2.0);   // bar 1 at 2 s, bars of 2 s
+    s.lengthSeconds = 40.0;
+    auto add = [&] (int start, int len) { Section sc; sc.startBar = start; sc.lengthBars = len; s.sections.push_back (sc); };
+    add (-1, 1); add (0, 2); add (2, 8);
+    s.ensureSectionIds();
+    Arrangement a; a.name = "A";
+    for (const auto& sc : s.sections) a.blocks.push_back (sc.id);
+    a.blocks.push_back (s.sections[1].id);
+    s.arrangements.push_back (a);
+    s.activeArrangement = 0;
+
+    CHECK (s.removeBeforeBarOne() == 1);
+    CHECK (s.sections.size() == 2 && s.sections[0].startBar == 0);
+    CHECK (s.arrangements[0].blocks.size() == 3);      // the phantom block left the arrangement too
+    s.fitSectionsToAudio();
+    CHECK (s.sections[0].startBar == 0);               // and does not come back
+
+    // bar 1 two bars later (at 6 s): the parts stay on the same audio
+    s.setBarOneAt (6.0);
+    CHECK (near (s.tempo.firstBarSeconds(), 6.0, 1e-9));
+    CHECK (s.sections.size() == 1 && s.sections[0].startBar == 0); // Count-in 2 (bars -2..-1 now) is gone
+}
+
 int main()
 {
     testPadNames();
+    testBarOne();
     testClickMask();
     testBaseClick();
     testClickSounds();

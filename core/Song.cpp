@@ -410,8 +410,11 @@ void Song::fitSectionsToAudio()
             kept.push_back (sct);
     if (kept.empty())
         kept.push_back (sections.front());
-    kept.front().lengthBars = kept.front().endBar() - first;
-    kept.front().startBar = first;
+    // the first part reaches back to the start of the audio only if it already began before bar 1 (a
+    // pick-up): a song that starts at bar 1 keeps starting there (no part before it appears by itself)
+    const int from = kept.front().startBar < 0 ? first : std::max (first, kept.front().startBar);
+    kept.front().lengthBars = kept.front().endBar() - from;
+    kept.front().startBar = from;
     kept.back().lengthBars = last - kept.back().startBar;
     for (auto& sct : kept)
         sct.lengthBars = std::max (1, sct.lengthBars);
@@ -488,6 +491,41 @@ int Song::relinkFiles (const std::function<std::string (const std::string&)>& fi
     for (auto& l : loopLanes)
         one (l.file);
     one (padFile);
+    return changed;
+}
+void Song::setBarOneAt (double seconds)
+{
+    const double barLength = tempo.barToSeconds (1.0) - tempo.barToSeconds (0.0);
+    const double moved = seconds - tempo.firstBarSeconds();
+    const int bars = barLength > 0.0 ? (int) std::lround (moved / barLength) : 0;
+    tempo.setFirstBarSeconds (seconds);
+    for (auto& sc : sections)
+        sc.startBar -= bars; // the same audio, counted from the new bar 1
+    removeBeforeBarOne();
+}
+
+int Song::removeBeforeBarOne()
+{
+    int changed = 0;
+    for (size_t i = 0; i < sections.size();)
+    {
+        auto& sc = sections[i];
+        if (sc.endBar() <= 0)
+        {
+            sections.erase (sections.begin() + (long) i);
+            ++changed;
+            continue;
+        }
+        if (sc.startBar < 0)
+        {
+            sc.lengthBars += sc.startBar;
+            sc.startBar = 0;
+            ++changed;
+        }
+        ++i;
+    }
+    if (changed > 0)
+        syncArrangements();
     return changed;
 }
 } // namespace pbc
