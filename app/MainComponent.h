@@ -151,6 +151,7 @@ private:
     void chooseRelinkFolder();
     void relinkFromFolder (const juce::File& folder);
     void setSkin (int skin);
+    juce::Image glowImage; // Equilibrio's light, drawn once per size
     // ---- diagnosis ----
     static juce::File diagnosisFile();
     static void logDiagnosis (const juce::String& line);

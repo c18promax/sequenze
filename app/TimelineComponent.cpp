@@ -394,7 +394,7 @@ void TimelineComponent::paint (juce::Graphics& g)
 {
     const auto clip = g.getClipBounds();
     refreshItems();
-    g.fillAll (ui::col::bg);
+    g.fillAll (ui::glass ? ui::col::panel : ui::col::bg); // glass: the light behind shows through
     paintLanes (g, clip);
     paintSections (g, clip);
     paintRuler (g, clip);

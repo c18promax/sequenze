@@ -78,8 +78,11 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
 void MixerStrip::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds();
-    g.setColour (cfg.master ? ui::col::panelHi : ui::col::panel);
-    g.fillRect (r);
+    if (cfg.master || ! ui::glass) // glass: the strips sit on the mixer's own pane
+    {
+        g.setColour (cfg.master ? ui::col::panelHi : ui::col::panel);
+        g.fillRect (r);
+    }
     g.setColour (ui::col::line);
     g.fillRect (r.getRight() - 1, 0, 1, r.getHeight());
 

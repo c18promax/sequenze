@@ -25,15 +25,40 @@ inline juce::Colour mute      { 0xffe5484d };
 } // namespace col
 
 // Skins (like REAPER's themes): colours, corners and type.
-enum class Skin { Sequenze = 0, Ableton = 1 };
+enum class Skin { Sequenze = 0, Ableton = 1, Equilibrio = 2 };
+constexpr int skinCount = 3;
 inline Skin currentSkin = Skin::Sequenze;
 inline float cornerScale = 1.0f;
 inline float corner (float r) { return r * cornerScale; }
-inline const char* skinName (Skin s) { return s == Skin::Ableton ? "Ableton" : "Sequenze"; }
+inline bool glass = false;               // Equilibrio: see-through panels over a soft coloured light
+inline juce::Colour glowWarm { 0xffd98a3f }, glowCool { 0xff4c5bd4 };
+inline const char* skinName (Skin s) { return s == Skin::Ableton ? "Ableton" : s == Skin::Equilibrio ? "Equilibrio" : "Sequenze"; }
+// a colour of the skin made opaque (for menus and dialogs, which are windows of their own)
+inline juce::Colour solid (juce::Colour c) { return c.isOpaque() ? c : col::bg.overlaidWith (c); }
 inline void applySkin (Skin s)
 {
     currentSkin = s;
-    if (s == Skin::Ableton)
+    glass = s == Skin::Equilibrio;
+    if (s == Skin::Equilibrio)
+    {
+        // the concept "Equilibrio": the same layout, graphite with see-through glass panels, soft corners,
+        // mint for what is on, a warm light from above and a cool one from below
+        col::bg = juce::Colour (0xff111317);
+        col::panel = juce::Colour (0x0fffffff);
+        col::panelHi = juce::Colour (0x17ffffff);
+        col::raised = juce::Colour (0x24ffffff);
+        col::line = juce::Colour (0x1cffffff);
+        col::text = juce::Colour (0xffeef1f6);
+        col::textDim = juce::Colour (0xff9aa3b2);
+        col::textFaint = juce::Colour (0xff6b7383);
+        col::accent = juce::Colour (0xff7ee2b8);
+        col::warn = juce::Colour (0xffe8b25a);
+        col::hot = juce::Colour (0xffee5a5f);
+        col::solo = juce::Colour (0xffe8b25a);
+        col::mute = juce::Colour (0xffee5a5f);
+        cornerScale = 1.7f;
+    }
+    else if (s == Skin::Ableton)
     {
         // Live's dark theme: neutral greys, flat and nearly square, orange for what is on, blue for solo
         col::bg = juce::Colour (0xff1c1c1c);
@@ -78,26 +103,26 @@ juce::Typeface::Ptr medium();
 juce::Typeface::Ptr semiBold();
 juce::Typeface::Ptr bold();
 juce::Typeface::Ptr mono();
+juce::Typeface::Ptr interMedium();
+juce::Typeface::Ptr interSemiBold();
+juce::Typeface::Ptr interBold();
 } // namespace fonts
 
 // Barlow is narrower than the system font: sizes are scaled up a little so the old values still fit.
-// Ableton skin: the system's sans-serif (wider than Barlow, so a little smaller)
-inline juce::Font systemFont (float size, bool bold)
-{
-    return juce::Font (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), size, bold ? juce::Font::bold : juce::Font::plain));
-}
+// The Ableton and Equilibrio skins use Inter (wider: about the old size).
+inline bool interSkin() { return currentSkin != Skin::Sequenze; }
 
 inline juce::Font font (float size, bool bold = false)
 {
-    if (currentSkin == Skin::Ableton)
-        return systemFont (size * 0.98f, bold);
+    if (interSkin())
+        return juce::Font (juce::FontOptions (bold ? fonts::interSemiBold() : fonts::interMedium()).withHeight (size * 1.02f));
     return juce::Font (juce::FontOptions (bold ? fonts::semiBold() : fonts::medium()).withHeight (size * 1.18f));
 }
 
 inline juce::Font heavy (float size)
 {
-    if (currentSkin == Skin::Ableton)
-        return systemFont (size * 1.02f, true);
+    if (interSkin())
+        return juce::Font (juce::FontOptions (fonts::interBold()).withHeight (size * 1.04f));
     return juce::Font (juce::FontOptions (fonts::bold()).withHeight (size * 1.18f));
 }
 

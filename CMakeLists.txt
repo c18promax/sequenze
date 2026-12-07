@@ -91,7 +91,10 @@ if(PBC_BUILD_APP)
         app/fonts/BarlowSemiCondensed-Medium.ttf
         app/fonts/BarlowSemiCondensed-SemiBold.ttf
         app/fonts/BarlowSemiCondensed-Bold.ttf
-        app/fonts/IBMPlexMono-SemiBold.ttf)
+        app/fonts/IBMPlexMono-SemiBold.ttf
+        app/fonts/Inter-Medium.ttf
+        app/fonts/Inter-SemiBold.ttf
+        app/fonts/Inter-Bold.ttf)
 
     juce_add_binary_data(pbc_guidekit NAMESPACE GuideKitData HEADER_NAME GuideKitData.h SOURCES
         app/guidekit/1.flac

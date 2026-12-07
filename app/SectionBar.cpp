@@ -182,7 +182,8 @@ int SectionBar::chipIndexAt (int x) const
 
 void SectionBar::paint (juce::Graphics& g)
 {
-    g.fillAll (ui::col::bg);
+    if (! ui::glass)
+        g.fillAll (ui::col::bg);
 
     const auto& sections = engine.getSong().sections;
     const auto& blocks = engine.playBlocks();

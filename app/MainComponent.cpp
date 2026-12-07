@@ -594,6 +594,25 @@ void MainComponent::setTimelineHidden (bool hidden)
 void MainComponent::paint (juce::Graphics& g)
 {
     g.fillAll (ui::col::bg);
+    if (ui::glass)
+    {
+        // Equilibrio: a warm light from above, a cool one from below left (drawn once per size)
+        if (glowImage.getWidth() != getWidth() || glowImage.getHeight() != getHeight())
+        {
+            glowImage = juce::Image (juce::Image::ARGB, juce::jmax (1, getWidth()), juce::jmax (1, getHeight()), true);
+            juce::Graphics gi (glowImage);
+            const float w = (float) getWidth(), h = (float) getHeight();
+            juce::ColourGradient warm (ui::glowWarm.withAlpha (0.20f), w * 0.62f, -h * 0.12f,
+                                       ui::glowWarm.withAlpha (0.0f), w * 0.62f + w * 0.42f, -h * 0.12f, true);
+            gi.setGradientFill (warm);
+            gi.fillAll();
+            juce::ColourGradient cool (ui::glowCool.withAlpha (0.15f), w * 0.05f, h * 0.95f,
+                                       ui::glowCool.withAlpha (0.0f), w * 0.05f + w * 0.38f, h * 0.95f, true);
+            gi.setGradientFill (cool);
+            gi.fillAll();
+        }
+        g.drawImageAt (glowImage, 0, 0);
+    }
 
     const auto& song = engine.getSong();
     const double t = engine.positionSeconds();
@@ -1090,7 +1109,7 @@ void MainComponent::showMenu()
     }
     {
         juce::PopupMenu skins;
-        for (int k : { 0, 1 })
+        for (int k = 0; k < ui::skinCount; ++k)
             skins.addItem (70 + k, ui::skinName ((ui::Skin) k), true, settings.skin == k);
         m.addSubMenu ("Skin", skins);
     }
@@ -1136,7 +1155,7 @@ void MainComponent::showMenu()
             case 3: choosePad(); break;
             case 50: choosePadFolder(); break;
             case 51: chooseRelinkFolder(); break;
-            case 70: case 71: settings.skin = r - 70; saveAppSettings(); setSkin (settings.skin); break;
+            case 70: case 71: case 72: settings.skin = r - 70; saveAppSettings(); setSkin (settings.skin); break;
             case 52: diagnosisFile().create(); diagnosisFile().revealToUser(); break;
             case 4: showSettings(); break;
             case 5: showAudioSettings(); break;
@@ -2069,7 +2088,7 @@ void MainComponent::loadAppSettings()
         settings.clickSubdivision = juce::jlimit (0, 2, (int) get ("clickSubdivision", settings.clickSubdivision));
         settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
         settings.clickAuto = (bool) get ("clickAuto", settings.clickAuto);
-        settings.skin = juce::jlimit (0, 1, (int) get ("skin", 0));
+        settings.skin = juce::jlimit (0, ui::skinCount - 1, (int) get ("skin", 0));
         if (settings.skin != 0)
             setSkin (settings.skin);
         if (! (bool) get ("clickBaseChosen", false))
@@ -3275,6 +3294,9 @@ void MainComponent::logAudioHealth()
 void MainComponent::setSkin (int skin)
 {
     ui::applySkin ((ui::Skin) skin);
+    glowImage = {};
+    for (juce::Component* c : { (juce::Component*) &timeline, (juce::Component*) &sectionBar, (juce::Component*) &mixer })
+        c->setOpaque (! ui::glass); // glass: what is behind shows through
     if (auto* lf = dynamic_cast<ui::LookAndFeel*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
         lf->refreshColours();
     if (auto* top = getTopLevelComponent())
