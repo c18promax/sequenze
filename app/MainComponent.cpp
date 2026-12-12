@@ -563,14 +563,13 @@ void MainComponent::resized()
     timelineButton.setIcon (hidden ? ui::IconButton::Icon::TriRight : ui::IconButton::Icon::TriDown);
 
     setlistPanel.setBounds (r.removeFromLeft (SetlistPanel::preferredWidth));
-    timeline.setVisible (! hidden);
+    timeline.setVisible (true);
     if (hidden)
     {
-        // no timeline: big blocks to tap, and the rest to the mixer (taller faders)
+        // folded: big blocks to tap, the timeline down to its ruler and arrangement row (where you are in
+        // the whole song), and the rest to the mixer (taller faders)
         sectionBar.setBounds (r.removeFromTop (juce::jlimit (SectionBar::preferredHeight, 150, r.getHeight() / 4)).reduced (gutter, 0));
-        // the timeline folded to one thin row: only its toggle, where the ruler's corner was
-        const auto row = r.removeFromTop (TimelineComponent::rulerH);
-        timelineButton.setBounds (row.withWidth (TimelineComponent::headerW).reduced (gutter, 2));
+        timeline.setBounds (r.removeFromTop (TimelineComponent::lanesTopFixed));
         mixer.setBounds (r);
     }
     else
@@ -578,9 +577,9 @@ void MainComponent::resized()
         sectionBar.setBounds (r.removeFromTop (SectionBar::preferredHeight).reduced (gutter, 0));
         mixer.setBounds (r.removeFromBottom (MixerComponent::preferredHeight));
         timeline.setBounds (r);
-        // the toggle in the corner of the ruler (instead of the "BATTUTE" label)
-        timelineButton.setBounds (timeline.getX() + gutter, timeline.getY() + 2, TimelineComponent::headerW - 2 * gutter, TimelineComponent::rulerH - 4);
     }
+    // the toggle in the ruler's corner, the same open or folded
+    timelineButton.setBounds (timeline.getX() + gutter, timeline.getY() + 2, TimelineComponent::headerW - 2 * gutter, TimelineComponent::rulerH - 4);
     timelineButton.toFront (false);
 }
 
@@ -588,6 +587,7 @@ void MainComponent::setTimelineHidden (bool hidden)
 {
     settings.timelineHidden = hidden;
     resized();
+    timeline.zoomToFit(); // folded: the whole song in the row; open: from the whole song
     repaint();
 }
 

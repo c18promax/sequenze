@@ -17,6 +17,7 @@ class TimelineComponent : public juce::Component
 public:
     static constexpr int headerW = 118;
     static constexpr int rulerH = 24;
+    static constexpr int lanesTopFixed = 24 + 32; // ruler + arrangement row: the folded timeline
     explicit TimelineComponent (AudioEngine& e);
 
     void setStemPeaks (StemPeaks p);
