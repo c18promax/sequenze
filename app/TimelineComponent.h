@@ -32,7 +32,7 @@ public:
 
     std::function<void()> onStructureChanged;
     std::function<void()> onGridChanged;
-    std::function<void()> onAddLoops;      // "+ LOOP" (empty songs): the owner opens the file chooser
+    std::function<void()> onAddLoops;      // "+ Loop" (empty songs): the owner opens the file chooser
     std::function<void()> onLoopsChanged;  // a loop lane removed
     std::function<void (int, int)> onMoveTrack; // track names: move (from, to)
     std::function<void (int)> onRemoveTrack;
@@ -42,7 +42,7 @@ public:
     bool addPartAtBar (int bar, int part);
     void showAddPartMenu (int bar, juce::Component* target);
     void addPartAtPlayhead();
-    bool deleteSelectedSection(); // Delete / Backspace in edit mode  // "+ PARTE" button and P key (edit mode)   // bar 1 or tempo moved by hand (edit mode, ruler)
+    bool deleteSelectedSection(); // Delete / Backspace in edit mode  // "+ Parte" button and P key (edit mode)   // bar 1 or tempo moved by hand (edit mode, ruler)
 
     // Click positions found by the analysis: dragging the grid snaps bar 1 to them.
     void setClickOnsets (std::vector<double> seconds) { onsets = std::move (seconds); }
@@ -59,8 +59,8 @@ public:
     void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
 
 private:
-    ui::IconButton addPartButton { ui::IconButton::Icon::None, "+ PARTE" };
-    ui::IconButton addLoopButton { ui::IconButton::Icon::None, "+ LOOP" };
+    ui::IconButton addPartButton { ui::IconButton::Icon::None, "+ Parte" };
+    ui::IconButton addLoopButton { ui::IconButton::Icon::None, "+ Loop" };
     int numLanes() const; // stems, or loop lanes in an empty song
     void updateLoopButton();
     static constexpr int sectionH = 32;

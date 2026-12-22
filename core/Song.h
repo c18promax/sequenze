@@ -32,6 +32,7 @@ struct Track
     int monoOutput = -1; // >= 0: summed to mono on this single output (0 = out 1), so the desk can pan it
     float gainDb = 0.0f;
     float pan = 0.0f; // -1 .. +1
+    bool muted = false; // the mixer's M, kept with the song like the levels
     int role = 0;     // pbc::TrackRole (guessed from the name at import, editable)
     float measuredLufs = -100.0f;    // filled by the import analysis (click / guide only)
     float measuredTruePeak = -100.0f;
@@ -56,6 +57,7 @@ struct LoopLane
     float gainDb = 0.0f;
     int monoOutput = -1;   // >= 0: summed to mono on this output
     int outputPair = 0;
+    bool muted = false;
     double sourceBpm = 0.0; // 0 = guessed from the length (or from "120bpm" in the name)
 };
 static constexpr int maxLoopLanes = 16;

@@ -1,0 +1,47 @@
+# What the app costs on a Mac: CPU at rest and while playing, before / after (push to a branch "bench/...").
+# The song is made up (16 tracks, 2'30"); the card is pretended, everything else is the real app.
+name: Bench
+
+on:
+  push:
+    branches: ['bench/**']
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    env:
+      OLD: v0.9.31
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Tools and song
+        run: |
+          brew install ccache ninja || true
+          python3 tests/make_song.py stems 150 48000
+
+      - name: Now, every area on its own
+        run: |
+          cmake -G Ninja -S . -B build -DPBC_BUILD_APP=ON -DPBC_BUILD_BENCH=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DPBC_BENCH_RECTS=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          cmake --build build --target pbc_ui_bench
+          B=$(find build -name pbc_ui_bench -type f -perm +111 | head -1); cp "$B" new_rects
+          cmake -DPBC_BENCH_RECTS=OFF build && cmake --build build --target pbc_ui_bench && cp "$B" new_plain
+          git fetch --tags -q; git checkout "$OLD" -- app core && rm -f app/SettingsView.* core/VoiceCommands.*
+          sed -i '' '/VoiceCommands/d; s/core\/GuideCues.cpp$/core\/GuideCues.cpp)/' CMakeLists.txt
+          cmake build && cmake --build build --target pbc_ui_bench && cp "$B" old
+
+      - name: Measure
+        run: |
+          for v in old new_plain new_rects old new_plain new_rects; do
+            mkdir -p "pics/$v" "home-$v"
+            echo "=== $v"
+            HOME="$PWD/home-$v" perl -e 'alarm 240; exec @ARGV' ./$v stems "pics/$v" 2>/dev/null | tee -a result.txt || true
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench
+          path: |
+            result.txt
+            pics

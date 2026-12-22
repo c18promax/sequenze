@@ -19,7 +19,7 @@ public:
 
 private:
     struct Biquad { double b0, b1, b2, a1, a2; };
-    struct ChannelState { double z1a = 0, z2a = 0, z1b = 0, z2b = 0; std::vector<float> hist; size_t histPos = 0; };
+    struct ChannelState { double z1a = 0, z2a = 0, z1b = 0, z2b = 0; std::vector<float> line; }; // line: 11 past samples + a chunk
 
     double sr;
     int numCh;
@@ -31,6 +31,8 @@ private:
     std::vector<double> subBlocks;     // mean square of each 100 ms sub-block (all channels summed)
     float peak = 0.0f;
     std::vector<float> tpTable;        // 4 phases x 12 taps
+    float tpMaxGain = 1.0f;            // no interpolated value can exceed the samples around it by more than this
+    static constexpr int chunk = 64;
 };
 
 // Gain that brings a measured stem to the target, without letting its true peak exceed the ceiling.

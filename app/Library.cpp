@@ -90,6 +90,7 @@ juce::var Library::songToVar (const pbc::Song& s)
         set (v, "outputPair", t.outputPair);
         set (v, "monoOutput", t.monoOutput);
         set (v, "gainDb", t.gainDb);
+        if (t.muted) set (v, "muted", true);
         set (v, "pan", t.pan);
         set (v, "role", t.role);
         set (v, "lufs", t.measuredLufs);
@@ -173,6 +174,7 @@ juce::var Library::songToVar (const pbc::Song& s)
         set (v, "name", str (l.name));
         set (v, "file", str (l.file));
         set (v, "gainDb", l.gainDb);
+        if (l.muted) set (v, "muted", true);
         set (v, "monoOutput", l.monoOutput);
         set (v, "outputPair", l.outputPair);
         set (v, "sourceBpm", l.sourceBpm);
@@ -210,6 +212,7 @@ pbc::Song Library::songFromVar (const juce::var& o)
             tr.outputPair = inum (v, "outputPair", 0);
             tr.monoOutput = inum (v, "monoOutput", -1);
             tr.gainDb = (float) num (v, "gainDb", 0.0);
+            tr.muted = (bool) v["muted"];
             tr.pan = (float) num (v, "pan", 0.0);
             tr.role = inum (v, "role", 0);
             tr.measuredLufs = (float) num (v, "lufs", -100.0);
@@ -292,6 +295,7 @@ pbc::Song Library::songFromVar (const juce::var& o)
             l.name = std8 (v["name"]);
             l.file = std8 (v["file"]);
             l.gainDb = (float) num (v, "gainDb", 0.0);
+            l.muted = (bool) v["muted"];
             l.monoOutput = inum (v, "monoOutput", -1);
             l.outputPair = inum (v, "outputPair", 0);
             l.sourceBpm = num (v, "sourceBpm", 0.0);

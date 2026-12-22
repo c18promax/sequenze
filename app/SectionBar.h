@@ -17,7 +17,7 @@ public:
     std::function<void()> onArrangementEdited;      // for undo / save / repaint
 
     static void addLengthMenu (juce::PopupMenu& m, int baseId, int current); // 1..32 bars + "Altro..."
-    void songChanged() { scrollX = 0; lastKey = {}; resized(); repaint(); }
+    void songChanged() { scrollX = 0; lastKey = {}; hoverChip = -1; resized(); repaint(); }
     void tick();
 
     void paint (juce::Graphics&) override;
@@ -26,6 +26,8 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseMove (const juce::MouseEvent& e) override { setHover (chipIndexAt (e.x)); }
+    void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
 
     static constexpr int preferredHeight = 62;
 
@@ -61,14 +63,18 @@ private:
     void askArrangementName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);
 
     AudioEngine& engine;
-    ui::IconButton arrangementButton { ui::IconButton::Icon::None, "ORIGINALE" };
+    ui::IconButton arrangementButton { ui::IconButton::Icon::None, "Originale" };
     float scrollX = 0.0f;
-    juce::String lastKey;
+    juce::String lastKey, lastCard;
     int lastProgressPx = -2;
     juce::VBlankAttachment vblank { this, [this] { tick(); } };
     float blockProgress (int blockIndex) const; // 0..1 inside the block, -1 none
     std::array<juce::Rectangle<float>, 3> textRows (juce::Rectangle<float> box) const;
     int lastCurrent = -2;
+    int hoverChip = -1;                 // its repeat symbol shows
+    void setHover (int i);
+    juce::Rectangle<int> chipArea (int i) const;
+    juce::uint32 lastTextMs = 0;
     int dragFrom = -1, dropAt = -1;
     bool dragging = false;
 };

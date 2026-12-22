@@ -3,6 +3,8 @@
 #include "Transposer.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <thread>
 
 namespace
 {
@@ -75,6 +77,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
         sampleRate = device->getCurrentSampleRate();
     rebuildBlocks();
 
+    juce::StringArray missing;
     constexpr int bufferSamples = 192000; // ~4 s per stream (~1.5 MB each): margin if the disk or CPU is busy
 
     for (size_t trackIndex = 0; trackIndex < song.tracks.size(); ++trackIndex)
@@ -89,20 +92,23 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
 
         std::unique_ptr<juce::AudioFormatReader> first (formatManager.createReaderFor (file));
         std::unique_ptr<juce::AudioFormatReader> second (formatManager.createReaderFor (file));
-        if (first == nullptr || second == nullptr || first->numChannels < 1)
+        auto stem = std::make_unique<Stem>();
+        if (first == nullptr || second == nullptr || first->numChannels < 1 || first->lengthInSamples <= 0)
         {
-            stems.clear();
-            if (! registered) { registered = true; deviceManager.addAudioCallback (this); }
-            return { false, "Impossibile aprire: " + file.getFileName() };
+            // one file missing must not stop the service: that track is silent, the others play
+            missing.add (file.getFileName());
+            stem->missing = true;
+            first = std::make_unique<SilentReader> (sampleRate);
+            second = std::make_unique<SilentReader> (sampleRate);
         }
 
-        auto stem = std::make_unique<Stem>();
         stem->name = juce::String (track.name);
         stem->numChannels = juce::jlimit (1, 2, (int) first->numChannels);
         stem->outputPair = track.outputPair;
         stem->monoOutput = track.monoOutput;
         stem->gain = track.gainDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (track.gainDb);
         stem->pan = track.pan;
+        stem->mute = track.muted;
         stem->fileSampleRate = first->sampleRate;
         stem->trackIndex = (int) trackIndex;
         stem->file = file;
@@ -115,6 +121,12 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
             stem->stream[b] = std::make_unique<juce::BufferingAudioSource> (stem->source[b].get(), readThread, false,
                                                                             bufferSamples, stem->numChannels, false);
         stems.push_back (std::move (stem));
+    }
+    if (! stems.empty() && missing.size() == (int) stems.size()) // nothing to play at all
+    {
+        stems.clear();
+        if (! registered) { registered = true; deviceManager.addAudioCallback (this); }
+        return { false, "Impossibile aprire: " + missing[0], missing.size() };
     }
 
     applyLeveller();
@@ -148,7 +160,10 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     songBaseFolder = baseFolder;
     analyseSongClick(); // which beats already have the song's own click (background)
     return { true, stems.empty() ? juce::String ("canzone vuota (click e pad)")
-                                 : juce::String ((int) stems.size()) + " tracce caricate" };
+                   : missing.isEmpty() ? juce::String ((int) stems.size()) + " tracce caricate"
+                   : missing.size() == 1 ? "Manca " + missing[0]
+                                         : "Mancano " + juce::String (missing.size()) + " tracce",
+             missing.size() };
 }
 
 int AudioEngine::getNumOutputChannels() const
@@ -415,7 +430,7 @@ AudioEngine::LoadResult AudioEngine::loadGuideKit (const juce::File& folder)
     if (kit->audio.empty())
         return { false, "Nessun file riconosciuto (nomi tipo Intro, Strofa, Coro, Bridge, 1, 2, 3, 4)" };
 
-    if (guideKit != nullptr) oldKits.push_back (guideKit);
+    retire (guideKit);
     guideKit = kit;
     guideKitPtr = kit.get();
     guideKitDir = folder;
@@ -593,6 +608,7 @@ void AudioEngine::applyLoopSettingsFromSong()
         loopGain[i] = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
         loopMono[i] = has ? song.loopLanes[(size_t) i].monoOutput : -1;
         loopPair[i] = has ? song.loopLanes[(size_t) i].outputPair : 0;
+        loopMuteFlags[i] = has && song.loopLanes[(size_t) i].muted;
     }
 }
 
@@ -634,7 +650,7 @@ void AudioEngine::prepareLoops()
         la->lanes.push_back (std::move (fitted));
         la->info.push_back (info);
     }
-    if (loopAudio != nullptr) oldLoopAudio.push_back (loopAudio);
+    retire (loopAudio);
     loopAudio = la;
     loopAudioPtr = la.get();
     lastLoopMapKey = "-";
@@ -695,6 +711,7 @@ void AudioEngine::setLoopGainDb (int lane, float db)
 void AudioEngine::setLoopMuted (int lane, bool m)
 {
     if (lane >= 0 && lane < pbc::maxLoopLanes) loopMuteFlags[lane] = m;
+    if (lane >= 0 && lane < (int) song.loopLanes.size()) song.loopLanes[(size_t) lane].muted = m;
 }
 
 void AudioEngine::setLoopOutput (int lane, int monoChannel, int pair)
@@ -1148,6 +1165,9 @@ void AudioEngine::housekeeping()
     announceGraveyard.erase (std::remove_if (announceGraveyard.begin(), announceGraveyard.end(),
                                              [now] (const auto& e) { return now - e.first > 3000; }),
                              announceGraveyard.end());
+    retired.erase (std::remove_if (retired.begin(), retired.end(),
+                                   [now] (const auto& r) { return now - r.first > 30000; }), // longer than any spoken cue
+                   retired.end());
 
     if (fadeDone.exchange (false))
         stop(); // the audio thread already paused; rewind and restore the level
@@ -1196,6 +1216,7 @@ void AudioEngine::reapplyMixFromSong()
         st->gain = t.gainDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (t.gainDb);
         st->outputPair = juce::jmax (0, t.outputPair);
         st->monoOutput = t.monoOutput;
+        st->mute = t.muted;
         st->role = t.role;
     }
     applyLeveller();
@@ -1267,7 +1288,10 @@ void AudioEngine::applyLeveller()
 void AudioEngine::setStemMute (int i, bool mute)
 {
     if (i >= 0 && i < (int) stems.size())
+    {
         stems[(size_t) i]->mute = mute;
+        song.tracks[(size_t) stems[(size_t) i]->trackIndex].muted = mute; // saved with the song
+    }
 }
 
 void AudioEngine::setStemSolo (int i, bool solo)
@@ -1423,6 +1447,64 @@ juce::ThreadPool& AudioEngine::backgroundPool()
     return *padPool;
 }
 
+namespace
+{
+// The level of a click track every 5 ms. Remembered for the last songs (both engines): the file is read once,
+// not at every song change, transition and tempo edit.
+struct ClickLevels
+{
+    std::vector<float> peaks;
+    double frameSeconds = 0.005;
+};
+
+std::shared_ptr<const ClickLevels> readClickLevels (juce::AudioFormatManager& formats, const juce::File& file,
+                                                    const std::function<bool()>& cancelled)
+{
+    static std::mutex lock;
+    static std::map<juce::String, std::pair<juce::uint32, std::shared_ptr<const ClickLevels>>> known;
+    const juce::String key = file.getFullPathName() + "|" + juce::String (file.getSize()) + "|"
+                           + juce::String (file.getLastModificationTime().toMilliseconds());
+    {
+        const std::lock_guard<std::mutex> l (lock);
+        if (const auto it = known.find (key); it != known.end())
+        {
+            it->second.first = juce::Time::getMillisecondCounter();
+            return it->second.second;
+        }
+    }
+
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->sampleRate < 1000.0)
+        return {};
+    auto levels = std::make_shared<ClickLevels>();
+    const int frame = juce::jmax (1, (int) std::lround (reader->sampleRate * 0.005));
+    levels->frameSeconds = (double) frame / reader->sampleRate;
+    levels->peaks.reserve ((size_t) (reader->lengthInSamples / frame + 1));
+    const int channels = juce::jmin (2, (int) reader->numChannels);
+    juce::AudioBuffer<float> buf (channels, frame * 100);
+    for (juce::int64 pos = 0; pos < reader->lengthInSamples; pos += buf.getNumSamples())
+    {
+        if (cancelled())
+            return {};
+        const int n = (int) juce::jmin ((juce::int64) buf.getNumSamples(), reader->lengthInSamples - pos);
+        reader->read (&buf, 0, n, pos, true, channels > 1);
+        for (int f = 0; f < n; f += frame)
+        {
+            float pk = 0.0f;
+            for (int ch = 0; ch < channels; ++ch)
+                pk = juce::jmax (pk, buf.getMagnitude (ch, f, juce::jmin (frame, n - f)));
+            levels->peaks.push_back (pk);
+        }
+    }
+
+    const std::lock_guard<std::mutex> l (lock);
+    if (known.size() >= 16) // the one not used for the longest time
+        known.erase (std::min_element (known.begin(), known.end(), [] (const auto& x, const auto& y) { return x.second.first < y.second.first; }));
+    known[key] = { juce::Time::getMillisecondCounter(), levels };
+    return levels;
+}
+} // namespace
+
 void AudioEngine::analyseSongClick()
 {
     // message thread: which beats have a click on the song's Click track (read in the background)
@@ -1443,33 +1525,15 @@ void AudioEngine::analyseSongClick()
     const pbc::TempoMap tempo = song.tempo;
     backgroundPool().addJob ([this, file, tempo, request]
     {
+        const auto levels = readClickLevels (formatManager, file, [this, request] { return clickMaskRequest.load() != request; });
         if (clickMaskRequest.load() != request)
-            return;
-        std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
-        if (reader == nullptr)
-            return;
-        const double frameSeconds = 0.005;
-        const int frame = juce::jmax (1, (int) std::lround (reader->sampleRate * frameSeconds));
-        std::vector<float> peaks;
-        peaks.reserve ((size_t) (reader->lengthInSamples / frame + 1));
-        const int channels = juce::jmin (2, (int) reader->numChannels);
-        juce::AudioBuffer<float> buf (channels, frame * 400);
-        for (juce::int64 pos = 0; pos < reader->lengthInSamples; pos += buf.getNumSamples())
+            return; // another song meanwhile
+        if (levels == nullptr)
         {
-            if (clickMaskRequest.load() != request)
-                return; // another song meanwhile
-            const int n = (int) juce::jmin ((juce::int64) buf.getNumSamples(), reader->lengthInSamples - pos);
-            reader->read (&buf, 0, n, pos, true, channels > 1);
-            for (int f = 0; f < n; f += frame)
-            {
-                const int len = juce::jmin (frame, n - f);
-                float pk = 0.0f;
-                for (int ch = 0; ch < channels; ++ch)
-                    pk = juce::jmax (pk, buf.getMagnitude (ch, f, len));
-                peaks.push_back (pk);
-            }
+            songHasClick = false; // not readable: the app's own click plays
+            return;
         }
-        auto mask = std::make_shared<pbc::ClickMask> (pbc::detectClickBeats (peaks, (double) frame / reader->sampleRate, tempo));
+        auto mask = std::make_shared<pbc::ClickMask> (pbc::detectClickBeats (levels->peaks, levels->frameSeconds, tempo));
         const std::lock_guard<std::mutex> l (clickMaskLock);
         if (clickMaskRequest.load() != request)
             return;
@@ -1567,9 +1631,24 @@ void AudioEngine::setLtc (int outputChannel, pbc::LtcRate rate, float amplitude)
 
 void AudioEngine::prepareStreams()
 {
+    // every stream waits 5 ms while it joins the disk thread: all together instead of one after the other
+    // (16 tracks: 32 streams, 160 ms of frozen window at every song change)
+    std::vector<juce::BufferingAudioSource*> todo;
     for (auto& s : stems)
         for (int b = 0; b < 2; ++b)
-            s->stream[b]->prepareToPlay (blockSize, sampleRate);
+            todo.push_back (s->stream[b].get());
+    std::atomic<size_t> next { 0 };
+    auto work = [&]
+    {
+        for (size_t i; (i = next++) < todo.size();)
+            todo[i]->prepareToPlay (blockSize, sampleRate);
+    };
+    std::vector<std::thread> helpers;
+    for (size_t h = 0; h + 1 < juce::jmin ((size_t) 12, todo.size()); ++h)
+        helpers.emplace_back (work);
+    work();
+    for (auto& t : helpers)
+        t.join();
 
     seekAllBanks (positionSamples.load());
 }
@@ -1988,7 +2067,16 @@ void AudioEngine::copySettingsFrom (const AudioEngine& o)
     levellerCeiling = o.levellerCeiling;
     ltcRate = o.ltcRate;
     ltcChannel = o.ltcChannel.load();
-    if (o.guideKitDir.isDirectory())
+    if (o.guideKit != nullptr && std::abs (o.guideKit->rate - o.sampleRate) < 0.5)
+    {
+        // the same spoken cues, already in memory
+        sampleRate = o.sampleRate;
+        guideKit = o.guideKit;
+        guideKitPtr = guideKit.get();
+        guideKitDir = o.guideKitDir;
+        lastEventKey = "-";
+    }
+    else if (o.guideKitDir.isDirectory())
         loadGuideKit (o.guideKitDir);
 }
 

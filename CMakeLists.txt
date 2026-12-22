@@ -22,7 +22,8 @@ add_library(pbc_core STATIC
     core/Loudness.cpp
     core/GridDetect.cpp
     core/Cues.cpp
-    core/GuideCues.cpp)
+    core/GuideCues.cpp
+    core/VoiceCommands.cpp)
 target_include_directories(pbc_core PUBLIC core)
 
 option(PBC_BUILD_TESTS "Build the unit tests" ON)
@@ -155,6 +156,7 @@ if(PBC_BUILD_APP)
     target_sources(PlaybackCustom PRIVATE
         app/Main.cpp
         app/MainComponent.cpp
+        app/SettingsView.cpp
         app/AudioEngine.cpp
         app/Peaks.cpp
         app/TimelineComponent.cpp
@@ -172,12 +174,18 @@ if(PBC_BUILD_APP)
         target_compile_definitions(PlaybackCustom PRIVATE PBC_HAS_WHISPER=1)
     endif()
 
+    # Mac: draw only what changed. Without this, macOS joins the clock (top left), the playhead and the meters
+    # (bottom right) into one rectangle: the whole window drawn again at every step of the playhead
+    if(APPLE)
+        target_compile_definitions(PlaybackCustom PRIVATE JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1)
+    endif()
+
     target_compile_definitions(PlaybackCustom PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1
         JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:PlaybackCustom,JUCE_PRODUCT_NAME>"
-        JUCE_APPLICATION_VERSION_STRING="${CMAKE_PROJECT_VERSION}")
+        JUCE_APPLICATION_VERSION_STRING="${PBC_VERSION}")
 
     # Windows: ASIO needs the Steinberg SDK (check its licence). Pass -DPBC_ASIO_SDK_DIR=<path>
     set(PBC_ASIO_SDK_DIR "" CACHE PATH "Path to the Steinberg ASIO SDK (optional, Windows)")
@@ -202,13 +210,32 @@ if(PBC_BUILD_APP)
             juce::juce_recommended_warning_flags)
 endif()
 
-# Optional: end-to-end test of the audio engine with a fake device (needs JUCE, no sound card).
+# Optional, for development: the end-to-end test of the audio engine (a fake device, no sound card) and the
+# benchmark of the whole app (CPU per thread, stalls of the interface, screenshots).
 option(PBC_BUILD_ENGINE_TEST "Build the audio engine test" OFF)
+option(PBC_BUILD_BENCH "Build the benchmark" OFF)
+set(PBC_APP_SOURCES app/AudioEngine.cpp app/Peaks.cpp app/TimelineComponent.cpp app/SectionBar.cpp app/MixerComponent.cpp
+    app/Transposer.cpp app/Ui.cpp app/Library.cpp app/SetlistPanel.cpp app/MidiClock.cpp app/GuideAnalyzer.cpp)
+function(pbc_dev_target name) # the same flags for both, so the compiler cache builds JUCE once
+    juce_add_console_app(${name} PRODUCT_NAME "${name}")
+    target_sources(${name} PRIVATE ${ARGN} ${PBC_APP_SOURCES})
+    target_include_directories(${name} PRIVATE app)
+    target_compile_definitions(${name} PRIVATE PBC_HAS_WHISPER=$<BOOL:${PBC_WITH_WHISPER}> JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_APPLICATION_NAME_STRING="Sequenze" JUCE_APPLICATION_VERSION_STRING="dev")
+    target_link_libraries(${name} PRIVATE pbc_core pbc_rubberband pbc_fonts pbc_guidekit $<$<BOOL:${PBC_WITH_WHISPER}>:whisper>
+        juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats juce::juce_events juce::juce_gui_basics)
+endfunction()
 if(PBC_BUILD_APP AND PBC_BUILD_ENGINE_TEST)
-    juce_add_console_app(pbc_engine_test PRODUCT_NAME "pbc_engine_test")
-    target_sources(pbc_engine_test PRIVATE tests/engine_test.cpp app/AudioEngine.cpp app/Transposer.cpp app/Library.cpp app/GuideAnalyzer.cpp app/MidiClock.cpp)
-    target_include_directories(pbc_engine_test PRIVATE app)
-    target_compile_definitions(pbc_engine_test PRIVATE PBC_HAS_WHISPER=$<BOOL:${PBC_WITH_WHISPER}> JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
-    target_link_libraries(pbc_engine_test PRIVATE pbc_core pbc_rubberband $<$<BOOL:${PBC_WITH_WHISPER}>:whisper>
-        juce::juce_audio_devices juce::juce_audio_formats juce::juce_events juce::juce_gui_basics)
+    pbc_dev_target(pbc_engine_test tests/engine_test.cpp)
+endif()
+if(PBC_BUILD_APP AND PBC_BUILD_BENCH)
+    set(PBC_BENCH_SOURCES tests/ui_bench.cpp) # includes MainComponent.cpp
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/SettingsView.cpp") # (older versions can be measured too)
+        list(APPEND PBC_BENCH_SOURCES app/SettingsView.cpp)
+    endif()
+    pbc_dev_target(pbc_ui_bench ${PBC_BENCH_SOURCES})
+    option(PBC_BENCH_RECTS "Mac: draw every changed area on its own" ON)
+    if(APPLE AND PBC_BENCH_RECTS)
+        target_compile_definitions(pbc_ui_bench PRIVATE JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1)
+    endif()
 endif()

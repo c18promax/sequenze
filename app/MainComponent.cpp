@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "GuideKitData.h"
+#include "SettingsView.h"
 #include "Parts.h"
 
 namespace
@@ -16,304 +17,43 @@ juce::String formatShort (double seconds)
     return juce::String::formatted ("%d:%02d", s / 60, s % 60);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Settings dialog content
-// ---------------------------------------------------------------------------------------------
-class SettingsPanel : public juce::Component,
-                      private juce::Timer
+} // namespace
+
+// Nothing loaded yet: the two ways to start, in the middle of the window.
+class WelcomePanel : public juce::Component
 {
 public:
-    explicit SettingsPanel (MainComponent& m) : owner (m)
+    explicit WelcomePanel (MainComponent& o)
     {
-        auto& song = owner.getEngine().getSong();
-        titleEditor.setText (juce::String (song.title), false);
-        keyEditor.setText (juce::String (song.key), false);
-        bpmEditor.setText (juce::String (song.tempo.initialBpm(), 1), false);
-        offsetEditor.setText (juce::String (song.tempo.firstBarSeconds(), 3), false);
-        bpmEditor.setInputRestrictions (7, "0123456789.");
-        offsetEditor.setInputRestrictions (9, "0123456789.");
-
-        ltcChannelBox.addItem ("Off", 1);
-        for (int i = 1; i <= juce::jmax (2, owner.getEngine().getNumOutputChannels()); ++i)
-            ltcChannelBox.addItem ("Uscita " + juce::String (i), i + 1);
-        ltcChannelBox.setSelectedId (owner.settings.ltcChannel + 2, juce::dontSendNotification);
-
-        ltcRateBox.addItem ("24 fps", 1);
-        ltcRateBox.addItem ("25 fps", 2);
-        ltcRateBox.addItem ("29.97 fps DF", 3);
-        ltcRateBox.addItem ("30 fps", 4);
-        ltcRateBox.setSelectedId (owner.settings.ltcRateIndex + 1, juce::dontSendNotification);
-
-        auto setupSlider = [] (juce::Slider& s, double v)
-        {
-            s.setSliderStyle (juce::Slider::LinearHorizontal);
-            s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 38, 18);
-            s.setRange (0.0, 1.0, 0.01);
-            s.setValue (v, juce::dontSendNotification);
-            s.setColour (juce::Slider::trackColourId, ui::col::accent);
-            s.setColour (juce::Slider::thumbColourId, ui::col::text);
-            s.setColour (juce::Slider::backgroundColourId, ui::col::line);
-            s.setColour (juce::Slider::textBoxTextColourId, ui::col::textDim);
-            s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        };
-        setupSlider (accentSlider, owner.settings.clickAccent);
-        setupSlider (quarterSlider, owner.settings.clickQuarter);
-        setupSlider (eighthSlider, owner.settings.clickEighth);
-        setupSlider (sixteenthSlider, owner.settings.clickSixteenth);
-
-        for (auto* c : std::initializer_list<juce::Component*> { &titleEditor, &keyEditor, &bpmEditor, &offsetEditor,
-                                                                &ltcChannelBox, &ltcRateBox, &accentSlider, &quarterSlider,
-                                                                &eighthSlider, &sixteenthSlider, &applyButton, &audioButton })
-            addAndMakeVisible (c);
-
-        for (auto* e : { &titleEditor, &keyEditor, &bpmEditor, &offsetEditor })
-        {
-            e->setColour (juce::TextEditor::backgroundColourId, ui::col::panelHi);
-            e->setColour (juce::TextEditor::textColourId, ui::col::text);
-            e->setColour (juce::TextEditor::outlineColourId, ui::col::line);
-            e->setColour (juce::TextEditor::focusedOutlineColourId, ui::col::accent);
-        }
-        for (auto* c : { &ltcChannelBox, &ltcRateBox })
-        {
-            c->setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
-            c->setColour (juce::ComboBox::outlineColourId, ui::col::line);
-            c->setColour (juce::ComboBox::textColourId, ui::col::text);
-        }
-
-        applyButton.setText ("APPLICA AL BRANO");
-        applyButton.onClick = [this]
-        {
-            auto& edited = owner.getEngine().songForEditing();
-            if (! owner.getEngine().isPlaying())
-            {
-                edited.title = titleEditor.getText().toStdString();
-                edited.key = keyEditor.getText().toStdString();
-                const double bpm = juce::jlimit (30.0, 300.0, bpmEditor.getText().getDoubleValue());
-                owner.applyTempo (bpm, juce::jmax (0.0, offsetEditor.getText().getDoubleValue()));
-            }
-            owner.repaint();
-        };
-        audioButton.setText ("IMPOSTAZIONI AUDIO...");
-        audioButton.onClick = [this] { owner.showAudioSettings(); };
-
-        ltcChannelBox.onChange = [this] { owner.settings.ltcChannel = ltcChannelBox.getSelectedId() - 2; owner.applyLtcSettings(); };
-        ltcRateBox.onChange = [this] { owner.settings.ltcRateIndex = ltcRateBox.getSelectedId() - 1; owner.applyLtcSettings(); };
-        auto clickChanged = [this]
-        {
-            owner.settings.clickAccent = (float) accentSlider.getValue();
-            owner.settings.clickQuarter = (float) quarterSlider.getValue();
-            owner.settings.clickEighth = (float) eighthSlider.getValue();
-            owner.settings.clickSixteenth = (float) sixteenthSlider.getValue();
-            owner.applyClickLevels();
-        };
-        for (auto* s : { &accentSlider, &quarterSlider, &eighthSlider, &sixteenthSlider })
-            s->onValueChange = clickChanged;
-
-        // ---- right column: key versions + leveller -----------------------------------------------
-        for (auto* c : std::initializer_list<juce::Component*> { &versionBox, &addVersionButton, &semitoneBox, &prepareButton,
-                                                                &deleteButton, &levellerButton, &targetSlider })
-            addAndMakeVisible (c);
-        for (auto* c : { &versionBox, &semitoneBox })
-        {
-            c->setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
-            c->setColour (juce::ComboBox::outlineColourId, ui::col::line);
-            c->setColour (juce::ComboBox::textColourId, ui::col::text);
-        }
-        refreshVersions();
-        versionBox.onChange = [this]
-        {
-            if (! owner.selectKeyVersion (versionBox.getSelectedId() - 2))
-                refreshVersions();
-        };
-
-        const auto baseKey = juce::String (song.key);
-        for (int st = -6; st <= 6; ++st)
-        {
-            if (st == 0) continue;
-            juce::String text = (st > 0 ? "+" : "") + juce::String (st);
-            if (baseKey.isNotEmpty()) text << "   ->   " << juce::String (pbc::transposeKeyName (song.key, st));
-            semitoneBox.addItem (text, st + 100);
-        }
-        semitoneBox.setSelectedId (102, juce::dontSendNotification);
-
-        addVersionButton.setText ("AGGIUNGI FILE IN ALTRA TONALITA'...");
-        addVersionButton.onClick = [this] { owner.addKeyVersionFromFiles(); };
-        prepareButton.setText ("PREPARA");
-        prepareButton.onClick = [this] { owner.startTranspose (semitoneBox.getSelectedId() - 100); refreshVersions(); };
-        deleteButton.setText ("ELIMINA VERSIONI TRASPOSTE");
-        deleteButton.onClick = [this] { owner.deleteGeneratedVersions(); refreshVersions(); };
-
-        levellerButton.setToggleable (true);
-        levellerButton.setOn (owner.settings.levellerOn);
-        levellerButton.setText (owner.settings.levellerOn ? "ATTIVO" : "SPENTO");
-        levellerButton.onClick = [this]
-        {
-            owner.settings.levellerOn = ! owner.settings.levellerOn;
-            levellerButton.setOn (owner.settings.levellerOn);
-            levellerButton.setText (owner.settings.levellerOn ? "ATTIVO" : "SPENTO");
-            owner.applyLeveller();
-        };
-        targetSlider.setSliderStyle (juce::Slider::LinearHorizontal);
-        targetSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 18);
-        targetSlider.setRange (-24.0, -12.0, 0.5);
-        targetSlider.setTextValueSuffix (" LUFS");
-        targetSlider.setValue (owner.settings.levellerTarget, juce::dontSendNotification);
-        targetSlider.setColour (juce::Slider::trackColourId, ui::col::accent);
-        targetSlider.setColour (juce::Slider::thumbColourId, ui::col::text);
-        targetSlider.setColour (juce::Slider::backgroundColourId, ui::col::line);
-        targetSlider.setColour (juce::Slider::textBoxTextColourId, ui::col::textDim);
-        targetSlider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        targetSlider.onValueChange = [this]
-        {
-            owner.settings.levellerTarget = (float) targetSlider.getValue();
-            owner.applyLeveller();
-        };
-
-        startTimerHz (4);
-        setSize (900, 520);
+        files.setFontSize (14.0f);
+        empty.setFontSize (14.0f);
+        files.setOn (true); // the main way in
+        files.onClick = [&o] { o.setlistPanel.onImportMultitrack(); };
+        empty.onClick = [&o] { o.setlistPanel.onNewEmptySong(); };
+        addAndMakeVisible (files);
+        addAndMakeVisible (empty);
     }
-
-    void refreshVersions()
-    {
-        const auto& song = owner.getEngine().getSong();
-        versionBox.clear (juce::dontSendNotification);
-        versionBox.addItem ("Originale" + (song.key.empty() ? juce::String() : "  (" + juce::String (song.key) + ")"), 1);
-        for (size_t i = 0; i < song.versions.size(); ++i)
-        {
-            const auto& v = song.versions[i];
-            juce::String text (v.key);
-            if (v.generated) text << "   (preparata " << (v.semitones > 0 ? "+" : "") << v.semitones << ")";
-            else text << "   (file)";
-            versionBox.addItem (text, (int) i + 2);
-        }
-        versionBox.setSelectedId (song.activeVersion + 2, juce::dontSendNotification);
-        lastVersionCount = (int) song.versions.size();
-        lastActive = song.activeVersion;
-    }
-
-    void timerCallback() override
-    {
-        const auto& song = owner.getEngine().getSong();
-        if ((int) song.versions.size() != lastVersionCount || song.activeVersion != lastActive)
-            refreshVersions();
-        const bool busy = owner.isTransposing();
-        prepareButton.setText (busy ? "IN CORSO..." : "PREPARA");
-        prepareButton.setEnabled (! busy && ! song.isEmpty());
-        addVersionButton.setEnabled (! song.isEmpty());
-        versionBox.setEnabled (! owner.getEngine().isPlaying());
-    }
-
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (ui::col::bg);
-        auto header = [&] (const juce::String& text, int y)
-        {
-            g.setColour (ui::col::accent);
-            g.setFont (ui::font (10.5f, true));
-            g.drawText (text, 20, y, leftW - 40, 14, juce::Justification::centredLeft, false);
-            g.setColour (ui::col::line);
-            g.fillRect (20, y + 17, leftW - 40, 1);
-        };
-        auto label = [&] (const juce::String& text, int y)
-        {
-            g.setColour (ui::col::textDim);
-            g.setFont (ui::font (12.0f));
-            g.drawText (text, 20, y, 140, 24, juce::Justification::centredLeft, false);
-        };
-
-        header ("BRANO", 16);
-        label ("Titolo", 40);
-        label ("Tonalita'", 70);
-        label ("BPM", 100);
-        label ("Inizio battuta 1 (s)", 130);
-
-        header ("TIMECODE (LTC)", 210);
-        label ("Uscita", 234);
-        label ("Frame rate", 264);
-
-        const int rx = 470;
-        auto headerR = [&] (const juce::String& text, int y)
-        {
-            g.setColour (ui::col::accent);
-            g.setFont (ui::font (10.5f, true));
-            g.drawText (text, rx, y, getWidth() - rx - 20, 14, juce::Justification::centredLeft, false);
-            g.setColour (ui::col::line);
-            g.fillRect (rx, y + 17, getWidth() - rx - 20, 1);
-        };
-        auto labelR = [&] (const juce::String& text, int y)
-        {
-            g.setColour (ui::col::textDim);
-            g.setFont (ui::font (12.0f));
-            g.drawText (text, rx, y, 100, 24, juce::Justification::centredLeft, false);
-        };
-        auto noteR = [&] (const juce::String& text, int y, int h)
-        {
-            g.setColour (ui::col::textDim.withAlpha (0.8f));
-            g.setFont (ui::font (11.0f));
-            g.drawFittedText (text, rx, y, getWidth() - rx - 20, h, juce::Justification::topLeft, 4);
-        };
-        g.setColour (ui::col::line);
-        g.fillRect (rx - 25, 16, 1, getHeight() - 32);
-
-        headerR ("TONALITA'", 16);
-        labelR ("Versione", 40);
-        labelR ("Trasponi", 112);
-        noteR ("Le versioni preparate vengono calcolate in background prima del culto: dal vivo il Mac "
-               "legge file normali. Batteria, click e guida restano originali; le voci mantengono il timbro. "
-               "Sono file FLAC in una cartella cache che puoi eliminare quando vuoi.", 184, 60);
-
-        headerR ("LEVELLER CLICK / GUIDA", 264);
-        labelR ("Leveller", 288);
-        labelR ("Target", 318);
-        noteR ("Guadagno fisso per brano, misurato all'import (LUFS integrati, picco max -1 dBTP). "
-               "Si applica alle tracce Click e Guida: clicca sul nome di una traccia nel mixer per cambiarne il tipo.", 352, 60);
-
-        header ("CLICK", 312);
-        label ("Accent", 336);
-        label ("1/4", 366);
-        label ("1/8", 396);
-        label ("1/16", 426);
+        if (! ui::glass) g.fillAll (ui::col::bg);
+        const int cy = getHeight() / 2 - 80;
+        g.setColour (ui::col::text);
+        g.setFont (ui::heavy (26.0f));
+        g.drawText ("Trascina qui le tracce di una canzone", 0, cy, getWidth(), 36, juce::Justification::centred, true);
+        g.setColour (ui::col::textDim);
+        g.setFont (ui::font (15.0f));
+        g.drawText ("Anche la cartella intera. WAV, AIFF, MP3, FLAC, M4A.", 0, cy + 40, getWidth(), 22, juce::Justification::centred, true);
     }
-
     void resized() override
     {
-        const int x = 170, w = leftW - x - 20;
-        titleEditor.setBounds (x, 40, w, 24);
-        keyEditor.setBounds (x, 70, 80, 24);
-        bpmEditor.setBounds (x, 100, 80, 24);
-        offsetEditor.setBounds (x, 130, 80, 24);
-        applyButton.setBounds (x, 164, 170, 30);
-        ltcChannelBox.setBounds (x, 234, 150, 24);
-        ltcRateBox.setBounds (x, 264, 150, 24);
-        accentSlider.setBounds (x, 336, w, 24);
-        quarterSlider.setBounds (x, 366, w, 24);
-        eighthSlider.setBounds (x, 396, w, 24);
-        sixteenthSlider.setBounds (x, 426, w, 24);
-        audioButton.setBounds (20, getHeight() - 52, 210, 32);
-
-        const int rx = 470 + 100, rw = getWidth() - rx - 20;
-        versionBox.setBounds (rx, 40, rw, 24);
-        addVersionButton.setBounds (470, 72, getWidth() - 470 - 20, 28);
-        semitoneBox.setBounds (rx, 112, rw - 110, 24);
-        prepareButton.setBounds (rx + rw - 100, 110, 100, 28);
-        deleteButton.setBounds (470, 146, getWidth() - 470 - 20, 28);
-        levellerButton.setBounds (rx, 288, 90, 24);
-        targetSlider.setBounds (rx, 318, rw, 24);
+        const int y = getHeight() / 2 + 8, w = 190;
+        files.setBounds (getWidth() / 2 - w - 6, y, w, 44);
+        empty.setBounds (getWidth() / 2 + 6, y, w, 44);
     }
 
 private:
-    MainComponent& owner;
-    juce::TextEditor titleEditor, keyEditor, bpmEditor, offsetEditor;
-    juce::ComboBox ltcChannelBox, ltcRateBox;
-    juce::Slider accentSlider, quarterSlider, eighthSlider, sixteenthSlider;
-    ui::IconButton applyButton, audioButton;
-    juce::ComboBox versionBox, semitoneBox;
-    ui::IconButton addVersionButton, prepareButton, deleteButton, levellerButton;
-    juce::Slider targetSlider;
-    int lastVersionCount = -1, lastActive = -2;
-    static constexpr int leftW = 445; // left column (song, LTC, click); right column from x = 470
+    ui::IconButton files { ui::IconButton::Icon::None, "Scegli i file..." }, empty { ui::IconButton::Icon::None, "Solo click e pad" };
 };
-} // namespace
 
 // ---------------------------------------------------------------------------------------------
 
@@ -333,6 +73,7 @@ MainComponent::MainComponent()
     deviceManager.addAudioCallback (&blockClock);     // before any engine: it numbers the device blocks
     deviceManager.addChangeListener (this);
     setWantsKeyboardFocus (true);
+    setOpaque (true);
 
     addAndMakeVisible (setlistPanel);
     addAndMakeVisible (sectionBar);
@@ -386,7 +127,7 @@ MainComponent::MainComponent()
         else if (! engine.isPlaying() && ! deckAudible())
         {
             engine.startClickFirst();
-            transientStatus = engine.isClickFirst() ? "Click: premi Play, la sequenza parte sul prossimo 1" : juce::String();
+            transientStatus = engine.isClickFirst() ? "Premi Play: la sequenza parte dopo una battuta" : juce::String();
         }
         clickFirstButton.setOn (engine.isClickFirst());
     };
@@ -405,7 +146,9 @@ MainComponent::MainComponent()
     editButton.onClick = [this] { timeline.setEditMode (editButton.isOn()); };
     menuButton.onClick = [this] { showMenu(); };
     followButton.onClick = [this] { timeline.setFollow (followButton.isOn()); };
-    timelineButton.setFontSize (10.0f);
+    timelineButton.setFontSize (11.0f);
+    timelineButton.setBare (true);
+    timelineButton.setAlignLeft (true);
     timelineButton.onClick = [this] { setTimelineHidden (! settings.timelineHidden); saveAppSettings(); };
     addAndMakeVisible (timelineButton);
     zoomOutButton.onClick = [this] { timeline.zoomBy (1.0 / 1.4); };
@@ -413,6 +156,9 @@ MainComponent::MainComponent()
     fitButton.onClick = [this] { timeline.zoomToFit(); };
 
     mixer.onGuideChannel = [this] (int ch) { settings.guideChannel = ch; saveAppSettings(); };
+    mixer.onClickChannel = [this] (int ch) { settings.clickChannel = ch; saveAppSettings(); };
+    mixer.onPadOutput = [this] (int pair) { settings.padPair = pair; saveAppSettings(); };
+    mixer.onMasterLevel = [this] (float db) { settings.masterDb = db; }; // saved with the rest, once a second
     mixer.onClickOptions = [this] (juce::Component& b) { showClickOptions (b); };
     mixer.onGuideChoiceChanged = [this] { syncCurrentSong(); };
     mixer.onRemoveTrack = [this] (int i) { askRemoveTrack (i); };
@@ -428,7 +174,7 @@ MainComponent::MainComponent()
             repaint();
             return;
         }
-        if (engine.songForEditing().moveTrack (from, to))
+        if (engine.songForEditing().moveTrack (engine.stemTrackIndex (from), engine.stemTrackIndex (to)))
         {
             reloadCurrentSong ("Traccia spostata");
             syncCurrentSong();
@@ -477,7 +223,7 @@ MainComponent::MainComponent()
     setlistPanel.onNewEmptySong = [this] { askEmptySong(); };
     setlistPanel.onSongRemovedFromLibrary = [this] (const juce::String& id)
     {
-        if (id == currentSongId) currentSongId.clear();
+        if (id == currentSongId) { currentSongId.clear(); updateWelcome(); }
         if (id == queuedSongId) queuedSongId.clear();
         analysisQueue.removeString (id);
     };
@@ -487,6 +233,7 @@ MainComponent::MainComponent()
     loadAppSettings();
     applyMidiClock(); // MIDI clock to the outputs chosen last time
 
+    updateWelcome();
     setSize (1440, 860);
     startTimerHz (30);
 }
@@ -533,7 +280,9 @@ void MainComponent::resized()
     place (keyButton, 96, 0);
     // the transport in the middle of the window (not over the title, not over the buttons on the right)
     const int transportW = 54 + 8 + 54 + 8 + 86 + 8 + 54;
-    const int tx = juce::jlimit (336 + 180, juce::jmax (336 + 180, keyButton.getX() - 24 - transportW), getWidth() / 2 - transportW / 2);
+    const int titleX = SetlistPanel::preferredWidth + gutter + 2; // the title starts where the song's column starts
+    const int tx = juce::jlimit (titleX + 180, juce::jmax (titleX + 180, keyButton.getX() - 24 - transportW), getWidth() / 2 - transportW / 2);
+    infoArea = { titleX, 10, tx - 16 - titleX, 60 };
     clickFirstButton.setBounds (tx, by, 54, bh);
     rewindButton.setBounds (tx + 62, by, 54, bh);
     playButton.setBounds (tx + 124, by, 86, bh);
@@ -546,10 +295,10 @@ void MainComponent::resized()
     auto fplace = [&] (ui::IconButton& b, int w)
     {
         fx -= w;
-        b.setBounds (fx, footer.getY() + 3, w, footer.getHeight() - 6);
+        b.setBounds (fx, footer.getY() + 2, w, footer.getHeight() - 5);
         fx -= 6;
     };
-    const bool hidden = settings.timelineHidden;
+    const bool hidden = settings.timelineHidden || welcome != nullptr; // no zoom without a timeline
     for (auto* b : { &fitButton, &zoomInButton, &zoomOutButton, &followButton })
         b->setVisible (! hidden);
     if (! hidden)
@@ -563,7 +312,7 @@ void MainComponent::resized()
     timelineButton.setIcon (hidden ? ui::IconButton::Icon::TriRight : ui::IconButton::Icon::TriDown);
 
     setlistPanel.setBounds (r.removeFromLeft (SetlistPanel::preferredWidth));
-    timeline.setVisible (true);
+    timeline.setVisible (welcome == nullptr);
     if (hidden)
     {
         // folded: big blocks to tap, the timeline down to its ruler and arrangement row (where you are in
@@ -581,6 +330,8 @@ void MainComponent::resized()
     // the toggle in the ruler's corner, the same open or folded
     timelineButton.setBounds (timeline.getX() + gutter, timeline.getY() + 2, TimelineComponent::headerW - 2 * gutter, TimelineComponent::rulerH - 4);
     timelineButton.toFront (false);
+    if (welcome != nullptr)
+        welcome->setBounds (setlistPanel.getRight(), headerH, getWidth() - setlistPanel.getRight(), getHeight() - headerH - footerH);
 }
 
 void MainComponent::setTimelineHidden (bool hidden)
@@ -614,102 +365,99 @@ void MainComponent::paint (juce::Graphics& g)
         g.drawImageAt (glowImage, 0, 0);
     }
 
-    const auto& song = engine.getSong();
-    const double t = engine.positionSeconds();
+    const auto clip = g.getClipBounds();
+    if (clip.intersects (headerBounds()))
+        paintHeader (g, clip);
+    if (clip.intersects (footerBounds()))
+        paintFooter (g);
+}
 
-    // header background
+void MainComponent::paintHeader (juce::Graphics& g, juce::Rectangle<int> clip)
+{
+    const auto& song = engine.getSong();
     g.setColour (ui::col::panel);
     g.fillRect (headerBounds());
-    g.setColour (ui::col::line);
-    g.fillRect (0, headerH - 1, getWidth(), 1);
 
-    // tempo block
     const auto bpm = song.tempo.initialBpm();
     const juce::String bpmText = std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String ((int) std::lround (bpm))
                                                                          : juce::String (bpm, 1);
-    // the tempo in a box like the clock next to it (same height, same corners)
-    g.setColour (draggingBpm ? ui::col::panelHi.brighter (0.15f) : ui::col::panelHi);
-    g.fillRoundedRectangle (bpmArea().toFloat(), ui::corner (8.0f));
-    if (bpmEditable()) // empty song: drag up/down or double click to change it
+    if (currentSongId.isEmpty())
+        return; // nothing loaded: nothing to tell
+    if (clip.intersects (bpmArea())) // tempo and metre: click for the menu; empty song: drag up / down
     {
-        g.setColour (ui::col::textFaint);
-        const float ax = (float) bpmArea().getRight() - 9.0f;
-        juce::Path up, dn;
-        up.addTriangle (ax - 3.5f, 23.0f, ax + 3.5f, 23.0f, ax, 18.0f);
-        dn.addTriangle (ax - 3.5f, 31.0f, ax + 3.5f, 31.0f, ax, 36.0f);
-        g.fillPath (up);
-        g.fillPath (dn);
-    }
-    g.setColour (ui::col::text);
-    g.setFont (ui::font (24.0f, true));
-    g.drawText (bpmText, 12, 12, 80, 30, juce::Justification::centred, false);
-    g.setColour (ui::col::line);
-    g.fillRect (27, 43, 50, 1);
-    g.setColour (ui::col::textDim);
-    g.setFont (ui::font (14.0f, true));
-    g.drawText (juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator),
-                12, 47, 80, 20, juce::Justification::centred, false);
-
-    // clock block
-    const double bar = song.tempo.secondsToBar (t);
-    const int barInt = (int) std::floor (bar);
-    const int beat = (int) std::floor ((bar - barInt) * song.tempo.beatsPerBar()) + 1;
-    const double total = song.sections.empty() ? 0.0 : song.tempo.barToSeconds (song.totalBars());
-    const double startSec = song.sections.empty() ? 0.0 : song.tempo.barToSeconds (song.sections.front().startBar);
-
-    g.setColour (ui::col::panelHi);
-    g.fillRoundedRectangle (100.0f, 10.0f, 218.0f, 60.0f, ui::corner (8.0f)); // 8 px after the tempo box
-    g.setColour (ui::col::text);
-    g.setFont (ui::mono (30.0f));
-    g.drawText (formatClock (t), 112, 12, 200, 34, juce::Justification::centredLeft, false); // text 12 px in, like the title rows
-    g.setColour (ui::col::textDim);
-    g.setFont (ui::mono (11.5f));
-    g.drawText ("BAR " + juce::String (barInt + 1) + "." + juce::String (beat)
-                    + (total > 0.0 ? "   -" + formatShort (engine.remainingSeconds()) : juce::String()),
-                112, 47, 198, 16, juce::Justification::centredLeft, false);
-    juce::ignoreUnused (startSec);
-
-    // title block
-    const int titleX = 336;
-    const int titleRight = rewindButton.getX() > 0 ? rewindButton.getX() - 16 : getWidth() - 400;
-    g.setColour (ui::col::text);
-    g.setFont (ui::font (21.0f, true));
-    const juce::String title = song.title.empty() ? juce::String ("Nessun brano") : juce::String (song.title);
-    g.drawText (title, titleX, 14, juce::jmax (80, titleRight - titleX), 28, juce::Justification::centredLeft, true);
-
-    g.setColour (ui::col::textDim);
-    g.setFont (ui::font (12.5f));
-    juce::String sub;
-    if (! song.currentKey().empty())
-    {
-        sub << juce::String (song.currentKey());
-        if (song.activeVersion >= 0)
+        if (draggingBpm)
         {
-            const auto& v = song.versions[(size_t) song.activeVersion];
-            sub << (v.generated ? juce::String (" (trasposta ") + (v.semitones > 0 ? "+" : "") + juce::String (v.semitones) + ")"
-                                : juce::String (" (versione)"));
+            g.setColour (ui::col::panelHi);
+            g.fillRoundedRectangle (bpmArea().toFloat(), ui::corner (8.0f));
         }
-        sub << "   -   ";
+        const auto r = bpmArea().withTrimmedLeft (6);
+        g.setColour (ui::col::text);
+        g.setFont (ui::font (25.0f, true));
+        g.drawText (bpmText, r.getX(), 12, r.getWidth(), 34, juce::Justification::centredLeft, false);
+        g.setColour (ui::col::textDim);
+        g.setFont (ui::font (13.0f));
+        g.drawText (juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator),
+                    r.getX(), 47, r.getWidth(), 18, juce::Justification::centredLeft, false);
+        if (bpmEditable())
+        {
+            g.setColour (ui::col::textFaint);
+            const float ax = (float) bpmArea().getRight() - 9.0f;
+            juce::Path p;
+            p.addTriangle (ax - 3.5f, 27.0f, ax + 3.5f, 27.0f, ax, 22.0f);
+            p.addTriangle (ax - 3.5f, 32.0f, ax + 3.5f, 32.0f, ax, 37.0f);
+            g.fillPath (p);
+        }
     }
-    sub << bpmText << " BPM";
-    if (song.isEmpty()) sub << "   -   canzone vuota (click e pad)";
-    else sub << "   -   " << juce::String (engine.numStems()) << " tracce";
-    g.drawText (sub, titleX, 44, juce::jmax (80, titleRight - titleX), 18, juce::Justification::centredLeft, true);
 
-    // live indicator
-    if (engine.isPlaying())
+    if (clip.intersects (clockArea()))
     {
-        g.setColour (engine.isFading() ? ui::col::warn : ui::col::accent);
-        g.fillEllipse (titleX, 66.0f, 6.0f, 6.0f);
+        const double t = engine.positionSeconds();
+        const double bar = song.tempo.secondsToBar (t);
+        const int barInt = (int) std::floor (bar);
+        const int beat = (int) std::floor ((bar - barInt) * song.tempo.beatsPerBar()) + 1;
+        const auto r = clockArea();
+        g.setColour (ui::col::text);
+        g.setFont (ui::mono (28.0f));
+        g.drawText (formatClock (t), r.getX(), 12, r.getWidth(), 34, juce::Justification::centredLeft, false);
+        g.setColour (ui::col::textDim);
+        g.setFont (ui::mono (11.5f));
+        g.drawText (juce::String (barInt + 1) + "." + juce::String (beat)
+                        + (song.sections.empty() ? juce::String() : "   -" + formatShort (engine.remainingSeconds())),
+                    r.getX(), 48, r.getWidth(), 16, juce::Justification::centredLeft, false);
     }
 
+    if (clip.intersects (infoArea))
+    {
+        g.setColour (ui::col::text);
+        g.setFont (ui::font (21.0f, true));
+        g.drawText (juce::String (song.title), infoArea.withHeight (36), juce::Justification::centredLeft, true);
+
+        juce::String sub;
+        if (! song.currentKey().empty())
+        {
+            sub << juce::String (song.currentKey());
+            if (song.activeVersion >= 0)
+            {
+                const auto& v = song.versions[(size_t) song.activeVersion];
+                sub << (v.generated ? juce::String (" (trasposta ") + (v.semitones > 0 ? "+" : "") + juce::String (v.semitones) + ")"
+                                    : juce::String (" (versione)"));
+            }
+            sub << "   ";
+        }
+        sub << (song.isEmpty() ? juce::String ("Click e pad") : juce::String (engine.numStems()) + " tracce");
+        g.setColour (ui::col::textDim);
+        g.setFont (ui::font (12.5f));
+        g.drawText (sub, infoArea.withTrimmedTop (36).withHeight (18), juce::Justification::centredLeft, true);
+    }
+}
+
+void MainComponent::paintFooter (juce::Graphics& g)
+{
     // footer
     const auto fb = footerBounds();
     g.setColour (ui::col::panel);
     g.fillRect (fb);
-    g.setColour (ui::col::line);
-    g.fillRect (fb.getX(), fb.getY(), fb.getWidth(), 1);
-    g.setColour (ui::col::textDim);
+    g.setColour (ui::col::textFaint);
     g.setFont (ui::font (11.0f));
     auto status = engine.statusMessage();
     if (transposer != nullptr)
@@ -724,8 +472,20 @@ void MainComponent::paint (juce::Graphics& g)
         status = "Download del modello per la guida...";
     else if (status.isEmpty())
         status = transientStatus;
-    g.drawText (engine.deviceDescription() + (status.isNotEmpty() ? "     -     " + status : juce::String()),
-                fb.getX() + 12, fb.getY(), fb.getWidth() - 320, fb.getHeight(), juce::Justification::centredLeft, true);
+    // messages first and readable; the card's name is only a reminder
+    const auto device = engine.deviceDescription();
+    auto area = fb.withTrimmedLeft (18).withTrimmedRight (settings.timelineHidden ? 20 : 250);
+    if (status.isNotEmpty())
+    {
+        const auto f = ui::font (12.0f, true);
+        g.setFont (f);
+        g.setColour (ui::col::text);
+        const int w = juce::jmin (area.getWidth(), juce::GlyphArrangement::getStringWidthInt (f, status) + 24);
+        g.drawText (status, area.removeFromLeft (w), juce::Justification::centredLeft, true);
+        g.setFont (ui::font (11.0f));
+        g.setColour (ui::col::textFaint);
+    }
+    g.drawText (device, area, juce::Justification::centredLeft, true);
 }
 
 void MainComponent::setEmptySongBpm (double bpm, bool settle)
@@ -748,7 +508,7 @@ void MainComponent::setEmptySongBpm (double bpm, bool settle)
 void MainComponent::mouseMove (const juce::MouseEvent& e)
 {
     const bool over = bpmArea().contains (e.getPosition()) && engine.getSong().sections.size() > 0;
-    setMouseCursor (! over ? juce::MouseCursor::NormalCursor
+    setMouseCursor (! over ? (infoArea.contains (e.getPosition()) && currentSongId.isNotEmpty() ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor)
                            : bpmEditable() ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::PointingHandCursor);
 }
 
@@ -794,6 +554,11 @@ void MainComponent::showTempoMenu()
 
 void MainComponent::mouseDown (const juce::MouseEvent& e)
 {
+    if (infoArea.contains (e.getPosition()) && currentSongId.isNotEmpty())
+    {
+        showSongWindow (*this);
+        return;
+    }
     if (engine.getSong().sections.size() > 0 && bpmArea().contains (e.getPosition())
         && (! bpmEditable() || e.mods.isPopupMenu()))
     {
@@ -853,6 +618,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     if (timeline.isEditMode() && (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey))
         return timeline.deleteSelectedSection();
 
+    if (k == juce::KeyPress (',', juce::ModifierKeys::commandModifier, 0))
+    {
+        showSettingsWindow (*this);
+        return true;
+    }
     if (k == juce::KeyPress::spaceKey)
     {
         togglePlay();
@@ -920,6 +690,45 @@ void MainComponent::togglePlay()
     }
     else
         engine.play();
+    wake();
+    // the followers of the MIDI clock hear about it as soon as the first block is out, not at the next tick
+    if (auto* dev = deviceManager.getCurrentAudioDevice())
+    {
+        juce::Component::SafePointer<MainComponent> safe (this);
+        juce::Timer::callAfterDelay (3 + juce::roundToInt (1000.0 * dev->getCurrentBufferSizeSamples() / juce::jmax (8000.0, dev->getCurrentSampleRate())),
+                                     [safe] { if (safe != nullptr) safe->updateMidiClock(); });
+    }
+}
+
+void MainComponent::wake()
+{
+    lastBusyMs = juce::Time::getMillisecondCounter();
+    if (slowTimer)
+    {
+        slowTimer = false;
+        startTimerHz (30);
+    }
+}
+
+void MainComponent::updateMidiClock()
+{
+    // the tempo of what is sounding (the next song once it has started on the second engine)
+    const AudioEngine& src = (nextDeck != nullptr && nextDeck->isPlaying()) ? *nextDeck : engine;
+    const auto& tm = src.getSong().tempo;
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    const bool sounding = engine.isPlaying() || deckAudible();
+    if (! sounding && engine.isClickFirst()) // the click alone: MainStage follows it already
+        midiClock.update (engine.clickFirstBpm(), true, engine.clickFirstBeat(), nowMs);
+    else
+    {
+        const double beat = tm.secondsToBeat (src.positionSecondsSmooth());
+        midiClock.update (sounding ? tm.bpmAtBeat (juce::jmax (0.0, beat)) : tm.initialBpm(), sounding, juce::jmax (0.0, beat), nowMs);
+    }
+    // the clock goes out when the audio is heard: our buffer later, minus the buffer of the app that follows it
+    if (auto* dev = deviceManager.getCurrentAudioDevice())
+        midiClock.setDelayMs ((dev->getCurrentBufferSizeSamples() - settings.midiClockReceiverBuffer) * 1000.0
+                                  / juce::jmax (8000.0, dev->getCurrentSampleRate())
+                              + settings.midiClockOffsetMs);
 }
 
 void MainComponent::timerCallback()
@@ -945,25 +754,7 @@ void MainComponent::timerCallback()
             juce::Desktop::setScreenSaverEnabled (! awake);
         }
     }
-    {
-        // MIDI clock: the tempo of what is sounding (the next song once it has started on the second engine)
-        const AudioEngine& src = (nextDeck != nullptr && nextDeck->isPlaying()) ? *nextDeck : engine;
-        const auto& tm = src.getSong().tempo;
-        const double nowMs = juce::Time::getMillisecondCounterHiRes();
-        const bool sounding = engine.isPlaying() || deckAudible();
-        if (! sounding && engine.isClickFirst()) // the click alone: MainStage follows it already
-            midiClock.update (engine.clickFirstBpm(), true, engine.clickFirstBeat(), nowMs);
-        else
-        {
-            const double beat = tm.secondsToBeat (src.positionSecondsSmooth());
-            midiClock.update (sounding ? tm.bpmAtBeat (juce::jmax (0.0, beat)) : tm.initialBpm(), sounding, juce::jmax (0.0, beat), nowMs);
-        }
-        // the clock goes out when the audio is heard: our buffer later, minus the buffer of the app that follows it
-        if (auto* dev = deviceManager.getCurrentAudioDevice())
-            midiClock.setDelayMs ((dev->getCurrentBufferSizeSamples() - settings.midiClockReceiverBuffer) * 1000.0
-                                      / juce::jmax (8000.0, dev->getCurrentSampleRate())
-                                  + settings.midiClockOffsetMs);
-    }
+    updateMidiClock();
 
     if (! engine.isPlaying() && ! deckAudible())
     {
@@ -985,14 +776,19 @@ void MainComponent::timerCallback()
             startAnalysis (next);
         }
     }
-    if (autosaveTicks % 6 == 0)
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - lastUndoMs >= 190)
+    {
+        lastUndoMs = now;
         trackUndo();
+    }
     if (! engine.isPlaying() && pendingKeyVersion != -2)
     {
         const int v = pendingKeyVersion;
         pendingKeyVersion = -2;
         selectKeyVersion (v);
     }
+    const bool sounding = engine.isPlaying() || deckAudible();
     updateKeyButton();
     fadeButton.setOn (engine.isSequenceFaded());
     if (engine.generatedGuideActive() != lastGuideStrip) // arrangement on/off: the generated guide strip comes and goes
@@ -1000,17 +796,17 @@ void MainComponent::timerCallback()
         lastGuideStrip = engine.generatedGuideActive();
         mixer.rebuild();
     }
-    if (++autosaveTicks >= 30) // about once a second: save what changed (title, mixer, structure...)
+    if (now - lastSaveMs >= 1000) // once a second: save what changed (title, mixer, structure...)
     {
-        autosaveTicks = 0;
+        lastSaveMs = now;
         logAudioHealth();
+        if (! sounding) updateWelcome();
         syncCurrentSong();
         saveAppSettings();
     }
     setlistPanel.setCurrent (currentSongId, queuedSongId);
     mixer.tick(); // timeline and arrangement bar follow the screen refresh on their own (VBlank)
 
-    const bool sounding = engine.isPlaying() || deckAudible();
     playButton.setIcon (sounding ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
     {
         // click first: its button pulses on the beat; Play blinks while it waits for the downbeat
@@ -1022,8 +818,16 @@ void MainComponent::timerCallback()
         playButton.setOn (sounding || (cf && engine.clickFirstArmed() && onBeat));
     }
 
-    const double t = engine.positionSeconds();
-    const juce::String key = formatClock (t) + (engine.isPlaying() ? "|p" : "|s") + (engine.isFading() ? "|f" : "|n");
+    // the clock ten times a second; the rest of the header only when it changes
+    const auto clock = formatClock (engine.positionSeconds());
+    if (clock != lastClockKey)
+    {
+        lastClockKey = clock;
+        repaint (clockArea());
+    }
+    const auto& song = engine.getSong();
+    const juce::String key = juce::String (song.title) + "|" + juce::String (song.currentKey()) + "|" + juce::String (song.tempo.initialBpm(), 2)
+                           + "|" + juce::String (song.activeVersion) + "|" + juce::String (engine.numStems());
     if (key != lastHeaderKey)
     {
         lastHeaderKey = key;
@@ -1040,6 +844,15 @@ void MainComponent::timerCallback()
         repaint (footerBounds());
     }
 
+    // nothing sounds and nothing moves: a slower timer (the click, the band and the screen don't need more)
+    if (sounding || engine.isClickFirst() || engine.isPadPlaying() || transposer != nullptr || analyzer != nullptr || draggingBpm || mixer.moving())
+        lastBusyMs = now;
+    if (const bool slow = now - lastBusyMs > 1500; slow != slowTimer)
+    {
+        slowTimer = slow;
+        startTimerHz (slow ? 10 : 30);
+    }
+
     // keep the keyboard shortcuts working unless a dialog / text field has the focus
     if (juce::Component::getCurrentlyModalComponent() == nullptr && ! hasKeyboardFocus (true))
         if (auto* peer = getPeer())
@@ -1051,305 +864,189 @@ void MainComponent::timerCallback()
 // Menu and dialogs
 // ---------------------------------------------------------------------------------------------
 
-void MainComponent::addMidiClockMenu (juce::PopupMenu& m)
-{
-    juce::PopupMenu sub;
-    const auto devices = juce::MidiOutput::getAvailableDevices();
-    if (MidiClock::virtualPortSupported())
-        sub.addItem ("Porta virtuale Sequenze", true, settings.midiClockVirtual,
-                     [this] { settings.midiClockVirtual = ! settings.midiClockVirtual; applyMidiClock(); saveAppSettings(); });
-    for (const auto& d : devices)
-    {
-        if (d.name == "Sequenze") continue; // our own virtual port
-        const bool on = settings.midiClockOuts.contains (d.identifier);
-        sub.addItem (d.name, true, on, [this, id = d.identifier, on]
-        {
-            if (on) settings.midiClockOuts.removeString (id); else settings.midiClockOuts.add (id);
-            applyMidiClock();
-            saveAppSettings();
-        });
-    }
-    if (devices.isEmpty() && ! MidiClock::virtualPortSupported())
-        sub.addItem ("Nessuna uscita MIDI", false, false, [] {});
-    sub.addSeparator();
-    sub.addItem ("Spento", settings.midiClockOuts.size() > 0 || settings.midiClockVirtual, false,
-                 [this] { settings.midiClockOuts.clear(); settings.midiClockVirtual = false; applyMidiClock(); saveAppSettings(); });
-    sub.addSeparator();
-    juce::PopupMenu fix;
-    for (int ms : { -20, -10, -5, 0, 5, 10, 20, 30 })
-        fix.addItem ((ms > 0 ? "+" : "") + juce::String (ms) + " ms" + (ms == 0 ? "  (auto)" : ms < 0 ? "  prima" : "  dopo"), true, settings.midiClockOffsetMs == ms,
-                     [this, ms] { settings.midiClockOffsetMs = ms; saveAppSettings(); });
-    sub.addSubMenu ("Correzione", fix);
-    juce::PopupMenu recv;
-    for (int b : { 32, 64, 128, 256, 512 })
-        recv.addItem (juce::String (b), true, settings.midiClockReceiverBuffer == b,
-                      [this, b] { settings.midiClockReceiverBuffer = b; saveAppSettings(); });
-    sub.addSubMenu ("Buffer di MainStage", recv);
-    const auto open = midiClock.openNames();
-    m.addSubMenu ("MIDI Clock" + (open.isEmpty() ? juce::String() : "  (" + open.joinIntoString (", ") + ")"), sub);
-}
-
 void MainComponent::showMenu()
 {
+    // short on purpose: what is about this song in its window, what is technical in the settings
+    const bool hasSong = currentSongId.isNotEmpty();
+    const auto cmd = juce::ModifierKeys::commandModifier;
+    auto keys = [] (juce::KeyPress k) { return k.getTextDescriptionWithIcons(); };
+    auto item = [] (int id, const juce::String& text, bool enabled, const juce::String& shortcut = {})
+    {
+        juce::PopupMenu::Item i (text);
+        i.itemID = id;
+        i.isEnabled = enabled;
+        i.shortcutKeyDescription = shortcut;
+        return i;
+    };
     juce::PopupMenu m;
-    m.addItem (30, juce::String ("Annulla") + "    (" + juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons() + ")", ! undoStack.empty() || changing);
-    m.addItem (31, juce::String ("Ripeti") + "    (" + juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0).getTextDescriptionWithIcons() + ")", ! redoStack.empty());
+    m.addItem (item (1, "Nuova canzone dalle tracce...", true));
+    m.addItem (item (2, "Nuova canzone solo click e pad...", true));
     m.addSeparator();
-    m.addItem (1, "Importa multitraccia...");
-    m.addItem (2, "Canzone vuota...");
-    {
-        juce::PopupMenu pads;
-        pads.addItem (50, "Cartella pad..." + (padSounds.empty() ? juce::String() : "   - " + juce::String ((int) padSounds.size()) + " suoni"));
-        juce::PopupMenu base;
-        for (const auto& [n, ps] : padSounds)
-            base.addItem (600 + n, padSoundName (n), true, settings.padDefault == n);
-        pads.addSubMenu ("Suono base", base, ! padSounds.empty());
-        pads.addItem (3, "Carica un file per questa canzone...");
-        m.addSubMenu ("Pad", pads);
-    }
-    {
-        juce::PopupMenu skins;
-        for (int k = 0; k < ui::skinCount; ++k)
-            skins.addItem (70 + k, ui::skinName ((ui::Skin) k), true, settings.skin == k);
-        m.addSubMenu ("Skin", skins);
-    }
-    m.addItem (51, "Ricollega file mancanti...");
-    m.addItem (52, "Mostra diagnosi audio");
+    m.addItem (item (30, "Annulla", ! undoStack.empty() || changing, keys (juce::KeyPress ('z', cmd, 0))));
+    m.addItem (item (31, "Ripeti", ! redoStack.empty(), keys (juce::KeyPress ('z', cmd | juce::ModifierKeys::shiftModifier, 0))));
     m.addSeparator();
-    const bool hasSong = currentSongId.isNotEmpty() && ! engine.getSong().isEmpty();
-    m.addItem (6, "Rianalizza griglia (click) e struttura (guida)", hasSong && analyzer == nullptr);
-    juce::PopupMenu lang;
-    for (auto [id, code, name] : { std::tuple<int, const char*, const char*> { 20, "auto", "Automatica" },
-                                   { 21, "en", "Inglese" }, { 22, "it", "Italiano" } })
-        lang.addItem (id, name, true, settings.guideLanguage == code);
-    m.addSubMenu ("Lingua della guida", lang);
-    if (! GuideAnalyzer::speechRecognitionAvailable())
-        m.addItem (7, "Riconoscimento guida non incluso in questa build", false);
-    else if (GuideAnalyzer::defaultModelFile().existsAsFile())
-        m.addItem (7, "Modello per la guida: installato", false, true);
-    else
-        m.addItem (7, "Scarica modello per la guida (" + juce::String (GuideAnalyzer::modelSizeMB) + " MB)...", modelDownload == nullptr);
-    m.addSeparator();
-    m.addItem (9, "Uscite: ogni traccia mono su un'uscita (1, 2, 3...)", hasSong);
-    m.addSeparator();
-    m.addItem (40, "Kit voce guida (cartella dei tuoi annunci)..." + juce::String (engine.hasGuideKit() ? "   - " + juce::String (engine.guideKitCues().size()) + " annunci" : juce::String()));
-    m.addItem (41, "Guida generata in questa canzone", currentSongId.isNotEmpty(), engine.getSong().generatedGuide);
-    addMidiClockMenu (m);
-    m.addItem (4, "Impostazioni...");
-    m.addItem (5, "Impostazioni audio...");
-    m.addItem (8, "Apri cartella libreria");
+    m.addItem (item (3, "Questa canzone...", hasSong));
+    if (hasSong && countMissingFiles (engine.getSong()) > 0)
+        m.addItem (item (51, "Ricollega i file mancanti...", true));
+    m.addItem (item (4, "Impostazioni...", true, keys (juce::KeyPress (',', cmd, 0))));
 
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (menuButton), [this] (int r)
+    juce::Component::SafePointer<MainComponent> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (menuButton), [safe] (int r)
     {
-        if (r >= 600 && r < 1000)
-        {
-            settings.padDefault = r - 600;
-            saveAppSettings();
-            applySongPad();
-            return;
-        }
+        if (safe == nullptr) return;
+        auto& self = *safe;
         switch (r)
         {
-            case 1: chooseFiles(); break;
-            case 2: askEmptySong(); break;
-            case 3: choosePad(); break;
-            case 50: choosePadFolder(); break;
-            case 51: chooseRelinkFolder(); break;
-            case 70: case 71: case 72: settings.skin = r - 70; saveAppSettings(); setSkin (settings.skin); break;
-            case 52: diagnosisFile().create(); diagnosisFile().revealToUser(); break;
-            case 4: showSettings(); break;
-            case 5: showAudioSettings(); break;
-            case 6:
-            {
-                if (! engine.getSong().userEditedStructure) { startAnalysis (currentSongId, true); break; }
-                auto opts = juce::MessageBoxOptions().withTitle ("Rianalizza")
-                                .withMessage ("Hai gia' modificato la struttura di questa canzone. Vuoi sostituirla con quella letta dalla guida?")
-                                .withButton ("Sostituisci").withButton ("Solo la griglia").withButton ("Annulla")
-                                .withAssociatedComponent (this);
-                juce::AlertWindow::showAsync (opts, [this] (int b)
-                {
-                    if (b == 1) engine.songForEditing().userEditedStructure = false;
-                    if (b == 1 || b == 2) startAnalysis (currentSongId, true);
-                });
-                break;
-            }
-            case 7: downloadModel(); break;
-            case 30: undo(); break;
-            case 40: chooseGuideKit(); break;
-            case 41:
-                engine.setGeneratedGuide (! engine.getSong().generatedGuide);
-                mixer.rebuild();
-                if (engine.getSong().generatedGuide && ! engine.hasGuideKit())
-                    chooseGuideKit();
-                break;
-            case 9:
-            {
-                const int numOut = engine.getNumOutputChannels();
-                for (int i = 0; i < engine.numStems(); ++i)
-                    engine.setStemMonoOutput (i, i % juce::jmax (1, numOut));
-                mixer.rebuild();
-                transientStatus = juce::String (engine.numStems()) + " tracce mono sulle uscite 1-" + juce::String (juce::jmin (engine.numStems(), numOut))
-                                + (engine.numStems() > numOut ? " (la scheda ha solo " + juce::String (numOut) + " uscite: alcune condivise)" : juce::String());
-                break;
-            }
-            case 31: redo(); break;
-            case 8: library.rootFolder().startAsProcess(); break;
-            case 20: settings.guideLanguage = "auto"; break;
-            case 21: settings.guideLanguage = "en"; break;
-            case 22: settings.guideLanguage = "it"; break;
+            case 1: self.chooseFiles(); break;
+            case 2: self.askEmptySong(); break;
+            case 3: showSongWindow (self); break;
+            case 4: showSettingsWindow (self); break;
+            case 30: self.undo(); break;
+            case 31: self.redo(); break;
+            case 51: self.chooseRelinkFolder(); break;
             default: break;
         }
     });
 }
 
-void MainComponent::showSettings()
+void MainComponent::reanalyse()
 {
-    juce::DialogWindow::LaunchOptions o;
-    o.content.setOwned (new SettingsPanel (*this));
-    o.dialogTitle = "Impostazioni";
-    o.componentToCentreAround = this;
-    o.dialogBackgroundColour = ui::col::bg;
-    o.escapeKeyTriggersCloseButton = true;
-    o.useNativeTitleBar = true;
-    o.resizable = false;
-    o.launchAsync();
+    if (currentSongId.isEmpty() || engine.getSong().isEmpty() || analyzer != nullptr)
+        return;
+    if (! engine.getSong().userEditedStructure)
+    {
+        startAnalysis (currentSongId, true);
+        return;
+    }
+    auto opts = juce::MessageBoxOptions().withTitle ("Hai modificato le parti di questa canzone")
+                    .withMessage ("Vuoi sostituirle con quelle lette dalla guida?")
+                    .withButton ("Sostituisci").withButton ("Solo la griglia").withButton ("Annulla")
+                    .withAssociatedComponent (this);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::AlertWindow::showAsync (opts, [safe] (int b)
+    {
+        if (safe == nullptr) return;
+        if (b == 1) safe->engine.songForEditing().userEditedStructure = false;
+        if (b == 1 || b == 2) safe->startAnalysis (safe->currentSongId, true);
+    });
 }
+
+void MainComponent::spreadOutputs()
+{
+    const int numOut = engine.getNumOutputChannels();
+    for (int i = 0; i < engine.numStems(); ++i)
+        engine.setStemMonoOutput (i, i % juce::jmax (1, numOut));
+    mixer.rebuild();
+    transientStatus = engine.numStems() > numOut ? "La scheda ha " + juce::String (numOut) + " uscite: alcune tracce la condividono"
+                                                 : "Tracce sulle uscite 1-" + juce::String (engine.numStems());
+}
+
+void MainComponent::toggleGeneratedGuide()
+{
+    engine.setGeneratedGuide (! engine.getSong().generatedGuide);
+    mixer.rebuild();
+    if (engine.getSong().generatedGuide && ! engine.hasGuideKit())
+        chooseGuideKit();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files dropped on the window
+// ---------------------------------------------------------------------------------------------
 
 namespace
 {
-// Card, rate and buffer: only what is needed live, the buffer in the classic powers of two
-class AudioSettingsPanel : public juce::Component, private juce::ChangeListener
+const char* const audioPatterns = "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.m4a;*.ogg";
+
+juce::Array<juce::File> audioFilesIn (const juce::File& folder)
 {
-public:
-    explicit AudioSettingsPanel (juce::AudioDeviceManager& m) : dm (m)
-    {
-        for (auto* c : { &type, &device, &rate, &buffer })
-        {
-            addAndMakeVisible (*c);
-            c->onChange = [this, c] { changed (c); };
-        }
-        note.setText ("Con MainStage: stessa frequenza nelle due app.\nBuffer di Sequenze: 512 o 1024.", juce::dontSendNotification);
-        note.setColour (juce::Label::textColourId, ui::col::textDim);
-        note.setFont (ui::font (13.0f));
-        addAndMakeVisible (note);
-        dm.addChangeListener (this);
-        refresh();
-        setSize (440, 250);
-    }
-    ~AudioSettingsPanel() override { dm.removeChangeListener (this); }
+    auto files = folder.findChildFiles (juce::File::findFiles | juce::File::ignoreHiddenFiles, false, audioPatterns);
+    files.sort();
+    return files;
+}
+} // namespace
 
-    void paint (juce::Graphics& g) override
+bool MainComponent::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& p : files)
+        if (const juce::File f (p); f.isDirectory() || f.hasFileExtension ("wav;mp3;flac;aif;aiff;m4a;ogg"))
+            return true;
+    return false;
+}
+
+void MainComponent::filesDropped (const juce::StringArray& paths, int, int)
+{
+    setDropping (false);
+    juce::Array<juce::File> files;
+    juce::File folder;
+    for (const auto& p : paths)
     {
-        g.fillAll (ui::col::bg);
-        g.setColour (ui::col::textDim);
-        g.setFont (ui::font (13.0f, true));
-        int y = 20;
-        for (auto* label : { "Driver", "Scheda", "Frequenza", "Buffer" })
+        const juce::File f (p);
+        if (! f.isDirectory())
         {
-            if (juce::String (label) != "Driver" || type.isVisible())
+            if (f.hasFileExtension ("wav;mp3;flac;aif;aiff;m4a;ogg"))
+                files.add (f);
+            continue;
+        }
+        auto inside = audioFilesIn (f);
+        if (inside.isEmpty()) // "Song/Stems/*.wav"
+        {
+            juce::Array<juce::File> full;
+            for (const auto& d : f.findChildFiles (juce::File::findDirectories, false))
+                if (! audioFilesIn (d).isEmpty()) full.add (d);
+            if (full.size() > 1)
             {
-                g.drawText (label, 20, y, 100, 28, juce::Justification::centredLeft, false);
-                y += 40;
+                transientStatus = "Qui ci sono piu' canzoni: trascinane una alla volta";
+                return;
             }
+            if (full.size() == 1) inside = audioFilesIn (full[0]);
         }
+        if (! inside.isEmpty()) folder = f;
+        files.addArray (inside);
     }
-
-    void resized() override
+    if (files.isEmpty())
     {
-        int y = 20;
-        for (auto* c : { &type, &device, &rate, &buffer })
-        {
-            if (! c->isVisible()) continue;
-            c->setBounds (130, y, getWidth() - 150, 28);
-            y += 40;
-        }
-        note.setBounds (20, y + 4, getWidth() - 40, 40);
+        transientStatus = "Nessun file audio qui dentro";
+        return;
     }
+    lastFolder = folder != juce::File() ? folder : files.getReference (0).getParentDirectory(); // its name is the title we propose
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::MessageManager::callAsync ([safe, files] { if (safe != nullptr) safe->askSongDetails (files); }); // after the drag is over
+}
 
-private:
-    void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
+void MainComponent::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropping) return;
+    g.fillAll (ui::solid (ui::col::bg).withAlpha (0.82f));
+    g.setColour (ui::col::accent);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (24.0f), 18.0f, 2.0f);
+    g.setFont (ui::heavy (30.0f));
+    g.drawText ("Rilascia per creare la canzone", getLocalBounds(), juce::Justification::centred, true);
+}
 
-    void refresh()
+void MainComponent::updateWelcome()
+{
+    const bool show = currentSongId.isEmpty();
+    if (show && welcome == nullptr)
     {
-        updating = true;
-        type.clear (juce::dontSendNotification);
-        const auto& types = dm.getAvailableDeviceTypes();
-        for (int i = 0; i < types.size(); ++i)
-            type.addItem (types[i]->getTypeName(), i + 1);
-        type.setText (dm.getCurrentAudioDeviceType(), juce::dontSendNotification);
-        type.setVisible (types.size() > 1); // Windows: ASIO / WASAPI...
-
-        device.clear (juce::dontSendNotification);
-        if (auto* t = dm.getCurrentDeviceTypeObject())
-        {
-            const auto names = t->getDeviceNames (false);
-            for (int i = 0; i < names.size(); ++i)
-                device.addItem (names[i], i + 1);
-        }
-        const auto setup = dm.getAudioDeviceSetup();
-        device.setText (setup.outputDeviceName, juce::dontSendNotification);
-
-        rate.clear (juce::dontSendNotification);
-        buffer.clear (juce::dontSendNotification);
-        if (auto* d = dm.getCurrentAudioDevice())
-        {
-            for (auto r : d->getAvailableSampleRates())
-                rate.addItem (juce::String ((int) r) + " Hz", (int) r);
-            rate.setSelectedId ((int) d->getCurrentSampleRate(), juce::dontSendNotification);
-
-            const auto sizes = d->getAvailableBufferSizes();
-            const double sr = d->getCurrentSampleRate();
-            for (int b : { 32, 64, 128, 256, 512, 1024, 2048 })
-                if (sizes.contains (b))
-                    buffer.addItem (juce::String (b) + "  (" + juce::String (1000.0 * b / sr, 1).replaceCharacter ('.', ',') + " ms)", b);
-            buffer.setSelectedId (d->getCurrentBufferSizeSamples(), juce::dontSendNotification);
-        }
-        updating = false;
+        welcome = std::make_unique<WelcomePanel> (*this);
+        addAndMakeVisible (*welcome);
+        resized();
+    }
+    else if (! show && welcome != nullptr)
+    {
+        welcome.reset();
+        resized();
+    }
+    for (juce::Component* c : { (juce::Component*) &sectionBar, (juce::Component*) &timeline, (juce::Component*) &mixer, (juce::Component*) &timelineButton })
+        c->setVisible (! show);
+    for (auto* b : { &editButton, &keyButton })
+        b->setVisible (! show);
+    if (show != wasWelcome)
+    {
+        wasWelcome = show;
         resized();
         repaint();
     }
-
-    void changed (juce::ComboBox* c)
-    {
-        if (updating) return;
-        if (c == &type)
-        {
-            dm.setCurrentAudioDeviceType (type.getText(), true);
-            return;
-        }
-        auto setup = dm.getAudioDeviceSetup();
-        if (c == &device)
-        {
-            setup.outputDeviceName = device.getText();
-            setup.useDefaultOutputChannels = true; // every output of the card
-        }
-        if (c == &rate && rate.getSelectedId() > 0)     setup.sampleRate = rate.getSelectedId();
-        if (c == &buffer && buffer.getSelectedId() > 0) setup.bufferSize = buffer.getSelectedId();
-        const auto err = dm.setAudioDeviceSetup (setup, true);
-        if (err.isNotEmpty())
-            note.setText (err, juce::dontSendNotification);
-    }
-
-    juce::AudioDeviceManager& dm;
-    juce::ComboBox type, device, rate, buffer;
-    juce::Label note;
-    bool updating = false;
-};
-} // namespace
-
-void MainComponent::showAudioSettings()
-{
-    auto* selector = new AudioSettingsPanel (deviceManager);
-
-    juce::DialogWindow::LaunchOptions o;
-    o.content.setOwned (selector);
-    o.dialogTitle = "Impostazioni audio";
-    o.componentToCentreAround = this;
-    o.dialogBackgroundColour = ui::col::bg;
-    o.escapeKeyTriggersCloseButton = true;
-    o.useNativeTitleBar = true;
-    o.resizable = false;
-    o.launchAsync();
 }
 
 void MainComponent::chooseFiles()
@@ -1372,7 +1069,7 @@ void MainComponent::chooseFiles()
 void MainComponent::askSongDetails (const juce::Array<juce::File>& files)
 {
     auto* w = new juce::AlertWindow ("Nuovo brano",
-                                     "BPM e battuta 1 vengono dalla traccia click, la struttura dalla guida: poi puoi allineare e modificare tutto in EDIT.\n"
+                                     "BPM e battuta 1 vengono dalla traccia click, la struttura dalla guida: poi puoi modificare tutto in Edit.\n"
                                      "Il BPM qui serve solo se il multitraccia non ha il click.",
                                      juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("title", lastFolder.getFileName(), "Titolo:");
@@ -1573,18 +1270,19 @@ void MainComponent::loadSongById (const juce::String& id)
     queuedSongId.clear();
     ++songSerial;
     transientStatus = result.ok ? juce::String() : result.message;
-    if (! result.ok)
+    if (! result.ok || result.missing > 0)
     {
-        logDiagnosis ("non caricata: " + juce::String (song.title) + " - " + result.message);
-        if (const int missing = countMissingFiles (song); missing > 0)
+        transientStatus = result.message;
+        logDiagnosis ("file mancanti: " + juce::String (song.title) + " - " + result.message);
+        // never a question in the middle of a service: only when nothing sounds
+        if (const int missing = countMissingFiles (song); missing > 0 && ! deckAudible() && ! engine.isPadPlaying())
             offerRelink (id, missing);
     }
     engine.setClickEnabled (song.clickEnabledByDefault()); // multitracks carry their own click: opt in from the mixer (saved per song)
     afterSongLoaded (result.message, result.ok, song.isEmpty());
     timeline.setClickOnsets (clickOnsets.count (id) ? clickOnsets[id] : std::vector<double>());
-    timeline.zoomToFit();
     resetUndo();
-    mixer.rebuild(); // the generated guide strip depends on the song
+    updateWelcome();
     if (result.ok && ! song.isEmpty())
         startPeaks (engine.getSong());
     setlistPanel.setCurrent (currentSongId, queuedSongId);
@@ -1684,11 +1382,11 @@ void MainComponent::updateKeyButton()
     else if (song.activeVersion >= 0 && song.versions[(size_t) song.activeVersion].generated)
     {
         const int st = song.versions[(size_t) song.activeVersion].semitones;
-        text = (song.currentKey().empty() ? juce::String ("TONO") : juce::String (song.currentKey()))
+        text = (song.currentKey().empty() ? juce::String ("Tono") : juce::String (song.currentKey()))
              + "  " + (st > 0 ? "+" : "") + juce::String (st);
     }
     else
-        text = song.currentKey().empty() ? juce::String ("TONO") : "TONO " + juce::String (song.currentKey());
+        text = song.currentKey().empty() ? juce::String ("Tono") : "Tono " + juce::String (song.currentKey());
     keyButton.setText (text);
     keyButton.setOn (song.activeVersion >= 0);
     keyButton.setEnabled (! song.isEmpty() && currentSongId.isNotEmpty());
@@ -1703,7 +1401,7 @@ void MainComponent::showKeyMenu()
     const bool busy = transposer != nullptr;
 
     juce::PopupMenu m;
-    m.addSectionHeader ("TONALITA'");
+    m.addSectionHeader ("Tonalita'");
     m.addItem (1, (original.isEmpty() ? juce::String ("Originale") : original + "   (originale)"), true, song.activeVersion < 0);
     for (size_t i = 0; i < song.versions.size(); ++i)
     {
@@ -1714,8 +1412,8 @@ void MainComponent::showKeyMenu()
     }
 
     m.addSeparator();
-    m.addSectionHeader (busy ? "TRASPONI  (in preparazione: " + juce::String (juce::roundToInt (transposer->progress() * 100.0f)) + "%)"
-                             : juce::String ("TRASPONI  (si prepara in 1-3 minuti, poi suona come un file normale)"));
+    m.addSectionHeader (busy ? "Trasponi  (in preparazione: " + juce::String (juce::roundToInt (transposer->progress() * 100.0f)) + "%)"
+                             : juce::String ("Trasponi  (pronta in 1-3 minuti)"));
     auto addSt = [&] (int st)
     {
         juce::String t = (st > 0 ? "+" : "") + juce::String (st);
@@ -2025,6 +1723,10 @@ void MainComponent::saveAppSettings()
     o->setProperty ("padFolder", settings.padFolder);
     o->setProperty ("padDefault", settings.padDefault);
     o->setProperty ("guideChannel", settings.guideChannel);
+    o->setProperty ("clickChannel", settings.clickChannel);
+    o->setProperty ("padPair", settings.padPair);
+    o->setProperty ("masterDb", settings.masterDb);
+    o->setProperty ("showRouting", settings.showRouting);
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
     o->setProperty ("clickSound", settings.clickSound);
     o->setProperty ("clickBaseChosen", true);
@@ -2102,6 +1804,14 @@ void MainComponent::loadAppSettings()
         settings.midiClockReceiverBuffer = (int) get ("midiClockReceiverBuffer", settings.midiClockReceiverBuffer);
         applyClickLevels();
         engine.setGuideChannel (settings.guideChannel);
+        settings.clickChannel = juce::jmax (0, (int) get ("clickChannel", settings.clickChannel));
+        settings.padPair = juce::jmax (0, (int) get ("padPair", settings.padPair));
+        settings.masterDb = juce::jlimit (-60.0f, 6.0f, (float) get ("masterDb", settings.masterDb));
+        settings.showRouting = (bool) get ("showRouting", settings.showRouting);
+        engine.setClickChannel (settings.clickChannel);
+        engine.setPadOutputPair (settings.padPair);
+        mixer.setMasterDb (settings.masterDb);
+        mixer.setAlwaysRouting (settings.showRouting);
         if (settings.guideKitFolder.isNotEmpty())
             engine.loadGuideKit (juce::File (settings.guideKitFolder));
         settings.lastBpm = (double) get ("lastBpm", settings.lastBpm);
@@ -2167,12 +1877,10 @@ void MainComponent::startPeaks (const pbc::Song& song)
             trackIndexes.push_back ((int) i);
         }
 
-    // loudness is measured for every stem, so changing a stem's role later needs no new analysis
-    std::vector<bool> measure (trackIndexes.size(), true);
     const int serial = songSerial;
 
     juce::Component::SafePointer<MainComponent> safe (this);
-    peakBuilder = std::make_unique<PeakBuilder> (paths, measure, [safe, trackIndexes, serial] (StemPeaks data, std::vector<StemLoudness> loud)
+    peakBuilder = std::make_unique<PeakBuilder> (paths, [safe, trackIndexes, serial] (StemPeaks data, std::vector<StemLoudness> loud)
     {
         juce::MessageManager::callAsync ([safe, data = std::move (data), loud = std::move (loud), trackIndexes, serial]() mutable
         {
@@ -2183,7 +1891,7 @@ void MainComponent::startPeaks (const pbc::Song& song)
             safe->mixer.refreshLabels();
             safe->timeline.setStemPeaks (std::move (data));
         });
-    });
+    }, Library::appDataFolder().getChildFile ("Onde"));
     peakBuilder->startThread (juce::Thread::Priority::low);
 }
 
@@ -2393,6 +2101,7 @@ void MainComponent::askRenameTrack (int index)
 void MainComponent::askRemoveTrack (int index)
 {
     const auto& song = engine.getSong();
+    index = engine.stemTrackIndex (index); // the strip's number -> the track in the song
     if (engine.isPlaying() || index < 0 || (size_t) index >= song.tracks.size())
         return;
     const juce::String name (song.tracks[(size_t) index].name);
@@ -2657,12 +2366,12 @@ void MainComponent::showClickOptions (juce::Component& target)
         sounds.addItem (10 + i, pbc::clickSoundName (i), true, settings.clickSound == i);
 
     juce::PopupMenu m;
-    m.addSectionHeader ("CLICK");
+    m.addSectionHeader ("Click");
     m.addSubMenu ("Suono: " + juce::String (pbc::clickSoundName (settings.clickSound)), sounds);
     m.addItem (2, "Accento sul primo battito", true, settings.clickAccentOn);
     m.addItem (3, "Tace dove suona il click della base", true, settings.clickAuto);
     m.addSeparator();
-    m.addSectionHeader ("SUDDIVISIONE");
+    m.addSectionHeader ("Suddivisione");
     m.addItem (20, "1/4", true, settings.clickSubdivision == 0);
     m.addItem (21, "1/8", true, settings.clickSubdivision == 1);
     m.addItem (22, "1/16", true, settings.clickSubdivision == 2);
