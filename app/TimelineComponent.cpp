@@ -299,8 +299,9 @@ juce::uint32 TimelineComponent::audibleMask() const
     return m;
 }
 
-void TimelineComponent::tick()
+bool TimelineComponent::tick()
 {
+    bool drawn = false;
     refreshItems();
     const double playBar = playViewBar();
 
@@ -309,6 +310,7 @@ void TimelineComponent::tick()
     {
         lastAudible = mask;
         repaint (0, lanesTop(), getWidth(), getHeight() - lanesTop());
+        drawn = true;
     }
 
     if (follow && engine.isPlaying() && juce::Time::getMillisecondCounter() > followSuspendedUntil)
@@ -320,7 +322,7 @@ void TimelineComponent::tick()
             clampView();
             repaint();
             lastPlayheadX = (int) std::lround (barToX (playBar));
-            return;
+            return true;
         }
     }
 
@@ -330,6 +332,7 @@ void TimelineComponent::tick()
         repaint (lastPlayheadX - 7, 0, 14, getHeight());
         repaint (x - 7, 0, 14, getHeight());
         lastPlayheadX = x;
+        drawn = true;
     }
 
     const int current = currentItem() + (arranged ? 100000 : 0); // a switch of view repaints too
@@ -339,7 +342,9 @@ void TimelineComponent::tick()
         lastCurrent = current;
         lastPending = pending;
         repaint();
+        drawn = true;
     }
+    return drawn;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -395,10 +400,19 @@ void TimelineComponent::paint (juce::Graphics& g)
     const auto clip = g.getClipBounds();
     refreshItems();
     g.fillAll (ui::glass ? ui::col::panel : ui::col::bg); // glass: the light behind shows through
-    paintLanes (g, clip);
-    paintSections (g, clip);
-    paintRuler (g, clip);
-    paintLaneHeaders (g);
+    if (clip.getRight() > headerW)
+    {
+        const juce::Graphics::ScopedSaveState saved (g);
+        g.reduceClipRegion (headerW, 0, getWidth() - headerW, getHeight());
+        paintLanes (g, clip);
+        if (clip.getY() < rulerH + sectionH)
+        {
+            paintSections (g, clip);
+            paintRuler (g, clip);
+        }
+    }
+    if (clip.getX() < headerW) // the names stay still while the playhead moves
+        paintLaneHeaders (g);
     paintPlayhead (g);
 
     if (dragIndex >= 0)
@@ -445,7 +459,7 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
     {
         g.setColour (ui::col::textFaint);
         g.setFont (ui::font (13.0f));
-        g.drawText (editMode ? "Canzone vuota: premi + PARTE per costruire la struttura" : "Canzone vuota: click, pad e guida generata. In EDIT costruisci la struttura", headerW, top, getWidth() - headerW, areaH,
+        g.drawText (editMode ? "Premi + Parte per costruire la struttura" : "Solo click e pad. In Edit costruisci la struttura", headerW, top, getWidth() - headerW, areaH,
                     juce::Justification::centred, false);
     }
 
@@ -457,7 +471,9 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
         for (int bar = (int) std::floor (xToBar (x0)); barToX (bar) < x1; ++bar)
         {
             const int x = (int) std::lround (barToX (bar));
-            g.setColour (juce::Colours::white.withAlpha (bar % 4 == 0 ? 0.11f : 0.05f));
+            if (bar % 4 != 0 && pxPerBar < 22.0)
+                continue; // zoomed out: one line every four bars is enough
+            g.setColour (juce::Colours::white.withAlpha (bar % 4 == 0 ? 0.08f : 0.035f));
             g.drawVerticalLine (x, (float) top, (float) getHeight());
             if (showBeats)
             {
@@ -467,11 +483,6 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
             }
         }
     }
-
-    // lane separators
-    g.setColour (juce::Colours::white.withAlpha (0.06f));
-    for (int i = 1; i <= n; ++i)
-        g.drawHorizontalLine (top + i * laneH - 1, (float) x0, (float) x1);
 
     // empty song: one row per loop lane, a cell per section (filled = the loop plays there)
     if (song().isEmpty())
@@ -510,7 +521,7 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
         {
             g.setColour (ui::col::textFaint);
             g.setFont (ui::font (13.0f));
-            g.drawText ("+ LOOP per aggiungere loop di percussioni, shaker, tamburello. Poi clicca le celle per accenderli nelle sezioni",
+            g.drawText ("+ Loop per shaker, tamburello, percussioni. Poi accendi le celle",
                         headerW, top + 10, getWidth() - headerW, 30, juce::Justification::centred, true);
         }
     }
@@ -545,7 +556,7 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
             const float half = (float) laneH * 0.5f - 3.0f;
             const juce::int64 count = (juce::int64) p->minimum.size();
             const bool audible = engine.isStemAudible (lane);
-            g.setColour (audible ? juce::Colour (0xffc3ccd6).withAlpha (0.92f) : juce::Colour (0xff4a5058));
+            g.setColour (audible ? juce::Colour (0xffb9c2cd).withAlpha (0.78f) : juce::Colour (0xff4a5058).withAlpha (0.7f));
 
             for (int x = x0; x < x1; ++x)
             {
@@ -713,7 +724,8 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
     g.setColour (ui::col::textDim);
     g.setFont (ui::font (10.0f, true));
     // (the corner holds the owner's TIMELINE toggle)
-    g.drawText (arranged ? "ARRANGIAM." : "SEZIONI", 10, rulerH, editMode ? 50 : headerW - 14, sectionH, juce::Justification::centredLeft, true);
+    if (arranged) // the file's own order needs no label
+        g.drawText ("Arrangiamento", 10, rulerH, headerW - 14, sectionH, juce::Justification::centredLeft, true);
 
     const int top = lanesTop();
     const int n = engine.numStems();
@@ -739,8 +751,6 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
                 g.drawText (engine.loopLaneInfo (i), 10, y + laneH / 2 + 1, headerW - 14, laneH / 2 - 3, juce::Justification::topLeft, true);
             }
         }
-        g.setColour (ui::col::line);
-        g.fillRect (headerW - 1, 0, 1, getHeight());
         return;
     }
 
@@ -748,21 +758,11 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
     {
         const int y = top + i * laneH;
         const bool audible = engine.isStemAudible (i);
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
-        g.drawHorizontalLine (y + laneH - 1, 0.0f, (float) headerW);
-
-        g.setColour (audible ? ui::col::text : ui::col::textFaint);
-        g.setFont (ui::font (laneH >= 20 ? 12.0f : 10.5f, true));
-        g.drawText (engine.stemName (i), 10, y, headerW - 46, laneH - 1, juce::Justification::centredLeft, true);
-
-        g.setColour (ui::col::textFaint);
-        g.setFont (ui::font (9.5f));
-        g.drawText (juce::String (engine.stemOutputPair (i) * 2 + 1) + "-" + juce::String (engine.stemOutputPair (i) * 2 + 2),
-                    headerW - 40, y, 32, laneH - 1, juce::Justification::centredRight, false);
+        // the name only: outputs are the mixer's business
+        g.setColour (engine.isStemMissing (i) ? ui::col::hot : audible ? ui::col::text.withAlpha (0.88f) : ui::col::textFaint);
+        g.setFont (ui::font (laneH >= 20 ? 12.0f : 10.5f, false));
+        g.drawText (engine.stemName (i), 10, y, headerW - 18, laneH - 1, juce::Justification::centredLeft, true);
     }
-
-    g.setColour (ui::col::line);
-    g.fillRect (headerW - 1, 0, 1, getHeight());
 }
 
 void TimelineComponent::paintPlayhead (juce::Graphics& g)
@@ -827,7 +827,7 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
             // a track's name: move it or take it out of the song
             juce::PopupMenu m;
             const bool stopped = ! engine.isPlaying();
-            m.addSectionHeader (juce::String (song().tracks[(size_t) lane].name));
+            m.addSectionHeader (engine.stemName (lane));
             m.addItem (4, "Rinomina...");
             m.addItem (1, "Sposta in alto", stopped && lane > 0);
             m.addItem (2, "Sposta in basso", stopped && lane + 1 < engine.numStems());
@@ -838,7 +838,7 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
             juce::Component::SafePointer<TimelineComponent> safe (this);
             m.showMenuAsync (juce::PopupMenu::Options(), [safe, lane] (int r)
             {
-                if (safe == nullptr) return;
+                if (safe == nullptr || lane >= safe->engine.numStems()) return;
                 if ((r == 1 || r == 2) && safe->onMoveTrack) safe->onMoveTrack (lane, r == 1 ? lane - 1 : lane + 1);
                 if (r == 3 && safe->onRemoveTrack) safe->onRemoveTrack (lane);
                 if (r == 4 && safe->onRenameTrack) safe->onRenameTrack (lane);
@@ -987,21 +987,21 @@ void TimelineComponent::showRulerMenu (int x, bool free)
     juce::PopupMenu m;
     m.addItem (1, "Battuta 1 qui");
     m.addItem (2, "Togli le parti prima della battuta 1", before);
-    m.showMenuAsync (juce::PopupMenu::Options(), [this, at] (int r)
+    juce::Component::SafePointer<TimelineComponent> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safe, at] (int r)
     {
-        if (r == 1)
-            engine.songForEditing().setBarOneAt (at);
-        else if (r == 2)
-            engine.songForEditing().removeBeforeBarOne();
-        else
+        if (safe == nullptr || (r != 1 && r != 2) || safe->engine.isPlaying())
             return;
-        engine.songForEditing().fitSectionsToAudio();
-        engine.locate (0);
-        engine.notifyStructureChanged();
-        refreshItems();
-        edited();
-        if (onGridChanged)
-            onGridChanged();
+        auto& s = safe->engine.songForEditing();
+        if (r == 1) s.setBarOneAt (at);
+        else        s.removeBeforeBarOne();
+        s.fitSectionsToAudio();
+        safe->engine.locate (0);
+        safe->engine.notifyStructureChanged();
+        safe->refreshItems();
+        safe->edited();
+        if (safe->onGridChanged)
+            safe->onGridChanged();
     });
 }
 

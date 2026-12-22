@@ -40,9 +40,15 @@ struct AppSettings
     juce::String padFolder;             // pads by key: one sub-folder per key, numbered sounds
     int padDefault = 1;                 // the sound used when a song does not pick one
     int guideChannel = 1;
+    int clickChannel = 0, padPair = 0;  // outputs of the app's own strips
+    float masterDb = 0.0f;
+    bool showRouting = false;           // output selectors in the mixer also with a two-output card
 };
 
+class WelcomePanel;
+
 class MainComponent : public juce::Component,
+                      public juce::FileDragAndDropTarget,
                       private juce::Timer,
                       private juce::ChangeListener
 {
@@ -66,7 +72,22 @@ public:
     bool keptAwake = false;
     MidiClock midiClock;
     void applyMidiClock() { midiClock.setOutputs (settings.midiClockOuts, settings.midiClockVirtual); }
-    void addMidiClockMenu (juce::PopupMenu& m);
+    void updateMidiClock();
+    void drawFrame();                  // with the screen's refresh: one area of the window at a time
+    bool tickClock();
+    int nextArea = 0, frameCount = 0;
+    double lastMeterMs = 0.0;
+    std::unique_ptr<juce::VBlankAttachment> vblank;
+    void wake();                       // something moves: the timer back to thirty times a second
+    void reanalyse();                  // grid and parts again (asks before replacing your own structure)
+    void spreadOutputs();              // one mono output per track
+    void toggleGeneratedGuide();
+    // files (or a folder) dropped on the window: a new song
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { setDropping (true); }
+    void fileDragExit (const juce::StringArray&) override { setDropping (false); }
+    void filesDropped (const juce::StringArray& files, int, int) override;
+    void paintOverChildren (juce::Graphics&) override;
 
     // ---- transitions between the songs of the setlist (AutoLink, Overlap, Crossfade, Cue next...) ----
     // The next song waits loaded on a second engine ("deck"), starts on the exact sample, and once the
@@ -89,8 +110,6 @@ public:
     void applyLtcSettings();
     void applyClickLevels();
     void applyTempo (double bpm, double firstBarSeconds); // only while stopped
-    void showAudioSettings();
-
     // Adds the multitrack to the library and the current setlist, loads it and starts the analysis.
     juce::String loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
                                     double bpm, double firstBarSeconds, const juce::String& key = {});
@@ -129,8 +148,22 @@ private:
     void askSongDetails (const juce::Array<juce::File>& files);
     void askEmptySong();
     void choosePad();
+    bool dropping = false;
+    void setDropping (bool on) { if (dropping != on) { dropping = on; repaint(); } }
+    std::unique_ptr<WelcomePanel> welcome;   // nothing loaded yet: how to start
+    void updateWelcome();
+    bool wasWelcome = false;
+    juce::uint32 lastBusyMs = 0;
+    bool slowTimer = false;
+    static juce::Rectangle<int> clockArea() { return { 104, 10, 158, 60 }; }
+    void paintHeader (juce::Graphics&, juce::Rectangle<int> clip);
+    void paintFooter (juce::Graphics&);
+    juce::Rectangle<int> infoArea;           // title: a click opens the song's window
     // ---- pads by key ----
     friend class PadPanel;
+    friend class WelcomePanel;
+    friend class SettingsView;
+    friend class SongView;
     struct PadSound { juce::String label; std::array<juce::File, 12> files; };
     std::map<int, PadSound> padSounds;    // sound number -> label and one file per key (C = 0)
     void scanPadFolder();
@@ -163,7 +196,6 @@ private:
     ui::IconButton padMoreButton { ui::IconButton::Icon::TriDown, "" };
     void startPeaks (const pbc::Song& song);
     void showMenu();
-    void showSettings();
     void toggleEdit();
     void togglePlay();
     void afterSongLoaded (const juce::String& message, bool ok, bool emptySong);
@@ -173,7 +205,7 @@ private:
     juce::Rectangle<int> footerBounds() const { return { 0, getHeight() - footerH, getWidth(), footerH }; }
 
     static constexpr int headerH = 80;
-    static constexpr int footerH = 28;
+    static constexpr int footerH = 26;
 
     AudioEngine::BlockClock blockClock;     // first callback on the device: numbers the blocks (song transitions)
     juce::AudioDeviceManager deviceManager; // declared first: outlives the engine
@@ -191,7 +223,7 @@ private:
     juce::StringArray analysisQueue;
     std::unique_ptr<GuideAnalyzer::Result> pendingAnalysis; // for the current song, applied when stopped
     std::map<juce::String, std::vector<double>> clickOnsets;  // per song, this session
-    int autosaveTicks = 0;
+    juce::uint32 lastUndoMs = 0, lastSaveMs = 0;
     // undo: snapshots (JSON) of the song; changes made close together (a fader move) are one step
     std::vector<juce::String> undoStack, redoStack;
     juce::String stableJson, liveJson;
@@ -227,22 +259,23 @@ private:
                           int serial, int semitones, const juce::File& folder);
     void reloadCurrentSong (const juce::String& message);
 
-    ui::IconButton padButton { ui::IconButton::Icon::None, "PAD" };
-    ui::IconButton keyButton { ui::IconButton::Icon::None, "TONO" };
+    ui::IconButton padButton { ui::IconButton::Icon::None, "Pad" };
+    ui::IconButton keyButton { ui::IconButton::Icon::None, "Tono" };
     ui::IconButton clickFirstButton { ui::IconButton::Icon::Metronome };
     ui::IconButton rewindButton { ui::IconButton::Icon::Rewind };
     ui::IconButton playButton { ui::IconButton::Icon::Play };
     ui::IconButton fadeButton { ui::IconButton::Icon::Fade };
-    ui::IconButton editButton { ui::IconButton::Icon::None, "EDIT" };
-    ui::IconButton timelineButton { ui::IconButton::Icon::TriDown, "TIMELINE" };
+    ui::IconButton editButton { ui::IconButton::Icon::None, "Edit" };
+    ui::IconButton timelineButton { ui::IconButton::Icon::TriDown, "Timeline" };
     void setTimelineHidden (bool hidden);
     ui::IconButton menuButton { ui::IconButton::Icon::Menu };
-    ui::IconButton followButton { ui::IconButton::Icon::None, "SEGUI" };
+    ui::IconButton followButton { ui::IconButton::Icon::None, "Segui" };
     ui::IconButton zoomOutButton { ui::IconButton::Icon::None, "-" };
     ui::IconButton zoomInButton { ui::IconButton::Icon::None, "+" };
-    ui::IconButton fitButton { ui::IconButton::Icon::None, "ADATTA" };
+    ui::IconButton fitButton { ui::IconButton::Icon::None, "Adatta" };
 
-    juce::String lastHeaderKey, lastFooterKey;
+    juce::TooltipWindow tooltips { this, 900 }; // what the buttons without a word do, if you wait on them
+    juce::String lastHeaderKey, lastClockKey, lastFooterKey;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File lastFolder;
 

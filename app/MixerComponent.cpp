@@ -67,8 +67,8 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
             outputBox.addItem (cfg.outputs[i], i + 1); // "1-2", "3-4"... (strips are narrow)
         outputBox.setSelectedId (cfg.outputIndex + 1, juce::dontSendNotification);
         outputBox.setJustificationType (juce::Justification::centred);
-        outputBox.setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
-        outputBox.setColour (juce::ComboBox::outlineColourId, ui::col::line);
+        outputBox.setColour (juce::ComboBox::backgroundColourId, juce::Colours::transparentBlack);
+        outputBox.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
         outputBox.setColour (juce::ComboBox::textColourId, ui::col::textDim);
         outputBox.setColour (juce::ComboBox::arrowColourId, ui::col::textFaint);
         outputBox.onChange = [this] { if (onOutput) onOutput (outputBox.getSelectedId() - 1); };
@@ -78,23 +78,25 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
 void MixerStrip::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds();
-    if (cfg.master || ! ui::glass) // glass: the strips sit on the mixer's own pane
+    if (! ui::glass) // glass: the strips sit on the mixer's own pane
     {
-        g.setColour (cfg.master ? ui::col::panelHi : ui::col::panel);
+        g.setColour (ui::col::panel);
         g.fillRect (r);
     }
-    g.setColour (ui::col::line);
-    g.fillRect (r.getRight() - 1, 0, 1, r.getHeight());
-
-    g.setColour (ui::col::text);
-    g.setFont (ui::mono (11.0f));
+    // no boxes and no lines between the tracks: only the app's own strips are set apart
+    if (cfg.lineBefore)
     {
-        const auto box = juce::Rectangle<float> (6.0f, 3.0f, (float) getWidth() - 12.0f, 18.0f); // the same in every strip
-        g.setColour (juce::Colour (0xff121316));
-        g.fillRoundedRectangle (box, ui::corner (4.0f));
-        g.setColour (ui::col::text);
-        g.drawText (dbString, box.toNearestInt(), juce::Justification::centred, false);
+        g.setColour (ui::col::line);
+        g.fillRect (0, 10, 1, r.getHeight() - 20);
     }
+    if (g.getClipBounds().getY() < 22)
+    {
+        g.setFont (ui::mono (11.0f));
+        g.setColour (std::abs (fader.getDb()) < 0.05f ? ui::col::textFaint : ui::col::text); // 0 dB: nothing to say
+        g.drawText (dbString, 0, 4, getWidth(), 18, juce::Justification::centred, false);
+    }
+    if (g.getClipBounds().getBottom() < getHeight() - nameRowsH)
+        return; // only a meter moved
 
     // name and second line sit on the same rows in every strip
     auto nameArea = juce::Rectangle<int> (3, getHeight() - nameRowsH + 2, getWidth() - 6, 15);
@@ -162,6 +164,8 @@ void MixerStrip::resized()
     {
         if (cfg.hasOutput)
             outputBox.setBounds (outRow.reduced (2, 0));
+        else
+            r.setBottom (outRow.getBottom()); // nothing to choose: the room goes to the fader
         r.removeFromBottom (4);
         auto row = r.removeFromBottom (24);
         if (cfg.hasMute && cfg.hasSolo)
@@ -203,12 +207,11 @@ MixerComponent::MixerComponent (AudioEngine& e) : engine (e)
 void MixerComponent::paint (juce::Graphics& g)
 {
     g.fillAll (ui::col::panel);
-    g.setColour (ui::col::line);
-    g.fillRect (0, 0, getWidth(), 1);
 }
 
 void MixerComponent::rebuild()
 {
+    shownOutputs = engine.getNumOutputChannels();
     stemStrips.clear();
     loopStrips.clear();
     clickStrip.reset();
@@ -230,9 +233,16 @@ void MixerComponent::rebuild()
         engine.setGuideMuted (guideMuted);
     }
 
+    // a card with one pair of outputs has nothing to route: the selectors stay away
+    // (they come back if a track of this song is sent somewhere else)
+    bool routing = alwaysRouting || engine.getNumOutputChannels() > 2 || engine.getClickChannel() != 0 || engine.getPadOutputPair() > 0;
+    for (int i = 0; i < engine.numStems(); ++i)
+        routing = routing || engine.stemMonoOutput (i) >= 0 || engine.stemOutputPair (i) > 0;
+
     for (int i = 0; i < engine.numStems(); ++i)
     {
         MixerStrip::Config c;
+        c.hasOutput = routing;
         c.name = engine.stemName (i);
         // outputs: single (mono) outputs first, then stereo pairs
         const int numOut = engine.getNumOutputChannels();
@@ -270,8 +280,7 @@ void MixerComponent::rebuild()
             for (auto r : { pbc::TrackRole::Music, pbc::TrackRole::Vocals, pbc::TrackRole::Drums,
                             pbc::TrackRole::Click, pbc::TrackRole::Guide })
                 m.addItem ((int) r + 1, pbc::trackRoleName (r), true, engine.stemRole (i) == (int) r);
-            m.addSeparator();
-                        if (engine.stemRole (i) == (int) pbc::TrackRole::Guide)
+            if (engine.stemRole (i) == (int) pbc::TrackRole::Guide)
             {
                 m.addSeparator();
                 m.addSectionHeader ("Guida negli arrangiamenti");
@@ -317,6 +326,8 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Click";
         c.hasSolo = false;
+        c.hasOutput = routing;
+        c.lineBefore = true;
         c.outputs = monoNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getClickChannel(), c.outputs.size() - 1);
         c.accent = ui::col::warn;
@@ -327,7 +338,7 @@ void MixerComponent::rebuild()
         addAndMakeVisible (*clickStrip);
         clickStrip->onGain = [this] (float db) { clickDb = db; engine.setClickGainDb (db); engine.songForEditing().clickGainDb = db; };
         clickStrip->onMute = [this] (bool m) { clickMuted = m; engine.setClickEnabled (! m); engine.songForEditing().clickOn = m ? 0 : 1; };
-        clickStrip->onOutput = [this] (int ch) { engine.setClickChannel (ch); };
+        clickStrip->onOutput = [this] (int ch) { engine.setClickChannel (ch); if (onClickChannel) onClickChannel (ch); };
         clickStrip->onMore = [this] (juce::Component& b) { if (onClickOptions) onClickOptions (b); };
     }
     // loop lanes (shaker, tambourine...): like stems, mono or stereo outputs
@@ -336,8 +347,9 @@ void MixerComponent::rebuild()
         const auto& lane = engine.getSong().loopLanes[(size_t) i];
         MixerStrip::Config c;
         c.name = engine.loopLaneName (i);
-        c.sub = "LOOP";
+        c.sub = "Loop";
         c.hasSolo = false;
+        c.hasOutput = routing;
         const int numOut = engine.getNumOutputChannels();
         const auto monos = monoNames (numOut);
         c.outputs = monos;
@@ -363,6 +375,7 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Guida";
         c.hasSolo = false;
+        c.hasOutput = routing;
         c.outputs = monoNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getGuideChannel(), c.outputs.size() - 1);
         c.accent = juce::Colour (0xff4fc3f7);
@@ -378,8 +391,9 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Pad";
         c.hasSolo = false;
+        c.hasOutput = routing;
         c.outputs = pairNames (engine.getNumOutputChannels());
-        c.outputIndex = 0;
+        c.outputIndex = juce::jmin (engine.getPadOutputPair(), c.outputs.size() - 1);
         c.accent = juce::Colour (0xff8fb8ff);
         c.initialDb = padDb;
         padStrip = std::make_unique<MixerStrip> (c);
@@ -388,7 +402,7 @@ void MixerComponent::rebuild()
         engine.setPadGainDb (padMuted ? -100.0f : padDb);
         padStrip->onGain = [this] (float db) { padDb = db; engine.songForEditing().padGainDb = db; if (! padMuted) engine.setPadGainDb (db); };
         padStrip->onMute = [this] (bool m) { padMuted = m; engine.songForEditing().padMuted = m; engine.setPadGainDb (m ? -100.0f : padDb); };
-        padStrip->onOutput = [this] (int pair) { engine.setPadOutputPair (pair); };
+        padStrip->onOutput = [this] (int pair) { engine.setPadOutputPair (pair); if (onPadOutput) onPadOutput (pair); };
     }
     {
         MixerStrip::Config c;
@@ -400,7 +414,7 @@ void MixerComponent::rebuild()
         addAndMakeVisible (*masterStrip);
         engine.setMasterGainDb (masterMuted ? -100.0f : masterDb);
         masterStrip->setMuted (masterMuted);
-        masterStrip->onGain = [this] (float db) { masterDb = db; if (! masterMuted) engine.setMasterGainDb (db); };
+        masterStrip->onGain = [this] (float db) { masterDb = db; if (! masterMuted) engine.setMasterGainDb (db); if (onMasterLevel) onMasterLevel (db); };
         masterStrip->onMute = [this] (bool m) { masterMuted = m; engine.setMasterGainDb (m ? -100.0f : masterDb); };
     }
 
@@ -415,21 +429,26 @@ int MixerComponent::dropIndexFor (int x) const
 
 void MixerComponent::resized()
 {
-    auto r = getLocalBounds().withTrimmedTop (1);
+    auto r = getLocalBounds();
     const int w = MixerStrip::stripWidth;
 
+    // the tracks scroll if they don't fit: every strip leaves the same room at the bottom, so all rows line up
+    const int fixed = (masterStrip != nullptr) + (padStrip != nullptr) + (guideStrip != nullptr) + (clickStrip != nullptr);
+    const bool scrolls = (stemStrips.size() + loopStrips.size()) * w > r.getWidth() - fixed * w;
+    auto own = r.withTrimmedBottom (scrolls ? viewport.getScrollBarThickness() : 0);
     if (masterStrip != nullptr)
-        masterStrip->setBounds (r.removeFromRight (w));
+        masterStrip->setBounds (own.removeFromRight (w));
     if (padStrip != nullptr)
-        padStrip->setBounds (r.removeFromRight (w));
+        padStrip->setBounds (own.removeFromRight (w));
     if (guideStrip != nullptr)
-        guideStrip->setBounds (r.removeFromRight (w));
+        guideStrip->setBounds (own.removeFromRight (w));
     if (clickStrip != nullptr)
-        clickStrip->setBounds (r.removeFromRight (w));
+        clickStrip->setBounds (own.removeFromRight (w));
+    r.setRight (own.getRight());
 
     const int n = stemStrips.size() + loopStrips.size();
     const int contentW = juce::jmax (r.getWidth(), n * w);
-    const bool scroll = contentW > r.getWidth();
+    const bool scroll = scrolls;
     const int viewH = r.getHeight();
 
     viewport.setBounds (r);
@@ -446,30 +465,48 @@ void MixerComponent::refreshLabels()
     for (int i = 0; i < stemStrips.size(); ++i)
     {
         const auto role = (pbc::TrackRole) engine.stemRole (i);
-        juce::String text = juce::String (pbc::trackRoleName (role)).toUpperCase();
+        // only what needs saying: a file that is not there, a click or a guide and how much it is levelled
+        juce::String text = " ";
         juce::Colour colour = ui::col::textDim;
-        if (pbc::roleIsLevelled (role))
+        if (engine.isStemMissing (i))
         {
-            if (engine.stemLevellerPending (i))
-                text << "  LUFS...";
-            else if (engine.levellerEnabled())
-            {
-                text << "  " << (engine.stemLevellerDb (i) >= 0.0f ? "+" : "") << juce::String (engine.stemLevellerDb (i), 1);
-                colour = ui::col::accent;
-            }
+            text = "File mancante";
+            colour = ui::col::hot;
+        }
+        else if (pbc::roleIsLevelled (role))
+        {
+            text = juce::String (pbc::trackRoleName (role));
+            if (engine.levellerEnabled() && ! engine.stemLevellerPending (i) && std::abs (engine.stemLevellerDb (i)) >= 0.05f)
+                text << "  " << ui::dbText (engine.stemLevellerDb (i));
         }
         stemStrips[i]->setSub (text, colour);
     }
 }
 
-void MixerComponent::tick()
+bool MixerComponent::tick()
 {
+    if (engine.getNumOutputChannels() != shownOutputs) // another card: other outputs to choose from
+    {
+        shownOutputs = engine.getNumOutputChannels();
+        rebuild();
+    }
+    bool drawn = false;
     for (int i = 0; i < stemStrips.size(); ++i)
-        stemStrips[i]->setMeter (engine.takeStemPeak (i));
+        drawn |= stemStrips[i]->setMeter (engine.takeStemPeak (i));
     for (int i = 0; i < loopStrips.size(); ++i)
-        loopStrips[i]->setMeter (engine.takeLoopPeak (i));
-    if (clickStrip != nullptr) clickStrip->setMeter (engine.takeClickPeak());
-    if (guideStrip != nullptr) guideStrip->setMeter (engine.takeGuidePeak());
-    if (padStrip != nullptr)   padStrip->setMeter (engine.takePadPeak());
-    if (masterStrip != nullptr) masterStrip->setMeter (engine.takeMasterPeak());
+        drawn |= loopStrips[i]->setMeter (engine.takeLoopPeak (i));
+    if (clickStrip != nullptr) drawn |= clickStrip->setMeter (engine.takeClickPeak());
+    if (guideStrip != nullptr) drawn |= guideStrip->setMeter (engine.takeGuidePeak());
+    if (padStrip != nullptr)   drawn |= padStrip->setMeter (engine.takePadPeak());
+    if (masterStrip != nullptr) drawn |= masterStrip->setMeter (engine.takeMasterPeak());
+    return drawn;
+}
+
+bool MixerComponent::moving() const
+{
+    for (auto* s : stemStrips) if (s->moving()) return true;
+    for (auto* s : loopStrips) if (s->moving()) return true;
+    for (auto* s : { clickStrip.get(), guideStrip.get(), padStrip.get(), masterStrip.get() })
+        if (s != nullptr && s->moving()) return true;
+    return false;
 }

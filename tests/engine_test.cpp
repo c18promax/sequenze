@@ -8,6 +8,7 @@
 #include "Transposer.h"
 #include "Library.h"
 #include "GuideAnalyzer.h"
+#include "Peaks.h"
 #include <cmath>
 #include <cstdio>
 #include <juce_events/juce_events.h>
@@ -1368,6 +1369,81 @@ int main()
         CHECK (p2 > 0.3);
         e.stop();
         e.audioDeviceStopped();
+    }
+
+    // ---- 24. one file missing: the song plays without it, the indexes stay in place; mutes are kept ------
+    {
+        const auto a = dir.getChildFile ("m-a.wav"), b = dir.getChildFile ("m-gone.wav"), c = dir.getChildFile ("m-c.wav");
+        writeWav (a, 6.0, [] (double) { return 0.25f; });
+        writeWav (c, 6.0, [] (double) { return 0.10f; });
+        auto song = makeSong ({ a, b, c }, { 0, 1, 2 }); // the one in the middle is not there
+        AudioEngine e (dm);
+        const auto r = e.loadSong (song, dir);
+        CHECK (r.ok);
+        CHECK (r.missing == 1);
+        CHECK (e.numStems() == 3);
+        CHECK (! e.isStemMissing (0) && e.isStemMissing (1) && ! e.isStemMissing (2));
+        e.audioDeviceAboutToStart (&device);
+        e.setClickEnabled (false);
+        e.play();
+        Capture cap;
+        render (e, cap, 1.0);
+        CHECK_NEAR (meanAbs (cap.ch[0], 24000, 40000), 0.25, 0.01);
+        CHECK (meanAbs (cap.ch[2], 24000, 40000) < 1.0e-6);
+        CHECK_NEAR (meanAbs (cap.ch[4], 24000, 40000), 0.10, 0.01);
+        // a jump with a missing track among the others
+        e.requestJump (1);
+        Capture cap2;
+        render (e, cap2, 2.5);
+        CHECK (e.currentSectionIndex() == 1);
+        e.setStemMute (2, true);
+        CHECK (e.getSong().tracks[2].muted);
+        const auto back = Library::songFromVar (juce::JSON::parse (Library::songToJson (e.getSong())));
+        CHECK (back.tracks[2].muted && ! back.tracks[0].muted);
+        e.stop();
+        e.audioDeviceStopped();
+        AudioEngine e2 (dm);
+        CHECK (e2.loadSong (back, dir).ok);
+        CHECK (e2.isStemMuted (2) && ! e2.isStemMuted (0));
+        CHECK (! e2.loadSong (makeSong ({ b }, { 0 }), dir).ok); // nothing at all to play: said clearly
+    }
+
+    // ---- 25. what is found out about a file is remembered, until the file changes ------------------------
+    {
+        const auto f = dir.getChildFile ("wave.wav");
+        writeWav (f, 5.0, [] (double t) { return 0.5f * (float) std::sin (t * 6000.0) * (t < 2.5 ? 1.0f : 0.3f); });
+        const auto cache = dir.getChildFile ("cache");
+        auto analyse = [&] (StemPeaks& p, std::vector<StemLoudness>& l)
+        {
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            PeakBuilder pb ({ f.getFullPathName() }, [&] (StemPeaks sp, std::vector<StemLoudness> sl) { p = std::move (sp); l = std::move (sl); }, cache);
+            pb.startThread();
+            pb.waitForThreadToExit (20000);
+            return juce::Time::getMillisecondCounterHiRes() - t0;
+        };
+        StemPeaks p1, p2, p3;
+        std::vector<StemLoudness> l1, l2, l3;
+        analyse (p1, l1);
+        CHECK (cache.getNumberOfChildFiles (juce::File::findFiles) == 1);
+        analyse (p2, l2);
+        CHECK (p1.size() == 1 && p2.size() == 1 && l1.size() == 1 && l2.size() == 1);
+        CHECK (p1[0]->minimum.size() == p2[0]->minimum.size());
+        CHECK_NEAR (l1[0].lufs, l2[0].lufs, 1.0e-6);
+        CHECK_NEAR (l1[0].truePeak, l2[0].truePeak, 1.0e-6);
+        double worst = 0.0;
+        for (size_t i = 0; i < p1[0]->minimum.size(); ++i)
+            worst = std::max ({ worst, (double) std::abs (p1[0]->minimum[i] - p2[0]->minimum[i]), (double) std::abs (p1[0]->maximum[i] - p2[0]->maximum[i]) });
+        CHECK (worst <= 1.0 / 127.0 + 1.0e-6);
+        // a damaged cache file is made again
+        for (const auto& c : cache.findChildFiles (juce::File::findFiles, false)) c.replaceWithText ("x");
+        analyse (p3, l3);
+        CHECK (p3[0]->minimum.size() == p1[0]->minimum.size());
+        CHECK_NEAR (l3[0].lufs, l1[0].lufs, 1.0e-6);
+        // the file changed: measured again
+        writeWav (f, 4.0, [] (double t) { return 0.05f * (float) std::sin (t * 6000.0); });
+        analyse (p3, l3);
+        CHECK (p3[0]->minimum.size() < p1[0]->minimum.size());
+        CHECK (l3[0].lufs < l1[0].lufs - 10.0f);
     }
 
     dir.deleteRecursively();

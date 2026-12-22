@@ -92,7 +92,7 @@ void GuideAnalyzer::run()
     else if (! speechRecognitionAvailable())
         r.note << (r.note.isEmpty() ? "" : ", ") << "riconoscimento vocale non incluso in questa build";
     else if (! model.existsAsFile())
-        r.note << (r.note.isEmpty() ? "" : ", ") << "modello per la guida non scaricato (Menu)";
+        r.note << (r.note.isEmpty() ? "" : ", ") << "modello per la guida non scaricato (Impostazioni)";
     else
     {
         setStage ("Ascolto la guida");

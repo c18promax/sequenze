@@ -33,12 +33,61 @@ void LookAndFeel::refreshColours()
     setColour (juce::PopupMenu::headerTextColourId, col::accent);
     setColour (juce::AlertWindow::backgroundColourId, solid (col::panel));
     setColour (juce::TextEditor::backgroundColourId, solid (col::panelHi));
-    setColour (juce::TextEditor::outlineColourId, solid (col::line));
+    setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack); // flat fields: the fill is enough
     setColour (juce::TextEditor::focusedOutlineColourId, col::accent);
     setColour (juce::ComboBox::backgroundColourId, solid (col::panelHi));
-    setColour (juce::ComboBox::outlineColourId, solid (col::line));
+    setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::ComboBox::arrowColourId, col::textDim);
     setColour (juce::ListBox::backgroundColourId, solid (col::panel));
     setColour (juce::ScrollBar::thumbColourId, solid (col::raised));
+    setColour (juce::TooltipWindow::backgroundColourId, solid (col::raised));
+    setColour (juce::TooltipWindow::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::TooltipWindow::textColourId, col::text);
+}
+
+void LookAndFeel::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box)
+{
+    // flat, with a small triangle like the other buttons that open a list
+    const float a = box.isEnabled() ? 1.0f : 0.4f;
+    const auto fill = box.findColour (juce::ComboBox::backgroundColourId);
+    if (! fill.isTransparent())
+    {
+        g.setColour ((box.isMouseOver (true) ? fill.brighter (0.06f) : fill).withMultipliedAlpha (a));
+        g.fillRoundedRectangle (0.0f, 0.0f, (float) w, (float) h, corner (7.0f));
+    }
+    const float t = 3.5f, x = (float) w - juce::jmin (14.0f, (float) w * 0.18f), y = (float) h * 0.5f;
+    juce::Path p;
+    p.addTriangle (x - t, y - t * 0.55f, x + t, y - t * 0.55f, x, y + t * 0.75f);
+    g.setColour (box.findColour (juce::ComboBox::arrowColourId).withMultipliedAlpha (a));
+    g.fillPath (p);
+}
+
+void LookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+{
+    label.setBounds (4, 1, box.getWidth() - (box.getWidth() < 90 ? 18 : 28), box.getHeight() - 2);
+    label.setFont (getComboBoxFont (box));
+}
+
+void LookAndFeel::fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor& e)
+{
+    // rounded like the boxes; the corners show the page behind
+    if (auto* p = e.getParentComponent(); p != nullptr && corner (7.0f) > 0.0f)
+        g.fillAll (solid (p->findParentComponentOfClass<juce::AlertWindow>() != nullptr || dynamic_cast<juce::AlertWindow*> (p) != nullptr ? col::panel : col::bg));
+    g.setColour (e.findColour (juce::TextEditor::backgroundColourId).withMultipliedAlpha (e.isEnabled() ? 1.0f : 0.5f));
+    g.fillRoundedRectangle (0.0f, 0.0f, (float) w, (float) h, corner (7.0f));
+}
+
+void LookAndFeel::drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& e)
+{
+    if (! e.hasKeyboardFocus (true) || e.isReadOnly()) return;
+    g.setColour (col::accent.withAlpha (0.8f));
+    g.drawRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (0.75f), corner (7.0f), 1.5f);
+}
+
+void LookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int w, int h)
+{
+    g.fillAll (solid (col::panelHi));
+    juce::ignoreUnused (w, h);
 }
 
 juce::Typeface::Ptr LookAndFeel::getTypefaceForFont (const juce::Font& f)

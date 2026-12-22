@@ -95,7 +95,7 @@ public:
     void update()
     {
         ids = owner.visibleIds();
-        setSize (getWidth(), juce::jmax (1, ids.size() * rowH + 8));
+        setSize (getWidth(), ids.isEmpty() ? 90 : ids.size() * rowH + 8);
         repaint();
     }
 
@@ -153,7 +153,7 @@ public:
                 g.fillRoundedRectangle (badge.toFloat(), ui::corner (3.0f));
                 g.setColour (ui::col::bg);
                 g.setFont (ui::font (10.5f, true));
-                g.drawText ("PROSSIMA", badge, juce::Justification::centred);
+                g.drawText ("Prossima", badge, juce::Justification::centred);
             }
             g.setColour (current ? ui::col::text : ui::col::text.withAlpha (0.9f));
             g.setFont (ui::heavy (15.5f));
@@ -168,8 +168,8 @@ public:
         {
             g.setColour (ui::col::textFaint);
             g.setFont (ui::font (13.0f));
-            g.drawFittedText (owner.showingLibrary ? "Nessuna canzone.\nImporta un multitraccia con  + MULTITRACCIA."
-                                                   : "Scaletta vuota.\nAggiungi canzoni dalla LIBRERIA.",
+            g.drawFittedText (owner.showingLibrary ? "Nessuna canzone.\nTrascina qui una cartella di tracce."
+                                                   : "Scaletta vuota.\nAggiungi canzoni dalla Libreria.",
                               getLocalBounds().reduced (20, 16).withHeight (60), juce::Justification::centredTop, 3);
         }
 
@@ -314,6 +314,8 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
         t->setToggleable (true);
         t->setFontSize (12.0f);
     }
+    setlistTab.setBare (true);
+    libraryTab.setBare (true);
     setlistTab.setOn (true);
     setlistTab.onClick = [this] { showingLibrary = false; setlistTab.setOn (true); libraryTab.setOn (false); resized(); list->update(); };
     libraryTab.onClick = [this] { showingLibrary = true; setlistTab.setOn (false); libraryTab.setOn (true); resized(); list->update(); };
@@ -580,13 +582,13 @@ void SetlistPanel::resized()
 void SetlistPanel::lookAndFeelChanged()
 {
     setlistBox.setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
-    setlistBox.setColour (juce::ComboBox::outlineColourId, ui::col::line);
+    setlistBox.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
     setlistBox.setColour (juce::ComboBox::textColourId, ui::col::text);
     search.setTextToShowWhenEmpty ("Cerca...", ui::col::textFaint);
     search.setFont (ui::font (14.0f));
     search.applyFontToAllText (ui::font (14.0f));
     search.setColour (juce::TextEditor::backgroundColourId, ui::col::panelHi);
-    search.setColour (juce::TextEditor::outlineColourId, ui::col::line);
+    search.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     search.setColour (juce::TextEditor::textColourId, ui::col::text);
     repaint();
 }

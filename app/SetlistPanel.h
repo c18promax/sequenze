@@ -44,10 +44,10 @@ private:
 
     juce::ComboBox setlistBox;
     ui::IconButton setlistMenuButton { ui::IconButton::Icon::Menu };
-    ui::IconButton setlistTab { ui::IconButton::Icon::None, "SCALETTA" };
-    ui::IconButton libraryTab { ui::IconButton::Icon::None, "LIBRERIA" };
-    ui::IconButton importButton { ui::IconButton::Icon::None, "+ MULTITRACCIA" };
-    ui::IconButton emptyButton { ui::IconButton::Icon::None, "+ VUOTA" };
+    ui::IconButton setlistTab { ui::IconButton::Icon::None, "Scaletta" };
+    ui::IconButton libraryTab { ui::IconButton::Icon::None, "Libreria" };
+    ui::IconButton importButton { ui::IconButton::Icon::None, "+ Tracce" };
+    ui::IconButton emptyButton { ui::IconButton::Icon::None, "+ Click e pad" };
     juce::TextEditor search;
     juce::Viewport viewport;
     std::unique_ptr<List> list;

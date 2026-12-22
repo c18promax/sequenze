@@ -6,6 +6,7 @@
 #include "GridDetect.h"
 #include "Cues.h"
 #include "GuideCues.h"
+#include "VoiceCommands.h"
 #include "Parts.h"
 #include "Ltc.h"
 #include "Song.h"
@@ -1132,8 +1133,73 @@ static void testBarOne()
     CHECK (s.sections.size() == 1 && s.sections[0].startBar == 0); // Count-in 2 (bars -2..-1 now) is gone
 }
 
+static void testVoiceCommands()
+{
+    using namespace pbc;
+    Song song;
+    song.tempo = TempoMap (120.0);
+    const int parts[] = { CountIn, Intro, Strofa, Ritornello, Strofa, Ritornello, Bridge, Ritornello, Finale };
+    int bar = 0;
+    for (int p : parts)
+    {
+        Section s;
+        s.startBar = bar;
+        s.lengthBars = 4;
+        bar += 4;
+        song.sections.push_back (s);
+        setSectionPart (song, (int) song.sections.size() - 1, p);
+    }
+    renumberParts (song);
+    const auto voc = voiceVocabulary (song);
+    auto find = [&] (const char* phrase)
+    {
+        for (int i = 0; i < (int) voc.size(); ++i)
+            for (const auto& p : voc[(size_t) i].phrases)
+                if (p == phrase) return i;
+        return -1;
+    };
+    // only the parts of this song
+    CHECK (find ("vai al coro") >= 0);
+    CHECK (find ("vai alla seconda strofa") >= 0);
+    CHECK (find ("vai alla terza strofa") < 0);
+    CHECK (find ("vai al pre coro") < 0);
+    CHECK (find ("vai allo strumentale") < 0);
+    CHECK (find ("ripeti la parte") >= 0);
+
+    // where it goes: the next one that comes, or back if there is none after
+    const auto blocks = buildPlayBlocks (song, 48000.0);
+    CHECK (blocks.size() == 9);
+    const auto& chorus = voc[(size_t) find ("vai al coro")];
+    CHECK (resolveVoiceBlock (song, blocks, 2, chorus) == 3);
+    CHECK (resolveVoiceBlock (song, blocks, 3, chorus) == 5);
+    CHECK (resolveVoiceBlock (song, blocks, 7, chorus) == 7);
+    CHECK (resolveVoiceBlock (song, blocks, 8, chorus) == 7);
+    CHECK (resolveVoiceBlock (song, blocks, 8, voc[(size_t) find ("vai alla prima strofa")]) == 2);
+    CHECK (resolveVoiceBlock (song, blocks, 0, voc[(size_t) find ("ripeti la parte")]) == -1);
+
+    // text with small mistakes; sentences of a service never trigger anything
+    CHECK (matchVoiceText (voc, "Vai al coro!") == find ("vai al coro"));
+    CHECK (matchVoiceText (voc, "vai a il coro") == find ("vai al coro"));
+    CHECK (matchVoiceText (voc, "Torna la strofa.") == find ("vai alla strofa"));
+    CHECK (matchVoiceText (voc, "ripeti la parte") == find ("ripeti la parte"));
+    for (const char* t : { "", "coro", "Grazie a tutti", "Alziamo le mani", "Signore ti lodiamo", "cantiamo insieme", "siete pronti", "vai" })
+        CHECK (matchVoiceText (voc, t) == -1);
+
+    // scores: clear winner / two close ones / better explained by something else
+    CHECK (chooseVoiceCommand ({ -9.0, -2.0, -8.0 }, -1.0) == 1);
+    CHECK (chooseVoiceCommand ({ -2.4, -2.0, -8.0 }, -1.0) == -1);
+    CHECK (chooseVoiceCommand ({ -20.0, -14.0, -22.0 }, -3.0) == -1);
+    CHECK (chooseVoiceCommand ({}, 0.0) == -1);
+    // names with a date or a serial number don't overflow
+    Section odd;
+    odd.name = "Take 20261222123456789";
+    CHECK (sectionNumber (odd) == 0);
+    CHECK (parseCueFileName ("Chorus 99999999999.wav").number == 0);
+}
+
 int main()
 {
+    testVoiceCommands();
     testPadNames();
     testBarOne();
     testClickMask();

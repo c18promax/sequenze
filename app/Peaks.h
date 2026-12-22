@@ -23,21 +23,30 @@ struct StemLoudness
     float lufs = -100.0f, truePeak = -100.0f; // -100 = not measured
 };
 
-// Reads each file once in the background (low priority). The callback runs on the builder thread:
+// Reads each file once in the background (low priority): overview, loudness and true peak of every stem, so
+// changing a stem's role later needs no new analysis. The callback runs on the builder thread:
 // marshal to the message thread yourself.
 class PeakBuilder : public juce::Thread
 {
 public:
     using Callback = std::function<void (StemPeaks, std::vector<StemLoudness>)>;
 
-    // measure[i]: also measure loudness + true peak of file i (click / guide stems)
-    PeakBuilder (juce::StringArray filePaths, std::vector<bool> measure, Callback onDone);
+    // cacheFolder: what is found out about a file is kept there (a few tens of KB), so a song that was
+    // opened once opens again without reading its tracks: a song change costs nothing during a service.
+    PeakBuilder (juce::StringArray filePaths, Callback onDone, juce::File cacheFolder = {});
     ~PeakBuilder() override;
 
     void run() override;
 
 private:
+    struct Entry { std::shared_ptr<PeakData> peaks; StemLoudness loudness; };
+    juce::File cacheFileFor (const juce::File& audio) const; // the name changes if the file changes
+    static bool readCache (const juce::File&, Entry&);
+    static void writeCache (const juce::File&, const Entry&);
+    bool analyse (juce::AudioFormatManager&, const juce::File&, Entry&); // false: asked to stop
+    void trimCache() const;
+
     juce::StringArray files;
-    std::vector<bool> measureFlags;
     Callback done;
+    juce::File cache;
 };

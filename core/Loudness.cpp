@@ -41,49 +41,74 @@ LoudnessMeter::LoudnessMeter (double sampleRate, int numChannels)
             const double s = std::abs (d) < 1e-12 ? 1.0 : std::sin (pi * d) / (pi * d);
             tpTable[(size_t) (p * 12 + j)] = (float) (s * w);
         }
+    for (int p = 0; p < 4; ++p)
+    {
+        float sum = 0.0f;
+        for (int j = 0; j < 12; ++j) sum += std::abs (tpTable[(size_t) (p * 12 + j)]);
+        tpMaxGain = std::max (tpMaxGain, sum * 1.0001f);
+    }
     state.resize ((size_t) numCh);
     for (auto& c : state)
-        c.hist.assign (12, 0.0f);
+        c.line.assign (11 + chunk, 0.0f);
 }
 
 void LoudnessMeter::process (const float* const* channels, int numSamples)
 {
-    for (int i = 0; i < numSamples; ++i)
+    double energy[chunk];
+    for (int start = 0; start < numSamples; start += chunk)
     {
-        double e = 0.0;
+        const int n = std::min ((int) chunk, numSamples - start);
+        std::fill (energy, energy + n, 0.0);
         for (int c = 0; c < numCh; ++c)
         {
             auto& st = state[(size_t) c];
-            const double x = channels[c][i];
+            const float* in = channels[c] + start;
 
-            // direct form II transposed, two stages
-            const double y1 = shelf.b0 * x + st.z1a;
-            st.z1a = shelf.b1 * x - shelf.a1 * y1 + st.z2a;
-            st.z2a = shelf.b2 * x - shelf.a2 * y1;
-            const double y2 = highpass.b0 * y1 + st.z1b;
-            st.z1b = highpass.b1 * y1 - highpass.a1 * y2 + st.z2b;
-            st.z2b = highpass.b2 * y1 - highpass.a2 * y2;
-            e += y2 * y2; // channel weights are 1 for L, R (and mono)
-
-            // true peak
-            st.hist[st.histPos] = (float) x;
-            for (int p = 0; p < 4; ++p)
+            // K-weighting: direct form II transposed, two stages
+            double z1a = st.z1a, z2a = st.z2a, z1b = st.z1b, z2b = st.z2b;
+            for (int i = 0; i < n; ++i)
             {
-                float acc = 0.0f;
-                for (int j = 0; j < 12; ++j)
-                    acc += st.hist[(st.histPos + 12 - (size_t) j) % 12] * tpTable[(size_t) (p * 12 + j)];
-                peak = std::max (peak, std::abs (acc));
+                const double x = in[i];
+                const double y1 = shelf.b0 * x + z1a;
+                z1a = shelf.b1 * x - shelf.a1 * y1 + z2a;
+                z2a = shelf.b2 * x - shelf.a2 * y1;
+                const double y2 = highpass.b0 * y1 + z1b;
+                z1b = highpass.b1 * y1 - highpass.a1 * y2 + z2b;
+                z2b = highpass.b2 * y1 - highpass.a2 * y2;
+                energy[i] += y2 * y2; // channel weights are 1 for L, R (and mono)
             }
-            peak = std::max (peak, std::abs ((float) x));
-            st.histPos = (st.histPos + 1) % 12;
+            st.z1a = z1a; st.z2a = z2a; st.z1b = z1b; st.z2b = z2b;
+
+            // true peak: the interpolator runs only where it could find a new maximum
+            float* line = st.line.data();
+            std::copy (in, in + n, line + 11);
+            float around = 0.0f, here = 0.0f;
+            for (int i = 0; i < 11; ++i) around = std::max (around, std::abs (line[i]));
+            for (int i = 0; i < n; ++i) here = std::max (here, std::abs (in[i]));
+            if (std::max (around, here) * tpMaxGain > peak)
+                for (int i = 0; i < n; ++i)
+                    for (int p = 0; p < 4; ++p)
+                    {
+                        const float* t = tpTable.data() + p * 12;
+                        const float* x = line + 11 + i;
+                        float acc = 0.0f;
+                        for (int j = 0; j < 12; ++j)
+                            acc += x[-j] * t[j];
+                        peak = std::max (peak, std::abs (acc));
+                    }
+            peak = std::max (peak, here);
+            std::copy (line + n, line + n + 11, line);
         }
 
-        subEnergy += e;
-        if (++subCount == subBlockLen)
+        for (int i = 0; i < n; ++i)
         {
-            subBlocks.push_back (subEnergy / subBlockLen);
-            subEnergy = 0.0;
-            subCount = 0;
+            subEnergy += energy[i];
+            if (++subCount == subBlockLen)
+            {
+                subBlocks.push_back (subEnergy / subBlockLen);
+                subEnergy = 0.0;
+                subCount = 0;
+            }
         }
     }
 }

@@ -32,6 +32,7 @@ public:
     {
         bool ok = false;
         juce::String message;
+        int missing = 0;   // tracks whose file is not there: the song plays without them
     };
 
     // Message thread only. File paths in song.tracks are absolute or relative to baseFolder.
@@ -183,6 +184,8 @@ public:
     void setStemOutputPair (int i, int pair);
     int stemOutputPair (int i) const;
     bool isStemMuted (int i) const;
+    bool isStemMissing (int i) const { return i >= 0 && i < (int) stems.size() && stems[(size_t) i]->missing; }
+    int stemTrackIndex (int i) const { return i >= 0 && i < (int) stems.size() ? stems[(size_t) i]->trackIndex : -1; } // in song.tracks
     bool isStemSolo (int i) const;
     bool isStemAudible (int i) const;       // not muted, and (no solo active or this one is solo)
     float takeStemPeak (int i);             // linear peak since the last call
@@ -230,7 +233,8 @@ public:
     void setPadWanted (bool w) { padWanted = w; } // starts with the pad that is loading (no old pad first)
     void setPadCutoff (float hz) { padCutoffTarget = hz; } // low-pass; >= 19000 = open
     void setPadPlaying (bool shouldPlay);
-    void setPadOutputPair (int outputPair) { padPair = outputPair; }
+    void setPadOutputPair (int outputPair) { padPair = juce::jmax (0, outputPair); }
+    int getPadOutputPair() const { return padPair.load(); }
     void setPadGainDb (float db) { pad.setGain (db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db)); }
     bool hasPad() const { return padBuffer != nullptr; }
     float takePadPeak();
@@ -260,6 +264,7 @@ private:
         int trackIndex = 0;
         int role = 0;
         juce::File file;
+        bool missing = false;
         float levellerDb = 0.0f;
         std::atomic<float> trim { 1.0f }; // leveller gain
 
@@ -352,7 +357,9 @@ private:
         double rate = 0.0;
     };
     std::shared_ptr<GuideKitData> guideKit;                  // message thread
-    std::vector<std::shared_ptr<GuideKitData>> oldKits;      // kept alive: the audio thread may still read them
+    // replaced data (kits, loops) is let go a while later: the audio thread may still be reading it
+    std::vector<std::pair<juce::uint32, std::shared_ptr<const void>>> retired;
+    void retire (std::shared_ptr<const void> p) { if (p != nullptr) retired.emplace_back (juce::Time::getMillisecondCounter(), std::move (p)); }
     std::atomic<const GuideKitData*> guideKitPtr { nullptr };
     juce::File guideKitDir;
     struct EventSet { int count = 0; pbc::GuideEvent ev[32]; };
@@ -379,7 +386,6 @@ private:
         double bpm = 0.0, rate = 0.0;
     };
     std::shared_ptr<LoopAudio> loopAudio;
-    std::vector<std::shared_ptr<LoopAudio>> oldLoopAudio;
 
     // the audio thread's copy of the tempo (the click), swapped without locks
     void publishTempo();

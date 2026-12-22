@@ -138,6 +138,11 @@ public:
     LookAndFeel();
     void refreshColours(); // after applySkin
     juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
+    void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
+    void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
+    void drawPopupMenuBackground (juce::Graphics&, int w, int h) override;
+    void fillTextEditorBackground (juce::Graphics&, int w, int h, juce::TextEditor&) override;
+    void drawTextEditorOutline (juce::Graphics&, int w, int h, juce::TextEditor&) override;
     juce::Font getPopupMenuFont() override { return font (15.0f); }
     juce::Font getComboBoxFont (juce::ComboBox& b) override { return font (juce::jmin (15.0f, (float) b.getHeight() * 0.6f)); }
     juce::Font getAlertWindowMessageFont() override { return font (15.0f); }
@@ -149,21 +154,30 @@ public:
 // ---------------------------------------------------------------------------------------------
 // Button with a drawn icon or a short text. Optional toggle state.
 // ---------------------------------------------------------------------------------------------
-class IconButton : public juce::Component
+class IconButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu, TriDown, TriRight, Metronome }; // Tri*: a small disclosure triangle + text
 
     explicit IconButton (Icon i = Icon::None, juce::String t = {}) : icon (i), text (std::move (t)) {}
 
-    void setIcon (Icon i) { icon = i; repaint(); }
-    void setText (const juce::String& t) { text = t; repaint(); }
+    // (called at every tick of the timer: they repaint only when something really changes)
+    void setIcon (Icon i) { if (icon != i) { icon = i; repaint(); } }
+    void setText (const juce::String& t) { if (text != t) { text = t; repaint(); } }
     void setToggleable (bool b) { toggleable = b; }
     void setOn (bool b) { if (on != b) { on = b; repaint(); } }
     bool isOn() const { return on; }
     // the skin's accent unless another colour is given (a skin change then shows at once)
-    void setOnColour (juce::Colour c) { followAccent = (c == col::accent); onColour = c; repaint(); }
-    void setFontSize (float s) { fontSize = s; }
+    void setOnColour (juce::Colour c)
+    {
+        followAccent = (c == col::accent);
+        if (onColour != c) { onColour = c; repaint(); }
+    }
+    void setFontSize (float s) { if (fontSize != s) { fontSize = s; repaint(); } }
+
+    void setBare (bool b) { bare = b; repaint(); } // text only, no box (tabs, small tools)
+    void setAlignLeft (bool b) { alignLeft = b; repaint(); } // text on the left (lists)
+    void enablementChanged() override { repaint(); }
 
     std::function<void()> onClick;
 
@@ -172,22 +186,25 @@ public:
         if (followAccent)
             onColour = col::accent;
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        auto fill = down ? col::raised.brighter (0.15f) : (hover ? col::raised : col::panelHi);
+        // no outline: a quiet fill at rest (none at all for `bare` buttons), a tint of its colour when on
+        const float dim = isEnabled() ? 1.0f : 0.35f;
+        auto fill = down ? col::raised.brighter (0.15f) : (hover ? col::raised : (bare ? juce::Colours::transparentBlack : col::panelHi));
         if (on)
-            fill = onColour.withAlpha (0.22f);
+            fill = onColour.withAlpha (bare ? 0.10f : hover ? 0.28f : 0.20f);
+        if (! fill.isTransparent())
+        {
+            g.setColour (fill.withMultipliedAlpha (dim));
+            g.fillRoundedRectangle (r, ui::corner (7.0f));
+        }
 
-        g.setColour (fill);
-        g.fillRoundedRectangle (r, ui::corner (6.0f));
-        g.setColour (on ? onColour.withAlpha (0.9f) : col::line);
-        g.drawRoundedRectangle (r, ui::corner (6.0f), 1.0f);
-
-        const auto ink = on ? onColour : col::text;
+        const auto ink = (on ? onColour : (bare ? col::textDim : col::text)).withMultipliedAlpha (dim);
         g.setColour (ink);
 
         if (icon == Icon::None)
         {
             g.setFont (font (fontSize, true));
-            g.drawText (text, getLocalBounds(), juce::Justification::centred, false);
+            if (alignLeft) g.drawText (text, getLocalBounds().reduced (12, 0), juce::Justification::centredLeft, true);
+            else           g.drawText (text, getLocalBounds().reduced (4, 0), juce::Justification::centred, alignLeft);
             return;
         }
 
@@ -199,7 +216,7 @@ public:
             const auto f = font (fontSize, true);
             const float textW = text.isEmpty() ? 0.0f : juce::GlyphArrangement::getStringWidth (f, text);
             const float groupW = t * 2.0f + (text.isEmpty() ? 0.0f : 8.0f + textW);
-            const float left = r.getCentreX() - groupW * 0.5f;
+            const float left = alignLeft ? r.getX() + 2.0f : r.getCentreX() - groupW * 0.5f;
             const float tx = left + t, ty = r.getCentreY() - (text.isEmpty() ? t * 0.1f : 0.0f);
             juce::Path tri;
             if (icon == Icon::TriDown) tri.addTriangle (tx - t, ty - t * 0.6f, tx + t, ty - t * 0.6f, tx, ty + t * 0.8f);
@@ -283,7 +300,7 @@ public:
 private:
     Icon icon;
     juce::String text;
-    bool toggleable = false, on = false, down = false, hover = false;
+    bool toggleable = false, on = false, down = false, hover = false, bare = false, alignLeft = false;
     juce::Colour onColour = col::accent;
     bool followAccent = true;
     float fontSize = 12.0f;
@@ -295,20 +312,34 @@ private:
 class LevelMeter : public juce::Component
 {
 public:
-    void setLevel (float linearPeak)
+    bool setLevel (float linearPeak) // true if a pixel moves
     {
+        bool drawn = false;
         const float db = linearPeak > 1.0e-5f ? 20.0f * std::log10 (linearPeak) : -100.0f;
         float newShown = db > shown ? db : juce::jmax (db, shown - 3.0f);
         if (db >= hold) { hold = db; holdAge = 0; }
         else if (++holdAge > 40) hold = juce::jmax (newShown, hold - 1.5f);
 
-        if (std::abs (newShown - shown) > 0.05f || std::abs (hold - lastHoldPainted) > 0.05f)
+        shown = newShown;
+        // repaint only when a pixel moves, and only the rows between the old and the new position
+        const int y = yOf (shown), hy = yOf (hold);
+        if (y != paintedY)
         {
-            shown = newShown;
-            lastHoldPainted = hold;
-            repaint();
+            repaint (0, juce::jmin (y, paintedY) - 1, getWidth(), std::abs (y - paintedY) + 3);
+            paintedY = y;
+            drawn = true;
         }
+        if (hy != paintedHoldY)
+        {
+            repaint (0, hy - 2, getWidth(), 5);
+            repaint (0, paintedHoldY - 2, getWidth(), 5);
+            paintedHoldY = hy;
+            drawn = true;
+        }
+        return drawn;
     }
+    void resized() override { paintedY = yOf (shown); paintedHoldY = yOf (hold); }
+    bool moving() const { return shown > -60.0f || hold > -60.0f; }
 
     // 0 dB at the top; 0..-24 dB on the upper 53%, -24..-60 below (like a studio console meter)
     static float scalePos (float db)
@@ -325,21 +356,24 @@ public:
         const float top = bar.getY(), h = bar.getHeight(), bottom = top + h;
         auto yFor = [&] (float db) { return top + h * (1.0f - scalePos (db)); };
 
-        g.setColour (juce::Colour (0xff0d0e10));
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
         g.fillRoundedRectangle (bar, ui::corner (2.0f));
-        const auto inner = bar.reduced (1.5f, 1.5f);
+        const auto inner = bar.reduced (1.0f, 1.0f);
         const float yTop = juce::jmax (inner.getY(), yFor (shown));
         if (shown > -60.0f && yTop < inner.getBottom())
         {
-            juce::ColourGradient grad (col::hot, 0.0f, yFor (0.0f), col::accent, 0.0f, yFor (-18.0f), false);
-            grad.addColour (0.25, col::warn);
-            g.setGradientFill (grad);
-            g.fillRect (juce::Rectangle<float> (inner.getX(), yTop, inner.getWidth(), inner.getBottom() - yTop));
+            // three plain zones: fine, loud, too loud
+            auto zone = [&] (float from, float to, juce::Colour c)
+            {
+                const float a = juce::jmax (yTop, yFor (to)), b = juce::jmin (inner.getBottom(), yFor (from));
+                if (b <= a) return;
+                g.setColour (c);
+                g.fillRect (inner.getX(), a, inner.getWidth(), b - a);
+            };
+            zone (-100.0f, -8.0f, col::accent);
+            zone (-8.0f, -1.0f, col::warn);
+            zone (-1.0f, 20.0f, col::hot);
         }
-        // faint reference lines at -6, -18 (LUFS target zone) and -40, no labels
-        g.setColour (juce::Colours::black.withAlpha (0.45f));
-        for (float d : { -6.0f, -18.0f, -40.0f })
-            g.fillRect (inner.getX(), yFor (d) - 0.5f, inner.getWidth(), 1.0f);
         if (hold > -60.0f)
         {
             g.setColour (hold > -0.5f ? col::hot : col::text.withAlpha (0.75f));
@@ -349,7 +383,10 @@ public:
     }
 
 private:
-    float shown = -100.0f, hold = -100.0f, lastHoldPainted = -100.0f;
+    int yOf (float db) const { return (int) std::floor ((float) getHeight() * (1.0f - scalePos (db))); }
+
+    float shown = -100.0f, hold = -100.0f;
+    int paintedY = 0, paintedHoldY = 0;
     int holdAge = 0;
 };
 
@@ -411,38 +448,27 @@ public:
         auto yFor = [&] (float d) { return trackTop + trackH * (1.0f - dbToPos (d)); };
 
         // thin dark slot
-        g.setColour (juce::Colour (0xff070809));
-        g.fillRoundedRectangle (cx - 1.5f, trackTop - 3.0f, 3.0f, trackH + 6.0f, ui::corner (1.5f));
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRoundedRectangle (cx - 1.5f, trackTop - 3.0f, 3.0f, trackH + 6.0f, 1.5f);
 
-        // ticks on the left (longer at 0 dB and every 10 dB)
-        for (float d : { 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -15.0f, -18.0f, -21.0f, -24.0f, -30.0f,
-                         -35.0f, -40.0f, -45.0f, -50.0f, -60.0f })
+        // a few ticks on the left: 0 dB stands out, the rest is only a hint
+        for (float d : { 6.0f, 0.0f, -10.0f, -20.0f, -40.0f })
         {
             const bool unity = std::abs (d) < 0.01f;
-            const bool major = unity || std::fmod (std::abs (d), 10.0f) < 0.01f;
-            g.setColour (unity ? col::text.withAlpha (0.7f) : col::textFaint.withAlpha (0.8f));
-            const float len = major ? 6.0f : 4.0f;
+            g.setColour (unity ? col::text.withAlpha (0.75f) : col::textFaint.withAlpha (0.7f));
+            const float len = unity ? 7.0f : 4.0f;
             g.fillRect (cx - capW * 0.5f - 3.0f - len, yFor (d) - 0.5f, len, 1.0f);
         }
 
-        // cap: compact, light grey, three grip lines and a dark index line in the middle
+        // cap: one plain light shape with its line in the middle (the strip's colour)
         const float y = yFor (db);
         const auto cap = juce::Rectangle<float> (cx - capW * 0.5f, y - capH * 0.5f, capW, capH);
-        g.setColour (juce::Colours::black.withAlpha (0.4f));
-        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), ui::corner (3.0f));
-        juce::ColourGradient body (juce::Colour (0xffb4b8be), cap.getX(), cap.getY(), juce::Colour (0xff80848b), cap.getX(), cap.getBottom(), false);
-        body.addColour (0.5, juce::Colour (0xff9a9ea5));
-        g.setGradientFill (body);
-        g.fillRoundedRectangle (cap, ui::corner (3.0f));
-        g.setColour (juce::Colours::white.withAlpha (0.4f));
-        g.drawRoundedRectangle (cap.reduced (0.5f), ui::corner (3.0f), 1.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.25f));
-        for (float k : { -9.0f, -6.0f, 6.0f, 9.0f })
-            g.fillRect (cap.getX() + 4.0f, cap.getCentreY() + k, cap.getWidth() - 8.0f, 1.0f);
-        g.setColour (db <= -59.5f ? juce::Colour (0xff3a3d42) : juce::Colour (0xff1c1e22));
-        g.fillRect (cap.getX() + 2.0f, cap.getCentreY() - 0.75f, cap.getWidth() - 4.0f, 1.5f);
-        g.setColour (accent.withAlpha (0.9f)); // the strip's colour on the cap's edge
-        g.fillRect (cap.getRight() - 2.5f, cap.getY() + 5.0f, 1.5f, cap.getHeight() - 10.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillRoundedRectangle (cap.translated (0.0f, 1.5f), ui::corner (4.0f));
+        g.setColour (db <= -59.5f ? juce::Colour (0xff6d727a) : juce::Colour (0xffc6cad0));
+        g.fillRoundedRectangle (cap, ui::corner (4.0f));
+        g.setColour (accent.darker (0.35f));
+        g.fillRect (cap.getX() + 3.0f, cap.getCentreY() - 1.0f, cap.getWidth() - 6.0f, 2.0f);
     }
 
     void mouseDown (const juce::MouseEvent&) override { startPos = dbToPos (db); }
@@ -467,6 +493,79 @@ private:
 
     float db = 0.0f, startPos = 0.0f;
     juce::Colour accent = col::accent;
+};
+
+// On / off, like in the phone's settings.
+class Switch : public juce::Component
+{
+public:
+    std::function<void (bool)> onChange;
+    void setOn (bool b) { if (on != b) { on = b; repaint(); } }
+    bool isOn() const { return on; }
+    void enablementChanged() override { repaint(); }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = juce::Rectangle<float> (0.0f, 0.0f, 38.0f, 22.0f).withY (((float) getHeight() - 22.0f) * 0.5f);
+        const float a = isEnabled() ? 1.0f : 0.35f;
+        g.setColour ((on ? col::accent : solid (col::raised)).withMultipliedAlpha (a));
+        g.fillRoundedRectangle (r, 11.0f);
+        g.setColour ((on ? solid (col::bg) : col::textDim).withMultipliedAlpha (a));
+        g.fillEllipse (juce::Rectangle<float> (16.0f, 16.0f).withPosition (on ? r.getRight() - 19.0f : r.getX() + 3.0f, r.getY() + 3.0f));
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! isEnabled() || ! getLocalBounds().contains (e.getPosition())) return;
+        setOn (! on);
+        if (onChange) onChange (on);
+    }
+
+private:
+    bool on = false;
+};
+
+// A few choices side by side, one is on.
+class Segmented : public juce::Component
+{
+public:
+    Segmented (juce::StringArray names) : items (std::move (names)) {}
+    std::function<void (int)> onChange;
+    void setSelected (int i) { if (selected != i) { selected = i; repaint(); } }
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (solid (col::panelHi));
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), corner (7.0f));
+        for (int i = 0; i < items.size(); ++i)
+        {
+            const auto r = cell (i);
+            if (i == selected)
+            {
+                g.setColour (col::accent.withAlpha (0.22f));
+                g.fillRoundedRectangle (r.reduced (2.0f), corner (6.0f));
+            }
+            g.setColour (i == selected ? col::accent : col::textDim);
+            g.setFont (font (13.0f, i == selected));
+            g.drawText (items[i], r, juce::Justification::centred, true);
+        }
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        for (int i = 0; i < items.size(); ++i)
+            if (cell (i).contains (e.position) && i != selected)
+            {
+                setSelected (i);
+                if (onChange) onChange (i);
+                return;
+            }
+    }
+
+private:
+    juce::Rectangle<float> cell (int i) const
+    {
+        const float w = (float) getWidth() / (float) juce::jmax (1, items.size());
+        return { (float) i * w, 0.0f, w, (float) getHeight() };
+    }
+    juce::StringArray items;
+    int selected = -1;
 };
 
 inline juce::String dbText (float db)

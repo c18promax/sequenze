@@ -36,6 +36,12 @@ std::vector<std::string> words (const std::string& name)
     return out;
 }
 
+// digits -> number; a date or a serial number in a file name is not a part number (and must not overflow)
+int smallNumber (const std::string& digits)
+{
+    return digits.empty() || digits.size() > 4 ? 0 : std::stoi (digits);
+}
+
 int countWord (const std::string& w)
 {
     static const char* en[] = { "one", "two", "three", "four", "five", "six", "seven", "eight" };
@@ -63,7 +69,7 @@ CueFileInfo parseCueFileName (const std::string& fileName)
         }
         if (w[i] == "count" || w[i] == "countin" || w[i] == "conteggio") { info.part = info.part < 0 ? -2 : info.part; continue; }
         if (std::isdigit ((unsigned char) w[i][0]) && info.part >= 0 && info.number == 0)
-            info.number = std::stoi (w[i]);
+            info.number = smallNumber (w[i]);
         else if (info.part < 0 && info.count == 0)
             info.count = countWord (w[i]);
     }
@@ -97,7 +103,7 @@ int sectionNumber (const Section& s)
     const auto& n = s.name;
     size_t i = n.size();
     while (i > 0 && std::isdigit ((unsigned char) n[i - 1])) --i;
-    return i < n.size() ? std::stoi (n.substr (i)) : 0;
+    return smallNumber (n.substr (i));
 }
 
 std::vector<GuideEvent> guideEventsForBlock (const Song& song, const std::vector<PlayBlock>& blocks, int k, int next,
