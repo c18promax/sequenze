@@ -8,7 +8,11 @@ on:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15-intel] # whichever GitHub has free
+    runs-on: ${{ matrix.os }}
     env:
       OLD: v0.9.31
     steps:
@@ -22,7 +26,7 @@ jobs:
 
       - name: Now, every area on its own
         run: |
-          cmake -G Ninja -S . -B build -DPBC_BUILD_APP=ON -DPBC_BUILD_BENCH=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DPBC_BENCH_RECTS=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          cmake -G Ninja -S . -B build -DPBC_BUILD_APP=ON -DPBC_BUILD_BENCH=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DPBC_BENCH_RECTS=ON -DGGML_NATIVE=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
           cmake --build build --target pbc_ui_bench
           B=$(find build -name pbc_ui_bench -type f -perm +111 | head -1); cp "$B" new_rects
           cmake -DPBC_BENCH_RECTS=OFF build && cmake --build build --target pbc_ui_bench && cp "$B" new_plain
@@ -48,7 +52,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bench
+          name: bench-${{ matrix.os }}
           path: |
             result.txt
             pics
