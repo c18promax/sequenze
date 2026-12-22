@@ -1,0 +1,33 @@
+# GitHub often has no free Macs: it waits 15 minutes, then gives up without building anything.
+# When that happens this asks again (up to 6 times), until the Release has its .dmg.
+name: Riprova
+
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  riprova:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          V="v0.9.$((${{ github.event.workflow_run.run_number }} + 2))"
+          if gh release view "$V" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -q 'mac.dmg'; then
+            echo "$V has its Mac version"; exit 0
+          fi
+          # only if a newer version has not replaced this one meanwhile
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" -q .sha)" != "${{ github.event.workflow_run.head_sha }}" ]; then
+            echo "a newer version is on its way"; exit 0
+          fi
+          # a build that really failed (not a missing machine) must not be repeated
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" -q '.jobs[] | select(.conclusion == "failure") | .name' | grep -q . && { echo "a real error"; exit 0; }
+          gh run rerun "$RUN" --failed -R "$GITHUB_REPOSITORY"
