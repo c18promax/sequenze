@@ -459,8 +459,22 @@ private:
                 owner.settings.skin = i;
                 owner.saveAppSettings();
                 owner.setSkin (i);
-                if (auto* top = getTopLevelComponent()) { top->sendLookAndFeelChange(); top->repaint(); }
+                restyle();
             };
+            for (int z : MainComponent::zoomSteps())
+                if (MainComponent::zoomFits (z)) // only what fits this screen
+                    zoom.addItem (juce::String (z) + "%", z);
+            zoom.setSelectedId (owner.settings.zoom, juce::dontSendNotification);
+            zoom.onChange = [this]
+            {
+                // after the list has closed: this window changes size too
+                juce::Component::SafePointer<MainComponent> o2 (&owner);
+                juce::MessageManager::callAsync ([o2, z = zoom.getSelectedId()] { if (o2 != nullptr && z > 0) { o2->setZoom (z); o2->saveAppSettings(); } });
+            };
+            row ("Zoom", zoom, 120);
+            bold.setOn (owner.settings.boldText);
+            bold.onChange = [this] (bool on) { owner.setBoldText (on); owner.saveAppSettings(); restyle(); };
+            row ("Testi in grassetto", bold);
         }
         static juce::StringArray names()
         {
@@ -468,7 +482,10 @@ private:
             for (int k = 0; k < ui::skinCount; ++k) a.add (ui::skinName ((ui::Skin) k));
             return a;
         }
+        void restyle() { if (auto* top = getTopLevelComponent()) { top->sendLookAndFeelChange(); top->repaint(); } }
         ui::Segmented skin { names() };
+        juce::ComboBox zoom;
+        ui::Switch bold;
     };
 
     struct LibraryPage : public Page

@@ -636,6 +636,18 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     if (timeline.isEditMode() && (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey))
         return timeline.deleteSelectedSection();
 
+    if (k.getModifiers().isCommandDown())
+    {
+        const auto c = k.getTextCharacter();
+        const int code = k.getKeyCode();
+        const bool in = c == '+' || c == '=' || code == '+' || code == '=', out = c == '-' || code == '-', reset = code == '0';
+        if (in || out || reset)
+        {
+            const int i = zoomSteps().indexOf (settings.zoom), next = reset ? 100 : zoomSteps()[juce::jlimit (0, zoomSteps().size() - 1, i + (in ? 1 : -1))];
+            if (zoomFits (next)) { setZoom (next); saveAppSettings(); }
+            return true;
+        }
+    }
     if (k == juce::KeyPress (',', juce::ModifierKeys::commandModifier, 0))
     {
         showSettingsWindow (*this);
@@ -1782,6 +1794,8 @@ void MainComponent::saveAppSettings()
     o->setProperty ("clickBaseChosen", true);
     o->setProperty ("clickAuto", settings.clickAuto);
     o->setProperty ("skin", settings.skin);
+    o->setProperty ("zoom", settings.zoom);
+    o->setProperty ("boldText", settings.boldText);
     o->setProperty ("clickAccentOn", settings.clickAccentOn);
     o->setProperty ("timelineHidden", settings.timelineHidden);
     o->setProperty ("midiClockOuts", settings.midiClockOuts.joinIntoString ("\n"));
@@ -1841,8 +1855,11 @@ void MainComponent::loadAppSettings()
         settings.clickSound = juce::jlimit (0, pbc::clickSoundCount - 1, (int) get ("clickSound", settings.clickSound));
         settings.clickAuto = (bool) get ("clickAuto", settings.clickAuto);
         settings.skin = juce::jlimit (0, ui::skinCount - 1, (int) get ("skin", 0));
-        if (settings.skin != 0)
+        ui::boldText = settings.boldText = (bool) get ("boldText", false);
+        if (settings.skin != 0 || settings.boldText)
             setSkin (settings.skin);
+        if (const int z = (int) get ("zoom", 100); z != 100 && zoomSteps().contains (z) && zoomFits (z)) // (another screen may be smaller)
+            setZoom (z);
         if (! (bool) get ("clickBaseChosen", false))
             settings.clickSound = pbc::ClickBase; // the recorded click is the sound to start from (once: then it is your choice)
         settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
@@ -3049,6 +3066,48 @@ void MainComponent::logAudioHealth()
 // ---------------------------------------------------------------------------------------------
 // Skins: colours, corners and type for the whole window, at once
 // ---------------------------------------------------------------------------------------------
+
+const juce::Array<int>& MainComponent::zoomSteps()
+{
+    static const juce::Array<int> steps { 90, 100, 110, 125, 150 };
+    return steps;
+}
+
+bool MainComponent::zoomFits (int percent)
+{
+    auto& desktop = juce::Desktop::getInstance();
+    const auto* d = desktop.getDisplays().getPrimaryDisplay();
+    if (d == nullptr || percent <= 100) return true;
+    const double now = desktop.getGlobalScaleFactor();
+    return d->userArea.getWidth() * now >= minWidth * percent / 100.0 && d->userArea.getHeight() * now >= minHeight * percent / 100.0;
+}
+
+void MainComponent::setZoom (int percent)
+{
+    settings.zoom = percent;
+    auto& desktop = juce::Desktop::getInstance();
+    const float before = desktop.getGlobalScaleFactor(), after = (float) percent / 100.0f;
+    if (std::abs (before - after) < 0.001f) return;
+    auto* window = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent());
+    const auto old = window != nullptr ? window->getBounds() : juce::Rectangle<int>();
+    desktop.setGlobalScaleFactor (after);
+    glowImage = {};
+    if (window != nullptr && ! window->isFullScreen())
+    {
+        auto b = (old.toFloat() * (before / after)).toNearestInt();
+        b.setSize (juce::jmax (minWidth, b.getWidth()), juce::jmax (minHeight, b.getHeight()));
+        if (const auto* d = desktop.getDisplays().getDisplayForRect (b))
+            b = b.constrainedWithin (d->userArea);
+        window->setBounds (b);
+    }
+    repaint();
+}
+
+void MainComponent::setBoldText (bool on)
+{
+    ui::boldText = settings.boldText = on;
+    setSkin (settings.skin); // everything takes its font again
+}
 
 void MainComponent::setSkin (int skin)
 {

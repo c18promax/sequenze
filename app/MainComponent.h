@@ -24,6 +24,8 @@ struct AppSettings
     int clickSound = 6;       // pbc::ClickSound (6 = Base, the recorded click)
     bool clickAuto = true;    // the app's click only where the song's own click is silent
     int skin = 0;             // ui::Skin
+    int zoom = 100;           // per cent, the whole app
+    bool boldText = false;
     bool clickAccentOn = true;
     bool timelineHidden = false; // only the arrangement bar (big) and the mixer
     juce::StringArray midiClockOuts; // MIDI outputs that get the clock (identifiers)
@@ -53,6 +55,7 @@ class MainComponent : public juce::Component,
                       private juce::ChangeListener
 {
 public:
+    static constexpr int minWidth = 1100, minHeight = 600; // the smallest window
     MainComponent();
     ~MainComponent() override;
 
@@ -184,6 +187,10 @@ private:
     void chooseRelinkFolder();
     void relinkFromFolder (const juce::File& folder);
     void setSkin (int skin);
+    static const juce::Array<int>& zoomSteps();
+    static bool zoomFits (int percent);   // the smallest window still fits the screen
+    void setZoom (int percent);           // the window keeps its size, what is inside grows or shrinks
+    void setBoldText (bool on);
     juce::Image glowImage; // Equilibrio's light, drawn once per size
     // ---- diagnosis ----
     static juce::File diagnosisFile();

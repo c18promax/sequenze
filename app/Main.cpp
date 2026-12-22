@@ -32,8 +32,14 @@ private:
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
             setResizable (true, true);
-            setResizeLimits (1180, 700, 4000, 3000);
-            centreWithSize (getWidth(), getHeight());
+            setResizeLimits (MainComponent::minWidth, MainComponent::minHeight, 4000, 3000);
+            auto w = getWidth(), h = getHeight();
+            if (const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) // zoomed in: never larger than the screen
+            {
+                w = juce::jmin (w, d->userArea.getWidth());
+                h = juce::jmin (h, d->userArea.getHeight() - 28);
+            }
+            centreWithSize (w, h);
             setVisible (true);
         }
 

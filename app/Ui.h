@@ -112,8 +112,12 @@ juce::Typeface::Ptr interBold();
 // The Ableton and Equilibrio skins use Inter (wider: about the old size).
 inline bool interSkin() { return currentSkin != Skin::Sequenze; }
 
+inline bool boldText = false; // Settings, Aspetto: every text in the heaviest weight
+inline juce::Font heavy (float size);
 inline juce::Font font (float size, bool bold = false)
 {
+    if (boldText)
+        return heavy (size);
     if (interSkin())
         return juce::Font (juce::FontOptions (bold ? fonts::interSemiBold() : fonts::interMedium()).withHeight (size * 1.02f));
     return juce::Font (juce::FontOptions (bold ? fonts::semiBold() : fonts::medium()).withHeight (size * 1.18f));
