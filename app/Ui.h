@@ -154,7 +154,7 @@ public:
 // ---------------------------------------------------------------------------------------------
 // Button with a drawn icon or a short text. Optional toggle state.
 // ---------------------------------------------------------------------------------------------
-class IconButton : public juce::Component
+class IconButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu, TriDown, TriRight, Metronome }; // Tri*: a small disclosure triangle + text

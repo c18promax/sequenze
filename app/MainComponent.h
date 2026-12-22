@@ -269,6 +269,7 @@ private:
     ui::IconButton zoomInButton { ui::IconButton::Icon::None, "+" };
     ui::IconButton fitButton { ui::IconButton::Icon::None, "Adatta" };
 
+    juce::TooltipWindow tooltips { this, 900 }; // what the buttons without a word do, if you wait on them
     juce::String lastHeaderKey, lastClockKey, lastFooterKey;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File lastFolder;

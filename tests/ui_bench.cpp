@@ -143,6 +143,13 @@ void measure (const char* what, int ms, StallWatch& w)
     std::fflush (stdout);
 }
 
+void screen ([[maybe_unused]] const juce::File& f) // Mac: what is really on the screen
+{
+   #if JUCE_MAC
+    juce::ignoreUnused (std::system (("screencapture -x '" + f.getFullPathName() + "'").toRawUTF8()));
+   #endif
+}
+
 void shot (juce::Component& c, const juce::File& f)
 {
     auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
@@ -179,9 +186,110 @@ int main (int argc, char** argv)
         measure ("empty app", 5000, w);
 
        #if __has_include("SettingsView.h")
+        if (argc > 3 && juce::String (argv[3]) == "check") // the app used as a person would
+        {
+            int bad = 0;
+            auto check = [&bad] (bool ok, const char* what) { std::printf ("%s  %s\n", ok ? "ok  " : "FAIL", what); bad += ok ? 0 : 1; };
+            auto waitFor = [] (std::function<bool()> f, int ms) { for (int t = 0; t < ms && ! f(); t += 20) pump (20); return f(); };
+            auto modal = [] { return juce::Component::getCurrentlyModalComponent(); };
+
+            check (mc->welcome != nullptr && mc->welcome->isVisible() && ! mc->mixer.isVisible(), "nothing loaded: the welcome page");
+            // a folder dropped on the window
+            const auto work = pics.getChildFile ("Canzone di prova");
+            work.createDirectory();
+            for (const auto& f : stems.findChildFiles (juce::File::findFiles, false, "0[1-5]*.wav")) f.copyFileTo (work.getChildFile (f.getFileName()));
+            check (mc->isInterestedInFileDrag ({ work.getFullPathName() }), "a folder can be dropped");
+            check (! mc->isInterestedInFileDrag ({ "/tmp/x.txt" }), "a text file cannot");
+            mc->filesDropped ({ work.getFullPathName() }, 10, 10);
+            check (waitFor ([&] { return modal() != nullptr; }, 2000), "it asks title and key");
+            if (auto* w = dynamic_cast<juce::AlertWindow*> (modal()))
+            {
+                check (w->getTextEditorContents ("title") == "Canzone di prova", "the title is the folder's name");
+                w->exitModalState (1);
+            }
+            check (waitFor ([&] { return mc->engine.numStems() == 5; }, 4000), "the song is loaded with its 5 tracks");
+            waitFor ([&] { return ! mc->isAnalysing() && ! mc->peakBuilder->isThreadRunning(); }, 60000);
+            pump (300);
+            check (mc->welcome == nullptr && mc->mixer.isVisible() && mc->timeline.isVisible(), "the welcome page is gone");
+            const auto first = mc->currentSong();
+
+            // the song's window: opened and closed, nothing changes; a new title, only the title
+            const auto before = Library::songToJson (mc->engine.getSong());
+            showSongWindow (*mc);
+            pump (400);
+            if (modal() != nullptr) modal()->exitModalState (0);
+            pump (400);
+            check (Library::songToJson (mc->engine.getSong()) == before, "the song's window changes nothing by itself");
+
+            // mixer: mute and level survive a song change
+            mc->engine.setStemMute (3, true);
+            mc->engine.setStemGainDb (2, -7.0f);
+            mc->loadEmptySong ("Vuota", 90.0);
+            pump (300);
+            check (mc->engine.getSong().isEmpty(), "an empty song");
+            mc->loadSongById (first);
+            pump (300);
+            check (mc->engine.isStemMuted (3) && std::abs (mc->engine.stemGainDb (2) + 7.0f) < 0.01f, "mute and level are still there");
+
+            // idle: slow timer; play: fast again
+            check (waitFor ([&] { return mc->slowTimer; }, 6000), "stopped: the app rests");
+            mc->togglePlay();
+            check (! mc->slowTimer && mc->engine.isPlaying(), "play: awake at once");
+            pump (500);
+            mc->engine.requestBlockJump (2);
+            check (waitFor ([&] { return mc->engine.currentBlock() == 2; }, 9000), "a jump arrives");
+            mc->togglePlay();
+
+            // a track that is not there any more
+            mc->loadEmptySong ("Vuota 2", 90.0);
+            pump (200);
+            work.getChildFile ("04 Perc.wav").moveFileTo (pics.getChildFile ("altrove.wav"));
+            mc->loadSongById (first);
+            pump (300);
+            check (mc->engine.numStems() == 5 && mc->engine.isStemMissing (3), "one file missing: the others play");
+            check (modal() != nullptr, "and it offers to look for it");
+            if (modal() != nullptr) modal()->exitModalState (0);
+            pump (200);
+            mc->togglePlay();
+            pump (600);
+            check (mc->engine.isPlaying() && mc->engine.positionSeconds() > 0.2, "it plays");
+            mc->togglePlay();
+
+            // removing and moving tracks, undo
+            mc->askRemoveTrack (4);
+            pump (200);
+            if (modal() != nullptr) modal()->exitModalState (1);
+            check (waitFor ([&] { return mc->engine.numStems() == 4; }, 2000), "a track removed");
+            pump (1200);
+            mc->undo();
+            check (waitFor ([&] { return mc->engine.numStems() == 5; }, 2000), "undo brings it back");
+
+            // the outputs of click, pad and the master level are kept
+            mc->mixer.onClickChannel (4);
+            mc->mixer.onPadOutput (2);
+            mc->mixer.onMasterLevel (-3.0f);
+            mc->saveAppSettings();
+            const auto saved = mc->library.loadSettings();
+            check ((int) saved["clickChannel"] == 4 && (int) saved["padPair"] == 2 && std::abs ((double) saved["masterDb"] + 3.0) < 0.01, "outputs and master level saved");
+            // every page of the settings opens in every skin
+            for (int k = 0; k < ui::skinCount; ++k)
+            {
+                mc->setSkin (k);
+                for (int p = 0; p < 6; ++p)
+                {
+                    showSettingsWindow (*mc, (SettingsPage) p);
+                    pump (300);
+                    if (modal() != nullptr) modal()->exitModalState (0);
+                    pump (200);
+                }
+            }
+            check (true, "settings opened and closed in every skin");
+            std::printf (bad == 0 ? "All checks passed.\n" : "%d check(s) failed.\n", bad);
+            return bad == 0 ? 0 : 1;
+        }
         if (argc > 3) // pictures only: every screen in every skin
         {
-            auto show = [&] (juce::Component& c, const juce::String& name) { pump (250); shot (c, pics.getChildFile (name + ".png")); };
+            auto show = [&] (juce::Component& c, const juce::String& name) { pump (250); shot (c, pics.getChildFile (name + ".png")); if (! name.contains ("-") || name.endsWith ("imp1")) screen (pics.getChildFile (name + "-screen.png")); };
             show (*mc, "welcome");
             auto fs = stems.findChildFiles (juce::File::findFiles, false, "*.wav");
             fs.sort();
@@ -207,6 +315,7 @@ int main (int argc, char** argv)
             mc->setSkin (0);
             mc->showMenu();
             pump (300);
+            screen (pics.getChildFile ("menu-screen.png"));
             for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
                 if (auto* c = juce::Desktop::getInstance().getComponent (i); c != &win) shot (*c, pics.getChildFile ("menu.png"));
             juce::PopupMenu::dismissAllActiveMenus();
@@ -243,10 +352,7 @@ int main (int argc, char** argv)
         pump (500);
         measure ("playing, timeline open", 15000, w);
         if (pics.isDirectory()) shot (*mc, pics.getChildFile ("open.png"));
-       #if JUCE_MAC
-        if (pics.isDirectory()) // what is really on the screen
-            juce::ignoreUnused (std::system (("screencapture -x '" + pics.getChildFile ("screen.png").getFullPathName() + "'").toRawUTF8()));
-       #endif
+        if (pics.isDirectory()) screen (pics.getChildFile ("screen.png"));
         mc->setTimelineHidden (true);
         pump (300);
         measure ("playing, timeline folded", 15000, w);

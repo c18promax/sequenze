@@ -155,6 +155,17 @@ MainComponent::MainComponent()
     zoomInButton.onClick = [this] { timeline.zoomBy (1.4); };
     fitButton.onClick = [this] { timeline.zoomToFit(); };
 
+    clickFirstButton.setTooltip ("Prima solo il click, poi Play: la sequenza parte dopo una battuta");
+    rewindButton.setTooltip ("Torna all'inizio");
+    playButton.setTooltip ("Play / pausa (spazio)");
+    fadeButton.setTooltip ("Sfuma la sequenza, il click continua (con Shift sfuma e ferma)");
+    keyButton.setTooltip ("Tonalita' e trasposizione");
+    padButton.setTooltip ("Pad acceso / spento");
+    padMoreButton.setTooltip ("Suono, tonalita', volume e cutoff del pad");
+    editButton.setTooltip ("Modifica le parti e la griglia");
+    followButton.setTooltip ("La timeline segue la musica");
+    fitButton.setTooltip ("Tutta la canzone");
+
     mixer.onGuideChannel = [this] (int ch) { settings.guideChannel = ch; saveAppSettings(); };
     mixer.onClickChannel = [this] (int ch) { settings.clickChannel = ch; saveAppSettings(); };
     mixer.onPadOutput = [this] (int pair) { settings.padPair = pair; saveAppSettings(); };
@@ -274,7 +285,7 @@ void MainComponent::resized()
     };
     // right: key, pad, edit, menu
     place (menuButton, 50, 8);
-    place (editButton, 66, 8);
+    if (welcome == nullptr) place (editButton, 66, 8);
     place (padMoreButton, 24, 3);
     place (padButton, 60, 8);
     place (keyButton, 96, 0);

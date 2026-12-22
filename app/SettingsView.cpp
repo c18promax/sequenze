@@ -504,10 +504,9 @@ public:
     {
         const auto& song = owner.getEngine().getSong();
         const bool empty = song.isEmpty();
-        styleEditor (name, juce::String (song.title));
-        styleEditor (key, juce::String (song.key));
-        styleEditor (bpm, juce::String (song.tempo.initialBpm(), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."));
-        styleEditor (first, juce::String (song.tempo.firstBarSeconds(), 3));
+        for (auto* e : { &name, &key, &bpm, &first })
+            styleEditor (*e, {});
+        show();
         bpm.setInputRestrictions (7, "0123456789.,");
         first.setInputRestrictions (9, "0123456789.,");
         for (auto* e : { &name, &key, &bpm, &first })
@@ -578,24 +577,48 @@ public:
     }
 
 private:
+    // The fields show the song as it is now; only what was typed goes back into it (the analysis may finish,
+    // or the tempo may change, while this window is open)
+    void show()
+    {
+        const auto& s = owner.getEngine().getSong();
+        const juce::String now[] = { juce::String (s.title), juce::String (s.key),
+                                     juce::String (s.tempo.initialBpm(), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."),
+                                     juce::String (s.tempo.firstBarSeconds(), 3) };
+        juce::TextEditor* const fields[] = { &name, &key, &bpm, &first };
+        for (int i = 0; i < 4; ++i)
+            if (fields[i]->getText() == shown[i] && now[i] != shown[i])
+            {
+                shown[i] = now[i];
+                fields[i]->setText (now[i], false);
+            }
+    }
+
     void commit()
     {
         if (songId != owner.currentSong()) return; // another song meanwhile: its data is not ours to change
         auto& s = owner.getEngine().songForEditing();
         const auto t = name.getText().trim();
-        if (t.isNotEmpty()) s.title = t.toStdString();
-        s.key = key.getText().trim().toStdString();
-        const double b = juce::jlimit (30.0, 300.0, bpm.getText().replaceCharacter (',', '.').getDoubleValue());
-        const double f = juce::jmax (0.0, first.getText().replaceCharacter (',', '.').getDoubleValue());
-        const bool tempoChanged = std::abs (b - s.tempo.initialBpm()) > 0.006 || (! s.isEmpty() && std::abs (f - s.tempo.firstBarSeconds()) > 0.0006);
-        if (tempoChanged && bpm.getText().getDoubleValue() > 0.0)
+        if (name.getText() != shown[0] && t.isNotEmpty()) s.title = t.toStdString();
+        const bool keyTyped = key.getText() != shown[1];
+        if (keyTyped) s.key = key.getText().trim().toStdString();
+
+        const bool bpmTyped = bpm.getText() != shown[2], firstTyped = first.getText() != shown[3];
+        const double b = bpm.getText().replaceCharacter (',', '.').getDoubleValue();
+        const double f = first.getText().replaceCharacter (',', '.').getDoubleValue();
+        if ((bpmTyped && b > 0.0) || firstTyped)
         {
+            const double newBpm = bpmTyped && b > 0.0 ? juce::jlimit (30.0, 300.0, b) : s.tempo.initialBpm();
             if (s.isEmpty())
-                owner.setEmptySongBpm (b, true);
+                owner.setEmptySongBpm (newBpm, true);
             else if (! owner.getEngine().isPlaying())
-                owner.applyTempo (b, f);
+                owner.applyTempo (newBpm, firstTyped ? juce::jmax (0.0, f) : s.tempo.firstBarSeconds());
         }
+        for (int i = 0; i < 4; ++i) // what is on screen is in the song now (or was not acceptable: shown again as it is)
+            shown[i] = i == 0 ? name.getText() : i == 1 ? key.getText() : i == 2 ? bpm.getText() : first.getText();
+        show();
         owner.syncCurrentSong();
+        if (keyTyped) owner.applySongPad(); // the pad follows the key
         owner.repaint();
     }
 
@@ -623,6 +646,7 @@ private:
             return;
         }
         const auto& song = owner.getEngine().getSong();
+        show();
         if ((int) song.versions.size() != lastCount || song.activeVersion != lastActive)
             refreshVersions();
         const bool playing = owner.getEngine().isPlaying(), busy = owner.isTransposing();
@@ -646,7 +670,7 @@ private:
     juce::ComboBox version, semitones;
     ui::IconButton prepare, addFiles, remove, analyse, spread, pad;
     ui::Switch guide;
-    juce::String songId;
+    juce::String songId, shown[4];
     int lastCount = -1, lastActive = -2;
 };
 

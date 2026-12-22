@@ -40,6 +40,9 @@ void LookAndFeel::refreshColours()
     setColour (juce::ComboBox::arrowColourId, col::textDim);
     setColour (juce::ListBox::backgroundColourId, solid (col::panel));
     setColour (juce::ScrollBar::thumbColourId, solid (col::raised));
+    setColour (juce::TooltipWindow::backgroundColourId, solid (col::raised));
+    setColour (juce::TooltipWindow::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::TooltipWindow::textColourId, col::text);
 }
 
 void LookAndFeel::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box)

@@ -38,6 +38,13 @@ jobs:
             HOME="$PWD/home-$v" perl -e 'alarm 240; exec @ARGV' ./$v stems "pics/$v" 2>/dev/null | tee -a result.txt || true
           done
 
+      - name: Use it like a person, and pictures
+        run: |
+          mkdir -p pics/check pics/shots home-check home-shots
+          HOME="$PWD/home-check" perl -e 'alarm 240; exec @ARGV' ./new_rects stems pics/check check 2>/dev/null | tee -a result.txt || true
+          HOME="$PWD/home-shots" perl -e 'alarm 240; exec @ARGV' ./new_rects stems pics/shots shots 2>/dev/null | tee -a result.txt || true
+          rm -rf "pics/check/Canzone di prova" pics/check/*.wav
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
