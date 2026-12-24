@@ -11,6 +11,11 @@ TimelineComponent::TimelineComponent (AudioEngine& e) : engine (e)
     addPartButton.setFontSize (11.0f);
     addPartButton.onClick = [this] { addPartAtPlayhead(); };
     addChildComponent (addPartButton);
+    tapButton.setFontSize (11.0f);
+    tapButton.setTooltip ("Mentre suona, batti l'uno di ogni battuta (tasto T)");
+    tapButton.setActsOnPress (true);
+    tapButton.onClick = [this] { if (onTap) onTap(); };
+    addChildComponent (tapButton);
     addLoopButton.setFontSize (11.0f);
     addLoopButton.onClick = [this] { if (onAddLoops) onAddLoops(); };
     addChildComponent (addLoopButton);
@@ -46,6 +51,7 @@ void TimelineComponent::songChanged()
     dragIndex = -1;
     lastAudible = 0xffffffffu;
     addPartButton.setVisible (editMode);
+    tapButton.setVisible (editMode && ! song().isEmpty());
     updateLoopButton();
     zoomToFit();
 }
@@ -68,6 +74,7 @@ void TimelineComponent::setEditMode (bool on)
     editMode = on;
     arrangementChanged(); // EDIT shows the file order
     addPartButton.setVisible (on);
+    tapButton.setVisible (on && ! song().isEmpty());
     updateLoopButton();
     dragIndex = -1;
     setMouseCursor (juce::MouseCursor::NormalCursor);
@@ -194,6 +201,7 @@ void TimelineComponent::zoomBy (double factor, double anchorX)
 void TimelineComponent::resized()
 {
     addPartButton.setBounds (headerW - 62, rulerH + 5, 56, sectionH - 10);
+    tapButton.setBounds (8, rulerH + 5, 44, sectionH - 10);
     updateLoopButton();
     clampView();
 }
@@ -466,7 +474,7 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
     // bar grid
     if (pxPerBar >= 5.0)
     {
-        const int beats = juce::jmax (1, (int) std::lround (song().tempo.beatsPerBar()));
+        const int beats = juce::jmax (1, song().tempo.timeSignature().counts());
         const bool showBeats = pxPerBar / beats >= 16.0;
         for (int bar = (int) std::floor (xToBar (x0)); barToX (bar) < x1; ++bar)
         {
@@ -645,7 +653,7 @@ void TimelineComponent::paintSections (juce::Graphics& g, juce::Rectangle<int> c
 
 void TimelineComponent::paintRuler (juce::Graphics& g, juce::Rectangle<int> clip)
 {
-    g.setColour (editMode ? ui::col::warn.withAlpha (0.10f).overlaidWith (ui::col::panelHi.withAlpha (0.9f)) : ui::col::panelHi);
+    g.setColour (editMode ? ui::solid (ui::col::panelHi).overlaidWith (ui::col::warn.withAlpha (0.10f)) : ui::col::panelHi);
     g.fillRect (headerW, 0, getWidth() - headerW, rulerH);
     g.setColour (ui::col::line);
     g.fillRect (headerW, rulerH - 1, getWidth() - headerW, 1);
@@ -658,7 +666,7 @@ void TimelineComponent::paintRuler (juce::Graphics& g, juce::Rectangle<int> clip
             break;
     }
 
-    const int beats = juce::jmax (1, (int) std::lround (song().tempo.beatsPerBar()));
+    const int beats = juce::jmax (1, song().tempo.timeSignature().counts());
     const bool showBeatTicks = pxPerBar / beats >= 10.0;
 
     g.setFont (ui::font (10.5f));
@@ -703,7 +711,7 @@ void TimelineComponent::paintRuler (juce::Graphics& g, juce::Rectangle<int> clip
         const juce::String dot (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
         const juce::String hint = juce::String (t.initialBpm(), 2) + " BPM  " + juce::String (t.timeSignature().numerator) + "/"
                                 + juce::String (t.timeSignature().denominator) + dot + "battuta 1 a " + juce::String (t.firstBarSeconds(), 3)
-                                + " s      trascina il righello: sposta la griglia" + dot + "Shift: BPM" + dot + "Alt: senza snap";
+                                + " s      trascina: sposta" + dot + "frecce: 10 ms" + dot + "Shift: BPM" + dot + "Alt: senza snap";
         g.setFont (ui::font (10.5f, true));
         const int w = juce::jmin (getWidth() - headerW - 20, juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), hint) + 16);
         juce::Rectangle<int> box (getWidth() - w - 8, 3, w, rulerH - 8);
@@ -1007,7 +1015,7 @@ void TimelineComponent::showRulerMenu (int x, bool free)
 
 void TimelineComponent::nudgeGrid (double seconds)
 {
-    if (engine.isPlaying() || song().isEmpty())
+    if (song().isEmpty()) // while it plays too: moved by ear against the click
         return;
     auto& tempo = engine.songForEditing().tempo;
     tempo.setFirstBarSeconds (tempo.firstBarSeconds() + seconds);

@@ -67,6 +67,7 @@ juce::var Library::songToVar (const pbc::Song& s)
     set (tempo, "bpm", s.tempo.initialBpm());
     set (tempo, "numerator", s.tempo.timeSignature().numerator);
     set (tempo, "denominator", s.tempo.timeSignature().denominator);
+    if (s.tempo.timeSignature().slow) set (tempo, "slow", true);
     set (tempo, "firstBarSeconds", s.tempo.firstBarSeconds());
     juce::Array<juce::var> changes;
     for (const auto& c : s.tempo.tempoChanges())
@@ -195,7 +196,7 @@ pbc::Song Library::songFromVar (const juce::var& o)
     s.ltcOffsetHours = inum (o, "ltcOffsetHours", 0);
 
     const auto& t = o["tempo"];
-    s.tempo = pbc::TempoMap (num (t, "bpm", 120.0), { inum (t, "numerator", 4), inum (t, "denominator", 4) },
+    s.tempo = pbc::TempoMap (num (t, "bpm", 120.0), { inum (t, "numerator", 4), inum (t, "denominator", 4), bval (t, "slow", false) },
                              num (t, "firstBarSeconds", 0.0));
     if (auto* changes = t["changes"].getArray())
         for (const auto& c : *changes)

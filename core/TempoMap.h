@@ -8,6 +8,13 @@ struct TimeSignature
 {
     int numerator = 4;
     int denominator = 4;
+    bool slow = false; // 6/8, 9/8, 12/8 counted in dotted quarters ("in 2") instead of eighths
+
+    // groups of three eighths: 6/8, 9/8, 12/8
+    bool compound() const { return denominator == 8 && numerator >= 6 && numerator % 3 == 0; }
+    // what a musician counts: how many in a bar, and how long each is in quarter notes
+    int counts() const { return compound() && slow ? numerator / 3 : numerator; }
+    double countLength() const { return compound() && slow ? 1.5 : 4.0 / denominator; }
 };
 
 struct TempoChange

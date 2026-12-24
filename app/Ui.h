@@ -286,10 +286,11 @@ public:
 
     void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
     void mouseExit (const juce::MouseEvent&) override { hover = false; down = false; repaint(); }
-    void mouseDown (const juce::MouseEvent&) override { down = true; repaint(); }
+    void setActsOnPress (bool b) { onPress = b; } // at once, not on release (tapping the tempo)
+    void mouseDown (const juce::MouseEvent&) override { down = true; repaint(); if (onPress && onClick) onClick(); }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        const bool inside = getLocalBounds().contains (e.getPosition());
+        const bool inside = ! onPress && getLocalBounds().contains (e.getPosition());
         down = false;
         if (inside)
         {
@@ -305,6 +306,7 @@ private:
     Icon icon;
     juce::String text;
     bool toggleable = false, on = false, down = false, hover = false, bare = false, alignLeft = false;
+    bool onPress = false;
     juce::Colour onColour = col::accent;
     bool followAccent = true;
     float fontSize = 12.0f;

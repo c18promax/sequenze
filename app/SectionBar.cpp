@@ -48,14 +48,14 @@ bool SectionBar::blinkOn()
 
 juce::Rectangle<float> SectionBar::loopIconBounds (int k) const
 {
-    return { chipX (k) + (float) chipW - 34.0f * this->k, 8.0f + 4.0f * this->k, 26.0f * this->k, 16.0f * this->k };
+    return { chipX (k) + (float) chipW - 38.0f * this->k, 8.0f + 4.0f * this->k, 30.0f * this->k, 19.0f * this->k };
 }
 
 void SectionBar::drawLoopIcon (juce::Graphics& g, juce::Rectangle<float> r, bool on)
 {
     // the classic loop symbol: a rounded loop with a small arrow head, bright white when on
     const auto c = r.reduced (2.0f, 2.5f);
-    const float th = on ? 2.4f : 1.4f;
+    const float th = on ? 3.2f : 2.4f;
     const float rad = c.getHeight() * 0.5f;
     juce::Path p;
     p.startNewSubPath (c.getCentreX() - 2.0f, c.getBottom());
@@ -64,11 +64,11 @@ void SectionBar::drawLoopIcon (juce::Graphics& g, juce::Rectangle<float> r, bool
     p.lineTo (c.getRight() - rad, c.getY());
     p.addArc (c.getRight() - rad * 2.0f, c.getY(), rad * 2.0f, c.getHeight(), 0.0f, juce::MathConstants<float>::pi);
     p.lineTo (c.getCentreX() + 3.0f, c.getBottom());
-    g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.38f));
+    g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.70f));
     g.strokePath (p, juce::PathStrokeType (th, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     juce::Path head; // arrow pointing left, at the gap
     const float hx = c.getCentreX() - 2.5f, hy = c.getBottom();
-    const float hs = on ? 4.2f : 3.4f;
+    const float hs = on ? 5.2f : 4.6f;
     head.addTriangle (hx - hs, hy, hx + hs * 0.4f, hy - hs, hx + hs * 0.4f, hy + hs);
     g.fillPath (head);
 }

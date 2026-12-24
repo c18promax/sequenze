@@ -4,6 +4,7 @@
 #include "AudioEngine.h"
 #include "MidiClock.h"
 #include "GuideAnalyzer.h"
+#include "RhythmScan.h"
 #include "Library.h"
 #include "SetlistPanel.h"
 #include "MixerComponent.h"
@@ -229,7 +230,15 @@ private:
     std::unique_ptr<GuideAnalyzer> analyzer;
     juce::StringArray analysisQueue;
     std::unique_ptr<GuideAnalyzer::Result> pendingAnalysis; // for the current song, applied when stopped
-    std::map<juce::String, std::vector<double>> clickOnsets;  // per song, this session
+    std::map<juce::String, std::vector<pbc::Hit>> songHits; // per song, this session: clicks, or the hits of the music
+    std::unique_ptr<RhythmScan> rhythmScan;
+    std::vector<double> taps; // the ONEs tapped so far (seconds in the song)
+    juce::uint32 lastTapMs = 0;
+    void scanRhythm();
+    void giveHitsToTimeline();
+    void tapOne();
+    void updateTaps();
+    void askBpm();
     juce::uint32 lastUndoMs = 0, lastSaveMs = 0;
     // undo: snapshots (JSON) of the song; changes made close together (a fader move) are one step
     std::vector<juce::String> undoStack, redoStack;

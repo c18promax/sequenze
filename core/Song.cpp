@@ -296,8 +296,37 @@ void Song::doubleTempo()
     }
 }
 
-void Song::setMeter (int numerator, int denominator)
+void Song::regrid (const TempoMap& now)
 {
+    std::vector<int> a, b;
+    for (const auto& s : sections)
+    {
+        a.push_back ((int) std::lround (now.secondsToBar (tempo.barToSeconds (s.startBar))));
+        b.push_back ((int) std::lround (now.secondsToBar (tempo.barToSeconds (s.endBar()))));
+    }
+    tempo = now;
+    int free = sections.empty() ? 0 : a[0];
+    for (size_t i = 0; i < sections.size(); ++i) // in order, never overlapping, a bar at least
+    {
+        sections[i].startBar = std::max (free, a[i]);
+        sections[i].lengthBars = std::max (1, b[i] - sections[i].startBar);
+        free = sections[i].endBar();
+    }
+}
+
+void Song::setMeter (int numerator, int denominator, bool slow)
+{
+    const TimeSignature now { numerator, denominator, slow };
+    if (numerator < 1 || denominator < 1)
+        return;
+    if (now.compound() || tempo.timeSignature().compound())
+    {
+        // to or from 6/8 the old bar lines mean nothing: bar 1 stays where it was put
+        TempoMap t = tempo;
+        t.setTimeSignature (now);
+        regrid (t);
+        return;
+    }
     const double oldBpb = tempo.beatsPerBar();
     const double newBpb = numerator * 4.0 / denominator;
     if (numerator < 1 || denominator < 1 || (std::abs (oldBpb - newBpb) < 1e-9 && tempo.timeSignature().denominator == denominator))
@@ -434,7 +463,7 @@ void Song::removeLoopLane (int lane)
     }
 }
 
-double guessLoopBpm (double seconds, double songBpm, const std::string& name, int beatsPerBar, int& bars)
+double guessLoopBpm (double seconds, double songBpm, const std::string& name, double beatsPerBar, int& bars)
 {
     bars = 1;
     // "Shaker 96bpm", "tamb_120 BPM"

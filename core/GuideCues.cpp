@@ -117,7 +117,7 @@ std::vector<GuideEvent> guideEventsForBlock (const Song& song, const std::vector
 
     if (sec.part == CountIn)
     {
-        const int beats = std::max (1, song.tempo.timeSignature().numerator);
+        const int beats = std::max (1, song.tempo.timeSignature().counts());
         for (int b = 0; b < beats; ++b)
         {
             const int cue = findCount (kit, b + 1);

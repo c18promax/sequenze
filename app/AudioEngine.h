@@ -208,6 +208,7 @@ public:
     bool isClickFirst() const { return prerollOn.load(); }
     bool clickFirstArmed() const { return prerollArm.load(); }
     double clickFirstBeat() const;   // beats since the click started (for the lights and the MIDI clock)
+    void setClickHeld (bool b) { clickHeld = b; } // silent while the ONE is being tapped
     double clickFirstBpm() const { return prerollBpm.load(); }
     bool isClickEnabled() const { return clickOn.load(); }
     void setClickGainDb (float db) { clickGain = db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); }
@@ -483,6 +484,8 @@ private:
     std::atomic<int64_t> prerollPos { 0 }, prerollTarget { 0 };
     std::atomic<double> prerollBpm { 120.0 }, prerollMs { 0.0 };
     std::atomic<pbc::TempoMap*> prerollTempoPtr { nullptr };
+    void retuneClickFirst(); // tempo or time signature changed while the click runs alone
+    std::atomic<bool> clickHeld { false };
     std::vector<std::shared_ptr<pbc::TempoMap>> prerollTempos; // kept: the audio thread may still read one
     void renderPreroll (float* const* out, int numOut, int numSamples);
     void renderClickInto (float* const* out, int numOut, int offset, const pbc::TempoMap& tm, int64_t pos, int n);

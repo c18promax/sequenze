@@ -284,6 +284,75 @@ int main (int argc, char** argv)
                 }
             }
             check (true, "settings opened and closed in every skin");
+
+            // a 6/8 song without a click track, loaded as 120 BPM 4/4: the ONE tapped while it plays
+            {
+                const auto dir = pics.getChildFile ("Sei ottavi");
+                dir.createDirectory();
+                const double bpm = 72.0, start = 0.41;
+                juce::Random rnd (5);
+                juce::Array<juce::File> fs;
+                for (int n = 0; n < 3; ++n)
+                {
+                    juce::AudioBuffer<float> b (1, 48000 * 60);
+                    b.clear();
+                    auto* x = b.getWritePointer (0);
+                    if (n == 1) for (int i = 0; i < b.getNumSamples(); ++i) x[i] = 0.15f * (float) std::sin (0.03 * i);
+                    for (int e = 0; n != 1; ++e)
+                    {
+                        const int at = (int) ((start + e * 30.0 / bpm) * 48000.0);
+                        if (at + 5000 > b.getNumSamples()) break;
+                        if (n == 0 ? e % 48 != 45 : (e < 12 || (e % 6 != 0 && rnd.nextInt (10) < 4))) continue;
+                        for (int i = 0; i < 4000; ++i) x[at + i] += (e % 6 == 0 ? 0.5f : 0.2f) * (rnd.nextFloat() * 2.0f - 1.0f) * std::exp (-(float) i / 900.0f);
+                    }
+                    const auto f = dir.getChildFile (n == 0 ? "GUIDA D.wav" : n == 1 ? "D TRACKS.wav" : "PERC.wav");
+                    f.deleteFile();
+                    juce::WavAudioFormat wav;
+                    std::unique_ptr<juce::AudioFormatWriter> wr (wav.createWriterFor (new juce::FileOutputStream (f), 48000.0, 1, 24, {}, 0));
+                    wr->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+                    fs.add (f);
+                }
+                mc->loadSongFromFiles (fs, "Piu sto con te", 120.0, 0.0, "D");
+                waitFor ([&] { return ! mc->isAnalysing() && ! mc->peakBuilder->isThreadRunning(); }, 60000);
+                mc->engine.startClickFirst();
+                pump (300);
+                mc->engine.songForEditing().setMeter (6, 8);
+                mc->engine.notifyStructureChanged();
+                check (mc->engine.prerollTempoPtr.load()->timeSignature().denominator == 8, "the click already running takes the new time signature");
+                mc->engine.stopClickFirst();
+                mc->editButton.onClick(); // (its state is set by the mouse)
+                mc->timeline.setEditMode (true);
+                mc->scanRhythm();
+                check (waitFor ([&] { return mc->songHits[mc->currentSong()].size() > 30; }, 10000), "the hits of the music are found");
+                mc->togglePlay();
+                const double bar = 180.0 / bpm;
+                for (int k = 2; k < 8; ++k)
+                {
+                    const double at = start + k * bar + (rnd.nextFloat() - 0.6f) * 0.05;
+                    while (mc->engine.positionSecondsSmooth() - 512.0 / 48000.0 < at) pump (1);
+                    mc->tapOne();
+                }
+                check (mc->engine.clickHeld.load(), "the click is silent while tapping");
+                check (waitFor ([&] { return mc->taps.empty(); }, 8000), "the taps end by themselves");
+                auto off = [&] { const auto& t = mc->engine.getSong().tempo; const double b = t.secondsToBar (start); return (b - std::round (b)) * bar; };
+                std::printf ("      %.3f BPM, bar line off by %.1f ms, bar 1 at %.3f\n", mc->engine.getSong().tempo.initialBpm(), off() * 1000.0, mc->engine.getSong().tempo.firstBarSeconds());
+                check (mc->engine.isPlaying() && std::abs (mc->engine.getSong().tempo.initialBpm() - bpm) < 0.01 && std::abs (off()) < 0.005, "the grid is on the music, still playing");
+                const double was = mc->engine.getSong().tempo.firstBarSeconds();
+                mc->timeline.nudgeGrid (0.010);
+                pump (200);
+                check (std::abs (mc->engine.getSong().tempo.firstBarSeconds() - was - 0.010) < 1e-9 && mc->engine.isPlaying(), "the arrows move it while it plays");
+                mc->timeline.nudgeGrid (-0.010);
+                for (int i = 0; i < 4; ++i) mc->timeline.zoomBy (1.4, 200.0);
+                mc->togglePlay();
+                pump (300);
+                for (int k = 0; k < ui::skinCount; ++k) { mc->setSkin (k); pump (300); shot (*mc, pics.getChildFile ("sei-edit-" + juce::String (k) + ".png")); }
+                mc->timeline.setEditMode (false);
+                pump (200);
+                shot (*mc, pics.getChildFile ("sei.png"));
+                pump (1500);
+                const auto back = Library::songFromVar (juce::JSON::parse (Library::songToJson (mc->engine.getSong())));
+                check (back.tempo.timeSignature().denominator == 8 && std::abs (back.tempo.initialBpm() - bpm) < 0.01, "and it is saved");
+            }
             std::printf (bad == 0 ? "All checks passed.\n" : "%d check(s) failed.\n", bad);
             return bad == 0 ? 0 : 1;
         }

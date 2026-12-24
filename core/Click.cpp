@@ -104,6 +104,9 @@ void ClickGenerator::render (const TempoMap& tempo, const ClickSettings& s, doub
     const double firstBeat = tempo.secondsToBeat (static_cast<double> (startSample - clickLength) / sampleRate);
     int64_t k = static_cast<int64_t> (std::ceil (firstBeat * 4.0 - 1e-9));
 
+    const auto ts = tempo.timeSignature();
+    const int64_t perBar = std::max<int64_t> (1, std::llround (tempo.beatsPerBar() * 4.0));
+
     for (;; ++k)
     {
         const double beat = static_cast<double> (k) * 0.25;
@@ -111,16 +114,21 @@ void ClickGenerator::render (const TempoMap& tempo, const ClickSettings& s, doub
         if (clickStart >= endSample)
             break;
 
-        const int step = static_cast<int> (((k % 4) + 4) % 4);
+        const auto r = static_cast<int> (((k % perBar) + perBar) % perBar); // 16ths from the bar line
+        const int step = ts.denominator == 8 ? (r % 2) * 3 : r % 4;
         float gain = 0.0f;
         int level = 1;
 
         if (step == 0)
         {
-            const double inBar = std::fmod (beat, tempo.beatsPerBar());
-            const bool downbeat = s.accentOn && (std::fabs (inBar) < 1e-6 || std::fabs (inBar - tempo.beatsPerBar()) < 1e-6);
+            const bool downbeat = s.accentOn && r == 0;
             gain = downbeat ? s.accent : s.quarter;
             level = downbeat ? 0 : 1;
+            if (ts.compound() && r % 6 != 0) // 6/8: ONE two three FOUR five six
+            {
+                gain = s.eighth > 0.0f || ts.slow ? s.eighth : s.quarter * 0.55f;
+                level = 2;
+            }
         }
         else if (step == 2) { gain = s.eighth;    level = 2; }
         else                { gain = s.sixteenth; level = 3; }

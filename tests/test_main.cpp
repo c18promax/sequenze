@@ -4,6 +4,7 @@
 #include "Resampler.h"
 #include "Loudness.h"
 #include "GridDetect.h"
+#include "TapGrid.h"
 #include "Cues.h"
 #include "GuideCues.h"
 #include "VoiceCommands.h"
@@ -13,6 +14,8 @@
 #include "TempoMap.h"
 #include <algorithm>
 #include <cmath>
+#include <random>
+#include <tuple>
 #include <cstdio>
 #include <vector>
 
@@ -955,6 +958,118 @@ static void testSetMeter()
     for (const auto& sc : w.sections) CHECK (sc.lengthBars >= 1);
 }
 
+static void testCompoundClick()
+{
+    // 72 BPM in quarters, 6/8: a bar of 2.5 s, six eighths, the strong one on 1, a medium one on 4
+    const double sr = 48000.0;
+    auto level = [sr] (const TempoMap& t, const ClickSettings& cs, double at)
+    {
+        std::vector<float> v (240000, 0.0f);
+        ClickGenerator::render (t, cs, sr, 0, v.data(), (int) v.size());
+        float m = 0.0f;
+        for (size_t i = (size_t) std::lround (at * sr); i < (size_t) ((at + 0.03) * sr); ++i) m = std::max (m, std::fabs (v[i]));
+        return m;
+    };
+    ClickSettings cs; cs.sound = ClickBeep;
+    const double e = 60.0 / 72.0 / 2.0;
+    const TempoMap six (72.0, { 6, 8 }, 0.0);
+    for (int bar = 0; bar < 2; ++bar)
+    {
+        const double b = bar * 2.5;
+        const float one = level (six, cs, b), four = level (six, cs, b + 3 * e);
+        CHECK (one > four * 1.2f);
+        for (int k : { 1, 2, 4, 5 })
+            CHECK (level (six, cs, b + k * e) > 0.05f && level (six, cs, b + k * e) < four * 0.8f);
+    }
+    const TempoMap two (72.0, { 6, 8, true }, 0.0); // in 2: only 1 and 4
+    CHECK (level (two, cs, 0.0) > level (two, cs, 3 * e) && level (two, cs, 3 * e) > 0.2f);
+    for (int k : { 1, 2, 4, 5 }) CHECK (level (two, cs, k * e) < 1e-3f);
+    const TempoMap seven (120.0, { 7, 8 }, 0.0); // every bar starts strong, also the odd ones
+    CHECK (level (seven, cs, 1.75) > level (seven, cs, 1.5) * 1.2f && level (seven, cs, 1.5) > 0.2f);
+    const TempoMap waltz (72.0, { 3, 4 }, 0.0);
+    CHECK (level (waltz, cs, e) < 1e-3f && level (waltz, cs, 2 * e) > 0.2f);
+    const TimeSignature inSix { 6, 8 }, inTwo { 6, 8, true };
+    CHECK (near (inSix.countLength(), 0.5) && inSix.counts() == 6);
+    CHECK (near (inTwo.countLength(), 1.5) && inTwo.counts() == 2);
+
+    // 4/4 -> 6/8: bar 1 stays, the parts stay in time (to the nearest bar)
+    Song s;
+    s.tempo = TempoMap (72.0, { 4, 4 }, 0.066);
+    auto add = [&] (int a, int l) { Section x; x.startBar = a; x.lengthBars = l; s.sections.push_back (x); };
+    add (0, 1); add (1, 2); add (3, 16); add (19, 8);
+    const auto was = s;
+    s.setMeter (6, 8);
+    CHECK (near (s.tempo.firstBarSeconds(), 0.066) && s.tempo.timeSignature().denominator == 8);
+    for (size_t i = 0; i < s.sections.size(); ++i)
+    {
+        CHECK (std::abs (s.tempo.barToSeconds (s.sections[i].startBar) - was.tempo.barToSeconds (was.sections[i].startBar)) < 1.3);
+        if (i > 0) CHECK (s.sections[i].startBar == s.sections[i - 1].endBar());
+    }
+}
+
+static void testTapGrid()
+{
+    std::mt19937 rng (7);
+    std::normal_distribution<double> hand (-0.015, 0.022); // people tap early, and not exactly
+    std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
+    const double sr = 48000.0;
+    int good = 0, total = 0;
+    double worstBpm = 0.0, worstAt = 0.0;
+    for (auto [bpm, ts, first] : { std::tuple<double, TimeSignature, double> { 72.0, { 6, 8 }, 0.41 }, { 108.0, { 6, 8 }, 1.93 },
+                                   { 66.0, { 4, 4 }, 0.2 }, { 128.5, { 4, 4 }, 0.73 }, { 90.0, { 3, 4 }, 0.0 } })
+        for (int from : { 2, 10 })
+        {
+            // percussion from bar 4 on (some eighths left out), a pad, some noise
+            const TempoMap t (bpm, ts, first);
+            const int parts = ts.denominator == 8 ? ts.numerator : ts.numerator * 2;
+            const double len = 100.0;
+            std::vector<float> perc ((size_t) (len * sr), 0.0f), pad (perc.size());
+            for (size_t i = 0; i < pad.size(); ++i) pad[i] = 0.2f * (float) std::sin (0.02 * (double) i) * (float) (0.6 + 0.4 * std::sin ((double) i / sr)) + 0.002f * noise (rng);
+            for (int e = 4 * parts; ; ++e)
+            {
+                const double at = t.barToSeconds ((double) e / parts);
+                if (at > len - 1.0) break;
+                const bool strong = e % parts == 0;
+                if (! strong && rng() % 10 < 4) continue;
+                const float a = strong ? 0.5f : 0.15f + 0.02f * (float) (rng() % 10);
+                const auto s = (size_t) std::lround (at * sr);
+                for (size_t i = 0; i < 4000; ++i) perc[s + i] += a * noise (rng) * std::exp (-(float) i / 900.0f);
+            }
+            HitFinder f;
+            for (auto [v, w] : { std::pair<std::vector<float>*, float> { &perc, 1.0f }, { &pad, 0.4f } })
+            {
+                HitFinder::Track tr (sr);
+                for (size_t i = 0; i < v->size(); i += 4096) tr.process (v->data() + i, (int) std::min<size_t> (4096, v->size() - i));
+                f.add (tr, w);
+            }
+            const auto hits = f.hits();
+            std::vector<double> taps;
+            for (int b = 0; b < 8; ++b)
+                if (b != 5) taps.push_back (t.barToSeconds (from + b) + hand (rng)); // one missed
+            const auto g = fitTaps (taps, ts, hits, len);
+            const double at = t.secondsToBar (g.downbeat);
+            const double off = (at - std::round (at)) * (t.barToSeconds (1.0) - t.barToSeconds (0.0));
+            ++total;
+            good += g.ok && g.refined && near (g.bpm, bpm, 0.005) && std::abs (off) < 0.005 ? 1 : 0;
+            worstBpm = std::max (worstBpm, std::abs (g.bpm - bpm));
+            worstAt = std::max (worstAt, std::abs (off));
+            // no hits at all: the taps alone, near enough to be corrected by ear
+            const auto h = fitTaps (taps, ts, {}, len);
+            CHECK (h.ok && ! h.refined && std::abs (h.bpm - bpm) < 1.5 && std::abs (h.downbeat - t.barToSeconds (from)) < 0.08);
+            std::printf ("taps %.1f %d/%d: %zu hits, bpm %.3f off %.1f ms; alone %.2f\n", bpm, ts.numerator, ts.denominator, hits.size(), g.bpm, off * 1000.0, h.bpm);
+        }
+    CHECK (good == total);
+    CHECK ((! fitTaps ({ 1.0, 3.5 }, { 4, 4 }, {}, 100.0).ok));                  // too few
+    CHECK ((! fitTaps ({ 1.0, 3.5, 4.6, 8.3, 9.0 }, { 4, 4 }, {}, 100.0).ok));   // not steady
+    // hits at random: no false certainty
+    std::vector<Hit> random;
+    std::uniform_real_distribution<double> any (0.0, 100.0);
+    for (int i = 0; i < 400; ++i) random.push_back ({ any (rng), 0.5f });
+    std::sort (random.begin(), random.end(), [] (const Hit& a, const Hit& b) { return a.time < b.time; });
+    const auto r = fitTaps ({ 10.0, 12.5, 15.01, 17.5, 20.0 }, { 6, 8 }, random, 100.0);
+    CHECK (r.ok && ! r.refined && near (r.bpm, 72.0, 0.5));
+}
+
 static void testLoops()
 {
     int bars = 0;
@@ -1211,6 +1326,8 @@ int main()
     testAccentEveryTwo();
     testRemoveTrack();
     testSeamlessPad();
+    testCompoundClick();
+    testTapGrid();
     testLoops();
     testGuideCues();
     testArrangement();

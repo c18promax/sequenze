@@ -282,6 +282,7 @@ void AudioEngine::notifyStructureChanged()
 {
     jumpState = 0; // section indexes may have changed: drop any pending jump
     arrangementChanged (0);
+    retuneClickFirst();
 }
 
 void AudioEngine::locateBlock (int blockIndex)
@@ -618,7 +619,7 @@ void AudioEngine::prepareLoops()
     auto la = std::make_shared<LoopAudio>();
     la->bpm = song.tempo.initialBpm();
     la->rate = sampleRate;
-    const int beatsPerBar = juce::jmax (1, song.tempo.timeSignature().numerator);
+    const double beatsPerBar = song.tempo.beatsPerBar(); // in quarters (6/8 = 3)
     const double barSeconds = 60.0 * song.tempo.beatsPerBar() / la->bpm;
 
     for (auto& lane : song.loopLanes)
@@ -1898,6 +1899,27 @@ void AudioEngine::startClickFirst()
     prerollOn = true;
 }
 
+void AudioEngine::retuneClickFirst()
+{
+    const auto* now = prerollTempoPtr.load();
+    if (! prerollOn.load() || now == nullptr)
+        return;
+    const double beat = juce::jmax (0.0, song.tempo.secondsToBeat ((double) positionSamples.load() / sampleRate));
+    const double bpm = song.tempo.bpmAtBeat (beat), old = prerollBpm.load();
+    const auto a = now->timeSignature(), b = song.tempo.timeSignature();
+    if (std::abs (bpm - old) < 1e-6 && a.numerator == b.numerator && a.denominator == b.denominator && a.slow == b.slow)
+        return;
+    auto tm = std::make_shared<pbc::TempoMap> (bpm, b, 0.0);
+    if (prerollTempos.size() > 8)
+        prerollTempos.erase (prerollTempos.begin(), prerollTempos.end() - 4);
+    prerollTempos.push_back (tm);
+    prerollPos = (int64_t) std::llround ((double) prerollPos.load() * old / bpm); // the same beat goes on
+    prerollTempoPtr = tm.get();
+    prerollBpm = bpm;
+    if (prerollArm.load())
+        armClickFirstStart(); // the downbeat it waits for has moved
+}
+
 void AudioEngine::stopClickFirst()
 {
     prerollArm = false;
@@ -2247,7 +2269,7 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
         // the song's own click wins: the app's click only on the beats where it is silent
         const bool masked = clickAuto.load() && songHasClick.load();
         const auto* mask = masked ? clickMaskPtr.load() : nullptr;
-        if (clickOn.load() && (! masked || mask != nullptr))
+        if (clickOn.load() && ! clickHeld.load() && (! masked || mask != nullptr))
         {
             pbc::ClickSettings cs;
             cs.accent = clickAccent.load();

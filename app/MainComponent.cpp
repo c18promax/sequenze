@@ -143,12 +143,17 @@ MainComponent::MainComponent()
         else
             engine.fadeOutSequence (4.0);    // the click goes on
     };
-    editButton.onClick = [this] { timeline.setEditMode (editButton.isOn()); };
+    editButton.onClick = [this]
+    {
+        timeline.setEditMode (editButton.isOn());
+        if (editButton.isOn()) scanRhythm(); // what the grid snaps to
+    };
+    timeline.onTap = [this] { tapOne(); };
     menuButton.onClick = [this] { showMenu(); };
     followButton.onClick = [this] { timeline.setFollow (followButton.isOn()); };
     timelineButton.setFontSize (11.0f);
     timelineButton.setBare (true);
-    timelineButton.setAlignLeft (true);
+    timelineButton.setAlignLeft (false); // triangle and word in the middle of the button
     timelineButton.onClick = [this] { setTimelineHidden (! settings.timelineHidden); saveAppSettings(); };
     addAndMakeVisible (timelineButton);
     zoomOutButton.onClick = [this] { timeline.zoomBy (1.0 / 1.4); };
@@ -432,7 +437,7 @@ void MainComponent::paintHeader (juce::Graphics& g, juce::Rectangle<int> clip)
         const double t = engine.positionSeconds();
         const double bar = song.tempo.secondsToBar (t);
         const int barInt = (int) std::floor (bar);
-        const int beat = (int) std::floor ((bar - barInt) * song.tempo.beatsPerBar()) + 1;
+        const int beat = (int) std::floor ((bar - barInt) * song.tempo.timeSignature().counts() + 1e-6) + 1;
         const auto r = clockArea();
         g.setColour (ui::col::text);
         g.setFont (ui::mono (28.0f));
@@ -530,6 +535,116 @@ void MainComponent::mouseMove (const juce::MouseEvent& e)
                            : bpmEditable() ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::PointingHandCursor);
 }
 
+namespace
+{
+const pbc::TimeSignature meterChoices[] = { { 4, 4 }, { 3, 4 }, { 6, 8 }, { 6, 8, true }, { 2, 4 }, { 5, 4 }, { 7, 8 }, { 12, 8 }, { 12, 8, true } };
+juce::String meterName (const pbc::TimeSignature& t)
+{
+    return juce::String (t.numerator) + "/" + juce::String (t.denominator)
+         + (t.compound() ? " in " + juce::String (t.counts()) : juce::String()); // how many clicks in a bar
+}
+} // namespace
+
+void MainComponent::askBpm()
+{
+    auto* w = new juce::AlertWindow ("Tempo", {}, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("bpm", juce::String (engine.getSong().tempo.initialBpm(), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."), "BPM:");
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> safe (this);
+    const auto id = currentSongId;
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, id] (int r)
+    {
+        const double v = w->getTextEditorContents ("bpm").replaceCharacter (',', '.').getDoubleValue();
+        if (safe == nullptr || r != 1 || v <= 0.0 || safe->currentSongId != id) return;
+        safe->applyTempo (juce::jlimit (30.0, 300.0, v), safe->engine.getSong().tempo.firstBarSeconds());
+        safe->syncCurrentSong();
+    }), true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tap the ONE: the grid of a multitrack without a click
+// ---------------------------------------------------------------------------------------------
+
+void MainComponent::scanRhythm()
+{
+    if (currentSongId.isEmpty() || engine.getSong().isEmpty() || songHits.count (currentSongId) > 0
+        || (rhythmScan != nullptr && rhythmScan->songId() == currentSongId && rhythmScan->isThreadRunning()))
+        return;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    rhythmScan = std::make_unique<RhythmScan> (currentSongId, engine.getSong(), [safe] (juce::String id, std::vector<pbc::Hit> hits)
+    {
+        juce::MessageManager::callAsync ([safe, id, hits = std::move (hits)]() mutable
+        {
+            if (safe == nullptr) return;
+            safe->songHits[id] = std::move (hits);
+            safe->giveHitsToTimeline();
+        });
+    });
+    rhythmScan->startThread (juce::Thread::Priority::low);
+}
+
+void MainComponent::giveHitsToTimeline()
+{
+    std::vector<double> at;
+    if (const auto it = songHits.find (currentSongId); it != songHits.end())
+        for (const auto& h : it->second) at.push_back (h.time);
+    timeline.setClickOnsets (std::move (at));
+}
+
+void MainComponent::tapOne()
+{
+    if (engine.getSong().isEmpty()) return;
+    if (! engine.isPlaying())
+    {
+        transientStatus = "Premi Play, poi batti l'uno";
+        return;
+    }
+    double t = engine.positionSecondsSmooth();
+    if (auto* dev = deviceManager.getCurrentAudioDevice()) // what is heard now left a little earlier
+        t -= dev->getOutputLatencyInSamples() / juce::jmax (8000.0, dev->getCurrentSampleRate());
+    if (! taps.empty() && t <= taps.back() + 0.1) taps.clear(); // a jump backwards: from the start
+    taps.push_back (t);
+    lastTapMs = juce::Time::getMillisecondCounter();
+    engine.setClickHeld (true);
+    transientStatus = "Uno: " + juce::String ((int) taps.size()) + (taps.size() < 4 ? "  (almeno 4)" : "  (poi aspetta)");
+}
+
+void MainComponent::updateTaps()
+{
+    if (taps.empty()) return;
+    const double gap = taps.size() > 1 ? (taps.back() - taps.front()) / (double) (taps.size() - 1) : 2.5;
+    const double waited = (juce::Time::getMillisecondCounter() - lastTapMs) / 1000.0;
+    if (engine.isPlaying() && waited < juce::jlimit (2.0, 8.0, gap * 1.6)) return;
+
+    const auto done = std::move (taps);
+    taps.clear();
+    engine.setClickHeld (false);
+    if (done.size() < 4) { transientStatus = "Servono almeno 4 battute"; return; }
+    static const std::vector<pbc::Hit> none;
+    const auto it = songHits.find (currentSongId);
+    auto& song = engine.songForEditing();
+    const auto g = pbc::fitTaps (done, song.tempo.timeSignature(), it != songHits.end() ? it->second : none, song.lengthSeconds);
+    if (! g.ok) { transientStatus = "Non regolare: batti solo l'uno di ogni battuta"; return; }
+
+    // the same bar 1, on the nearest new bar line (not before the song starts)
+    pbc::TempoMap now (g.bpm, song.tempo.timeSignature(), g.downbeat);
+    const double bar = now.barToSeconds (1.0) - now.barToSeconds (0.0);
+    double first = g.downbeat + std::round ((song.tempo.firstBarSeconds() - g.downbeat) / bar) * bar;
+    while (first < -0.03) first += bar;
+    now.setFirstBarSeconds (first);
+    song.regrid (now);
+    song.fitSectionsToAudio();
+    song.userEditedStructure = true;
+    engine.notifyStructureChanged();
+    timeline.songChanged();
+    sectionBar.songChanged();
+    transientStatus = "Griglia: " + juce::String (g.bpm, std::abs (g.bpm - std::round (g.bpm)) < 0.005 ? 0 : 1) + " BPM"
+                    + (g.refined ? juce::String() : juce::String ("  (ritocca con le frecce)"));
+    syncCurrentSong();
+    repaint();
+}
+
 void MainComponent::showTempoMenu()
 {
     const auto& song = engine.getSong();
@@ -540,13 +655,18 @@ void MainComponent::showTempoMenu()
     const bool stopped = ! engine.isPlaying();
     m.addItem (1, "Dimezza (" + fmt (bpm / 2.0) + ")", stopped && bpm / 2.0 >= 30.0);
     m.addItem (2, "Raddoppia (" + fmt (bpm * 2.0) + ")", stopped && bpm * 2.0 <= 300.0);
-    juce::PopupMenu meter;
     const auto ts = song.tempo.timeSignature();
-    const std::pair<int, int> meters[] = { { 4, 4 }, { 3, 4 }, { 6, 8 }, { 2, 4 }, { 5, 4 }, { 7, 8 }, { 12, 8 } };
-    for (int i = 0; i < (int) std::size (meters); ++i)
-        meter.addItem (10 + i, juce::String (meters[i].first) + "/" + juce::String (meters[i].second), stopped,
-                       ts.numerator == meters[i].first && ts.denominator == meters[i].second);
-    m.addSubMenu ("Metrica (" + juce::String (ts.numerator) + "/" + juce::String (ts.denominator) + ")", meter, stopped);
+    if (ts.compound()) // the number on the chart counts dotted quarters: the same number, another tempo
+        m.addItem (4, fmt (bpm) + " alla puntata (" + fmt (bpm * 1.5) + ")", stopped && bpm * 1.5 <= 300.0);
+    if (! song.isEmpty())
+        m.addItem (5, "Scrivi BPM...", stopped);
+    juce::PopupMenu meter;
+    for (int i = 0; i < (int) std::size (meterChoices); ++i)
+    {
+        const auto& c = meterChoices[i];
+        meter.addItem (10 + i, meterName (c), stopped, ts.numerator == c.numerator && ts.denominator == c.denominator && ts.slow == c.slow);
+    }
+    m.addSubMenu ("Metrica (" + meterName (ts) + ")", meter, stopped);
     if (! stopped)
         m.addItem (3, "Ferma per cambiare", false);
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -555,11 +675,23 @@ void MainComponent::showTempoMenu()
     {
         if (safe == nullptr || r < 1 || r == 3 || safe->engine.isPlaying())
             return;
-        static const std::pair<int, int> meters[] = { { 4, 4 }, { 3, 4 }, { 6, 8 }, { 2, 4 }, { 5, 4 }, { 7, 8 }, { 12, 8 } };
+        if (r == 5) { safe->askBpm(); return; }
         auto& s = safe->engine.songForEditing();
         if (r == 1) s.halveTempo();
         else if (r == 2) s.doubleTempo();
-        else if (r >= 10 && r < 10 + (int) std::size (meters)) s.setMeter (meters[r - 10].first, meters[r - 10].second);
+        else if (r == 4)
+        {
+            auto t = s.tempo;
+            t.setInitialBpm (t.initialBpm() * 1.5);
+            s.regrid (t);
+            s.fitSectionsToAudio();
+        }
+        else if (r >= 10 && r < 10 + (int) std::size (meterChoices))
+        {
+            const auto& c = meterChoices[r - 10];
+            s.setMeter (c.numerator, c.denominator, c.slow);
+            s.fitSectionsToAudio();
+        }
         else return;
         s.userEditedStructure = true;
         safe->engine.notifyStructureChanged();
@@ -678,6 +810,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     if ((c == 'l' || c == 'L') && ! k.getModifiers().isCommandDown())
     {
         engine.toggleBlockLoop (engine.currentBlock()); // loop on/off for the block being played
+        return true;
+    }
+    if (timeline.isEditMode() && (c == 't' || c == 'T') && ! k.getModifiers().isCommandDown())
+    {
+        tapOne();
         return true;
     }
     if (timeline.isEditMode() && (c == 'p' || c == 'P') && ! k.getModifiers().isCommandDown())
@@ -825,6 +962,7 @@ void MainComponent::timerCallback()
         }
     }
     updateMidiClock();
+    updateTaps();
 
     if (! engine.isPlaying() && ! deckAudible())
     {
@@ -879,7 +1017,7 @@ void MainComponent::timerCallback()
     {
         // click first: its button pulses on the beat; Play blinks while it waits for the downbeat
         const bool cf = engine.isClickFirst();
-        const double ph = cf ? engine.clickFirstBeat() : 0.0;
+        const double ph = cf ? engine.clickFirstBeat() / engine.getSong().tempo.timeSignature().countLength() : 0.0; // in 6/8 the eighths
         const bool onBeat = cf && ph - std::floor (ph) < 0.2;
         clickFirstButton.setOn (cf);
         clickFirstButton.setOnColour (onBeat ? ui::col::accent.brighter (0.6f) : ui::col::accent);
@@ -889,7 +1027,8 @@ void MainComponent::timerCallback()
     // the header only when it changes (the clock: see drawFrame)
     const auto& song = engine.getSong();
     const juce::String key = juce::String (song.title) + "|" + juce::String (song.currentKey()) + "|" + juce::String (song.tempo.initialBpm(), 2)
-                           + "|" + juce::String (song.activeVersion) + "|" + juce::String (engine.numStems());
+                           + "|" + juce::String (song.activeVersion) + "|" + juce::String (engine.numStems())
+                           + "|" + juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator);
     if (key != lastHeaderKey)
     {
         lastHeaderKey = key;
@@ -1342,7 +1481,10 @@ void MainComponent::loadSongById (const juce::String& id)
     }
     engine.setClickEnabled (song.clickEnabledByDefault()); // multitracks carry their own click: opt in from the mixer (saved per song)
     afterSongLoaded (result.message, result.ok, song.isEmpty());
-    timeline.setClickOnsets (clickOnsets.count (id) ? clickOnsets[id] : std::vector<double>());
+    taps.clear();
+    engine.setClickHeld (false);
+    giveHitsToTimeline();
+    if (timeline.isEditMode()) scanRhythm();
     resetUndo();
     updateWelcome();
     if (result.ok && ! song.isEmpty())
@@ -1683,7 +1825,12 @@ void MainComponent::onAnalysisDone (GuideAnalyzer::Result r)
     if (analyzer != nullptr && analyzer->songId() == r.songId)
         analyzer.reset();
 
-    clickOnsets[r.songId] = r.onsets;
+    if (! r.onsets.empty())
+    {
+        auto& h = songHits[r.songId];
+        h.clear();
+        for (double t : r.onsets) h.push_back ({ t, 1.0f });
+    }
 
     if (r.songId == currentSongId)
     {
@@ -1694,7 +1841,7 @@ void MainComponent::onAnalysisDone (GuideAnalyzer::Result r)
         }
         const auto message = applyAnalysisToSong (engine.songForEditing(), r);
         engine.notifyStructureChanged();
-        timeline.setClickOnsets (r.onsets);
+        giveHitsToTimeline();
         timeline.songChanged();
         timeline.zoomToFit();
         sectionBar.songChanged();
@@ -2399,8 +2546,15 @@ void MainComponent::applyTempo (double bpm, double firstBarSeconds)
     if (engine.isPlaying())
         return;
     auto& song = engine.songForEditing();
+    if (std::abs (bpm - song.tempo.initialBpm()) > 1e-6 && ! song.isEmpty()) // the parts stay where they are in the audio
+    {
+        auto t = song.tempo;
+        t.setInitialBpm (bpm);
+        song.regrid (t);
+    }
     song.tempo.setInitialBpm (bpm);
     song.tempo.setFirstBarSeconds (firstBarSeconds);
+    song.fitSectionsToAudio();
     engine.notifyStructureChanged();
     timeline.songChanged();
     sectionBar.songChanged();

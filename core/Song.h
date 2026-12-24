@@ -167,7 +167,9 @@ public:
     void doubleTempo();
     // A different time signature (4/4, 3/4, 6/8, 2/4...): the tempo and the parts stay where they are
     // in the audio; bar 1 moves to the beat that puts most parts on a downbeat.
-    void setMeter (int numerator, int denominator);
+    void setMeter (int numerator, int denominator, bool slow = false);
+    // A new grid: the parts stay where they are in the audio, on the nearest new bar line.
+    void regrid (const TempoMap& now);
     bool mergeWithNext (int index);
     bool moveBoundary (int index, int newBar); // boundary between index and index + 1
     bool renameSection (int index, const std::string& name, const std::string& shortName);
@@ -176,5 +178,5 @@ public:
     int sectionIndexAtSample (int64_t sample, double sampleRate) const;
 };
 // Tempo of a loop file: from "120bpm" in its name, else the whole number of bars closest to the song's tempo.
-double guessLoopBpm (double seconds, double songBpm, const std::string& name, int beatsPerBar, int& bars);
+double guessLoopBpm (double seconds, double songBpm, const std::string& name, double beatsPerBar, int& bars);
 } // namespace pbc

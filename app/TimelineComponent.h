@@ -32,6 +32,7 @@ public:
 
     std::function<void()> onStructureChanged;
     std::function<void()> onGridChanged;
+    std::function<void()> onTap;           // Edit, multitracks: the ONE of a bar, tapped while it plays
     std::function<void()> onAddLoops;      // "+ Loop" (empty songs): the owner opens the file chooser
     std::function<void()> onLoopsChanged;  // a loop lane removed
     std::function<void (int, int)> onMoveTrack; // track names: move (from, to)
@@ -60,6 +61,7 @@ public:
 
 private:
     ui::IconButton addPartButton { ui::IconButton::Icon::None, "+ Parte" };
+    ui::IconButton tapButton { ui::IconButton::Icon::None, "Tap" };
     ui::IconButton addLoopButton { ui::IconButton::Icon::None, "+ Loop" };
     int numLanes() const; // stems, or loop lanes in an empty song
     void updateLoopButton();

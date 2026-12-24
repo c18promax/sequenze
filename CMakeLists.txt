@@ -21,6 +21,7 @@ add_library(pbc_core STATIC
     core/Resampler.cpp
     core/Loudness.cpp
     core/GridDetect.cpp
+    core/TapGrid.cpp
     core/Cues.cpp
     core/GuideCues.cpp
     core/VoiceCommands.cpp)

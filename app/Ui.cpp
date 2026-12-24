@@ -71,7 +71,7 @@ void LookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
 void LookAndFeel::fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor& e)
 {
     // rounded like the boxes; the corners show the page behind
-    if (auto* p = e.getParentComponent(); p != nullptr && corner (7.0f) > 0.0f)
+    if (auto* p = e.getParentComponent(); p != nullptr && e.isOpaque() && corner (7.0f) > 0.0f)
         g.fillAll (solid (p->findParentComponentOfClass<juce::AlertWindow>() != nullptr || dynamic_cast<juce::AlertWindow*> (p) != nullptr ? col::panel : col::bg));
     g.setColour (e.findColour (juce::TextEditor::backgroundColourId).withMultipliedAlpha (e.isEnabled() ? 1.0f : 0.5f));
     g.fillRoundedRectangle (0.0f, 0.0f, (float) w, (float) h, corner (7.0f));
