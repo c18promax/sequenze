@@ -134,6 +134,7 @@ MainComponent::MainComponent()
     playButton.onClick = [this] { togglePlay(); };
     fadeButton.setToggleable (true);
     fadeButton.setOnColour (ui::col::warn);
+    addChildComponent (voiceBadge);
     fadeButton.onClick = [this]
     {
         if (juce::ModifierKeys::currentModifiers.isShiftDown())
@@ -247,6 +248,11 @@ MainComponent::MainComponent()
 
     library.loadAll();
     loadAppSettings();
+    if (settings.voiceOn) // when the window is up: opening a card takes a moment
+    {
+        juce::Component::SafePointer<MainComponent> safe (this);
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->applyVoice(); });
+    }
     applyMidiClock(); // MIDI clock to the outputs chosen last time
 
     updateWelcome();
@@ -258,6 +264,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     vblank.reset();
+    voice.reset();
     if (padCallout != nullptr)
         delete padCallout.getComponent(); // the pad panel talks to this component
     deviceManager.removeChangeListener (this);
@@ -280,6 +287,7 @@ MainComponent::~MainComponent()
 void MainComponent::resized()
 {
     auto r = getLocalBounds();
+    voiceBadge.setBounds (getLocalBounds().withSizeKeepingCentre (440, 84));
 
     // header buttons, right aligned
     const int bh = 44, by = (headerH - bh) / 2;
@@ -563,6 +571,111 @@ void MainComponent::askBpm()
 }
 
 // ---------------------------------------------------------------------------------------------
+// Voice commands
+// ---------------------------------------------------------------------------------------------
+
+juce::File MainComponent::voiceTakesFolder() { return Library::appDataFolder().getChildFile ("Voce"); }
+
+void MainComponent::applyVoice()
+{
+    voice.reset();
+    voiceError.clear();
+    voiceKeyDown = false;
+    voiceBadge.setVisible (false);
+    if (! settings.voiceOn) return;
+
+    voice = std::make_unique<VoiceInput> (GuideAnalyzer::defaultModelFile(), settings.voiceSave ? voiceTakesFolder() : juce::File());
+    voice->setPedal (settings.voicePedal);
+    voice->onPedal = [this] (bool down) { voiceButton (down); };
+    voice->onPedalLearned = [this] (juce::String p) { settings.voicePedal = p; saveAppSettings(); };
+    voice->onAnswer = [this] (VoiceInput::Answer a) { onVoice (a); };
+    double rate = 48000.0;
+    int buffer = 512;
+    if (auto* d = deviceManager.getCurrentAudioDevice()) { rate = d->getCurrentSampleRate(); buffer = d->getCurrentBufferSizeSamples(); }
+    voiceError = voice->open (settings.voiceMic, settings.voiceChannel, rate, buffer);
+}
+
+void MainComponent::voiceButton (bool down)
+{
+    if (voice == nullptr) return;
+    wake();
+    if (down)
+    {
+        voice->press();
+        voiceBadge.show ("Ti ascolto", ui::col::accent);
+        voiceBadgeUntil = juce::Time::getMillisecondCounter() + 60000;
+        return;
+    }
+    if (! voice->held()) return;
+    voiceWords = pbc::voiceVocabulary (engine.getSong());
+    voice->release (voiceWords);
+    if (voice->thinking()) voiceBadge.show ("...", ui::col::textDim);
+    voiceBadgeUntil = juce::Time::getMillisecondCounter() + (voice->thinking() ? 8000 : 0);
+}
+
+void MainComponent::updateVoice()
+{
+    if (voice == nullptr) return;
+    if (voiceKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('V') && ! juce::KeyPress::isKeyCurrentlyDown ('v'))
+    {
+        voiceKeyDown = false;
+        voiceButton (false);
+    }
+    if (voiceBadge.isVisible() && juce::Time::getMillisecondCounter() > voiceBadgeUntil)
+        voiceBadge.setVisible (false);
+}
+
+void MainComponent::onVoice (const VoiceInput::Answer& a)
+{
+    juce::String said = "Non capito";
+    bool done = false;
+    if (! voice->modelLoaded()) said = "Manca il modello (Impostazioni, Voce)";
+    if (a.command >= 0 && a.command < (int) voiceWords.size())
+    {
+        using Action = pbc::VoiceCommand::Action;
+        const auto& c = voiceWords[(size_t) a.command];
+        const bool playing = engine.isPlaying();
+        said = juce::String (c.phrases[0]);
+        said = said.substring (0, 1).toUpperCase() + said.substring (1);
+        switch (c.action)
+        {
+            case Action::GoToPart:
+            {
+                const int k = pbc::resolveVoiceBlock (engine.getSong(), engine.playBlocks(), engine.currentBlock(), c);
+                if (k < 0) break;
+                if (playing) engine.requestBlockJump (k); else engine.locateBlock (k);
+                done = true;
+                break;
+            }
+            case Action::Repeat:
+                if (! engine.isBlockLooped (engine.currentBlock())) engine.toggleBlockLoop (engine.currentBlock());
+                done = true;
+                break;
+            case Action::FadeOut:  if (playing && ! engine.isSequenceFaded()) { engine.fadeOutSequence (4.0); done = true; } break;
+            case Action::FadeIn:   if (engine.isSequenceFaded()) { engine.fadeInSequence(); done = true; } break;
+            case Action::Stop:     if (playing || deckAudible()) { togglePlay(); done = true; } break;
+            case Action::Play:     if (! playing && ! deckAudible()) { togglePlay(); done = true; } break;
+            case Action::NextSong: queueRelative (+1); done = true; break;
+        }
+        if (! done) said << "  (niente da fare)";
+    }
+    logDiagnosis ("voce: \"" + juce::String::fromUTF8 (a.heard.c_str()).trim() + "\" -> " + said + " (" + juce::String (a.below, 1) + ", " + juce::String (a.margin, 1) + ")");
+    voiceBadge.show (said, done ? ui::col::accent : ui::col::warn);
+    voiceBadgeUntil = juce::Time::getMillisecondCounter() + 2500;
+}
+
+void MainComponent::VoiceBadge::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (ui::solid (ui::col::panelHi));
+    g.fillRoundedRectangle (r, 16.0f);
+    g.setColour (colour);
+    g.drawRoundedRectangle (r, 16.0f, 2.0f);
+    g.setFont (ui::font (27.0f, true));
+    g.drawFittedText (text, getLocalBounds().reduced (18, 6), juce::Justification::centred, 1, 0.6f);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Tap the ONE: the grid of a multitrack without a click
 // ---------------------------------------------------------------------------------------------
 
@@ -812,6 +925,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         engine.toggleBlockLoop (engine.currentBlock()); // loop on/off for the block being played
         return true;
     }
+    if (voice != nullptr && (c == 'v' || c == 'V') && ! k.getModifiers().isCommandDown())
+    {
+        if (! voiceKeyDown) { voiceKeyDown = true; voiceButton (true); } // (the key repeats while it is held)
+        return true;
+    }
     if (timeline.isEditMode() && (c == 't' || c == 'T') && ! k.getModifiers().isCommandDown())
     {
         tapOne();
@@ -949,6 +1067,7 @@ void MainComponent::timerCallback()
         const bool wasPlaying = engine.isPlaying();
         if (wasPlaying) engine.stop();
         if (engine.guideKitFolder().isDirectory()) engine.loadGuideKit (engine.guideKitFolder());
+        if (voice != nullptr) applyVoice();
         reloadCurrentSong ("Frequenza della scheda cambiata: " + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz");
     }
     updateTransitions();
@@ -963,6 +1082,7 @@ void MainComponent::timerCallback()
     }
     updateMidiClock();
     updateTaps();
+    updateVoice();
 
     if (! engine.isPlaying() && ! deckAudible())
     {
@@ -1941,6 +2061,11 @@ void MainComponent::saveAppSettings()
     o->setProperty ("clickBaseChosen", true);
     o->setProperty ("clickAuto", settings.clickAuto);
     o->setProperty ("skin", settings.skin);
+    o->setProperty ("voiceOn", settings.voiceOn);
+    o->setProperty ("voiceMic", settings.voiceMic);
+    o->setProperty ("voicePedal", settings.voicePedal);
+    o->setProperty ("voiceChannel", settings.voiceChannel);
+    o->setProperty ("voiceSave", settings.voiceSave);
     o->setProperty ("zoom", settings.zoom);
     o->setProperty ("boldText", settings.boldText);
     o->setProperty ("clickAccentOn", settings.clickAccentOn);
@@ -2009,6 +2134,11 @@ void MainComponent::loadAppSettings()
             setZoom (z);
         if (! (bool) get ("clickBaseChosen", false))
             settings.clickSound = pbc::ClickBase; // the recorded click is the sound to start from (once: then it is your choice)
+        settings.voiceOn = (bool) get ("voiceOn", false);
+        settings.voiceMic = get ("voiceMic", "").toString();
+        settings.voicePedal = get ("voicePedal", "").toString();
+        settings.voiceChannel = (int) get ("voiceChannel", 0);
+        settings.voiceSave = (bool) get ("voiceSave", false);
         settings.clickAccentOn = (bool) get ("clickAccentOn", settings.clickAccentOn);
         settings.timelineHidden = (bool) get ("timelineHidden", settings.timelineHidden);
         settings.midiClockOuts = juce::StringArray::fromLines (get ("midiClockOuts", juce::String()).toString());

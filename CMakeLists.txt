@@ -150,7 +150,8 @@ if(PBC_BUILD_APP)
         BUNDLE_ID "com.c18promax.sequenze"
         VERSION "${PBC_VERSION}"
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/app/icon/icon.png"
-        MICROPHONE_PERMISSION_ENABLED FALSE
+        MICROPHONE_PERMISSION_ENABLED TRUE # only asked for when the voice commands are switched on
+        MICROPHONE_PERMISSION_TEXT "Sequenze ascolta i comandi a voce, solo mentre tieni premuto il pedale o il tasto V."
         # macOS must never "nap" the app behind MainStage: its timers plan the arrangement's jumps
         PLIST_TO_MERGE "<plist><dict><key>NSAppSleepDisabled</key><true/><key>LSAppNapIsDisabled</key><true/></dict></plist>")
 
@@ -168,7 +169,9 @@ if(PBC_BUILD_APP)
         app/Library.cpp
         app/SetlistPanel.cpp
         app/MidiClock.cpp
-        app/GuideAnalyzer.cpp)
+        app/GuideAnalyzer.cpp
+        app/VoiceRecognizer.cpp
+        app/VoiceInput.cpp)
 
     if(PBC_WITH_WHISPER)
         target_link_libraries(PlaybackCustom PRIVATE whisper)
@@ -210,7 +213,8 @@ endif()
 option(PBC_BUILD_ENGINE_TEST "Build the audio engine test" OFF)
 option(PBC_BUILD_BENCH "Build the benchmark" OFF)
 set(PBC_APP_SOURCES app/AudioEngine.cpp app/Peaks.cpp app/TimelineComponent.cpp app/SectionBar.cpp app/MixerComponent.cpp
-    app/Transposer.cpp app/Ui.cpp app/Library.cpp app/SetlistPanel.cpp app/MidiClock.cpp app/GuideAnalyzer.cpp)
+    app/Transposer.cpp app/Ui.cpp app/Library.cpp app/SetlistPanel.cpp app/MidiClock.cpp app/GuideAnalyzer.cpp
+    app/VoiceRecognizer.cpp app/VoiceInput.cpp)
 function(pbc_dev_target name) # the same flags for both, so the compiler cache builds JUCE once
     juce_add_console_app(${name} PRODUCT_NAME "${name}")
     target_sources(${name} PRIVATE ${ARGN} ${PBC_APP_SOURCES})
@@ -225,4 +229,10 @@ if(PBC_BUILD_APP AND PBC_BUILD_ENGINE_TEST)
 endif()
 if(PBC_BUILD_APP AND PBC_BUILD_BENCH)
     pbc_dev_target(pbc_ui_bench tests/ui_bench.cpp app/SettingsView.cpp) # includes MainComponent.cpp
+endif()
+if(PBC_BUILD_APP AND PBC_BUILD_BENCH AND PBC_WITH_WHISPER)
+    add_executable(pbc_voice_test tests/voice_test.cpp app/VoiceRecognizer.cpp) # accuracy on recorded phrases
+    target_include_directories(pbc_voice_test PRIVATE app)
+    target_compile_definitions(pbc_voice_test PRIVATE PBC_HAS_WHISPER=1)
+    target_link_libraries(pbc_voice_test PRIVATE pbc_core whisper)
 endif()

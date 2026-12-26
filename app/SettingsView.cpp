@@ -107,7 +107,7 @@ class SettingsView : public juce::Component, private juce::Timer, private juce::
 public:
     SettingsView (MainComponent& o, SettingsPage first) : owner (o)
     {
-        static const char* const names[] = { "Audio", "Click e guida", "Pad", "MIDI e timecode", "Aspetto", "Libreria" };
+        static const char* const names[] = { "Audio", "Click e guida", "Pad", "MIDI e timecode", "Aspetto", "Libreria", "Voce" };
         for (int i = 0; i < (int) std::size (names); ++i)
         {
             auto* b = tabs.add (new ui::IconButton (ui::IconButton::Icon::None, names[i]));
@@ -185,6 +185,7 @@ private:
             case SettingsPage::Midi:    return std::make_unique<MidiPage> (owner);
             case SettingsPage::Look:    return std::make_unique<LookPage> (owner);
             case SettingsPage::Library: return std::make_unique<LibraryPage> (owner);
+            case SettingsPage::Voice:   return std::make_unique<VoicePage> (owner);
             case SettingsPage::Audio:   break;
         }
         return std::make_unique<AudioPage> (owner);
@@ -501,6 +502,99 @@ private:
             note ("Ritrova per nome le tracce di tutte le canzoni dopo un cambio di disco o di cartella.", 2);
         }
         ui::IconButton folder, relink;
+    };
+
+    struct VoicePage : public Page
+    {
+        struct Level : public juce::Component
+        {
+            void paint (juce::Graphics& g) override
+            {
+                const auto r = getLocalBounds().toFloat().withSizeKeepingCentre ((float) getWidth(), 8.0f);
+                g.setColour (ui::solid (ui::col::raised));
+                g.fillRoundedRectangle (r, 4.0f);
+                const float db = juce::Decibels::gainToDecibels (value, -60.0f);
+                g.setColour (db > -3.0f ? ui::col::warn : ui::col::accent);
+                g.fillRoundedRectangle (r.withWidth (r.getWidth() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f)), 4.0f);
+            }
+            float value = 0.0f;
+        };
+
+        explicit VoicePage (MainComponent& o) : Page (o)
+        {
+            auto& st = owner.settings;
+            row ("Comandi a voce", on);
+            on.setOn (st.voiceOn);
+            on.onChange = [this] (bool b)
+            {
+                owner.settings.voiceOn = b;
+                owner.saveAppSettings();
+                if (! b) { owner.applyVoice(); fill(); return; }
+                // the Mac asks for the microphone the first time
+                juce::Component::SafePointer<VoicePage> safe (this);
+                juce::Component::SafePointer<MainComponent> main (&owner);
+                juce::RuntimePermissions::request (juce::RuntimePermissions::recordAudio, [safe, main] (bool)
+                {
+                    juce::MessageManager::callAsync ([safe, main] { if (main != nullptr) main->applyVoice(); if (safe != nullptr) safe->fill(); });
+                });
+            };
+            row ("Modello", model, 220);
+            model.onClick = [this] { owner.downloadModel(); refresh(); };
+            row ("Microfono", mic);
+            row ("Ingresso", channel, 220);
+            row ("Livello", level);
+            row ("Pedale MIDI", pedal, 220);
+            pedal.onClick = [this] { if (owner.voice != nullptr) owner.voice->learnPedal(); refresh(); };
+            row ("Salva le prove", save);
+            save.setOn (st.voiceSave);
+            save.onChange = [this] (bool b)
+            {
+                owner.settings.voiceSave = b;
+                owner.saveAppSettings();
+                if (owner.voice != nullptr) owner.voice->setRecordings (b ? MainComponent::voiceTakesFolder() : juce::File());
+            };
+            row ("", folder, 220);
+            folder.setText ("Apri le prove");
+            folder.onClick = [] { MainComponent::voiceTakesFolder().createDirectory(); MainComponent::voiceTakesFolder().startAsProcess(); };
+            title ("Cosa dire");
+            note ("Tieni premuto il pedale (o il tasto V), parla, lascia:", 1);
+            note ("Vai al coro, vai alla seconda strofa, vai al bridge\nRipeti la parte, sfuma la musica, torna la musica\nFerma tutto, fai partire, prossima canzone", 4);
+            mic.onChange = [this] { owner.settings.voiceMic = mic.getText(); owner.settings.voiceChannel = 0; owner.saveAppSettings(); owner.applyVoice(); fill(); };
+            channel.onChange = [this] { owner.settings.voiceChannel = juce::jmax (0, channel.getSelectedId() - 1); owner.saveAppSettings(); owner.applyVoice(); refresh(); };
+            fill();
+        }
+        void fill()
+        {
+            mic.clear (juce::dontSendNotification);
+            channel.clear (juce::dontSendNotification);
+            if (owner.voice != nullptr)
+            {
+                const auto names = VoiceInput::microphones();
+                for (int i = 0; i < names.size(); ++i) mic.addItem (names[i], i + 1);
+                mic.setSelectedId (juce::jmax (0, names.indexOf (owner.voice->deviceName())) + 1, juce::dontSendNotification);
+                const auto ch = owner.voice->channels();
+                for (int i = 0; i < ch.size(); ++i) channel.addItem (ch[i], i + 1);
+                channel.setSelectedId (juce::jlimit (0, juce::jmax (0, ch.size() - 1), owner.settings.voiceChannel) + 1, juce::dontSendNotification);
+            }
+            refresh();
+        }
+        void refresh() override
+        {
+            const bool there = GuideAnalyzer::defaultModelFile().existsAsFile(), can = GuideAnalyzer::speechRecognitionAvailable();
+            const bool active = owner.voice != nullptr;
+            model.setText (! can ? "Non incluso in questa versione" : there ? "Pronto" : owner.modelDownload != nullptr ? "Download in corso..."
+                                 : "Scarica (" + juce::String (GuideAnalyzer::modelSizeMB) + " MB)");
+            model.setEnabled (can && ! there && owner.modelDownload == nullptr);
+            for (juce::Component* c : { (juce::Component*) &mic, (juce::Component*) &channel, (juce::Component*) &pedal }) c->setEnabled (active);
+            pedal.setText (active && owner.voice->isLearning() ? "Premi il pedale..." : owner.settings.voicePedal.isNotEmpty() ? owner.settings.voicePedal + "  (cambia)" : "Impara");
+            if (active && ! owner.voice->isOpen()) mic.setTextWhenNothingSelected (owner.voiceError);
+            level.value = active ? juce::jmax (owner.voice->takeLevel(), level.value * 0.5f) : 0.0f;
+            level.repaint();
+        }
+        ui::Switch on, save;
+        ui::IconButton model, pedal, folder;
+        juce::ComboBox mic, channel;
+        Level level;
     };
 
     MainComponent& owner;

@@ -5,6 +5,7 @@
 #include "MidiClock.h"
 #include "GuideAnalyzer.h"
 #include "RhythmScan.h"
+#include "VoiceInput.h"
 #include "Library.h"
 #include "SetlistPanel.h"
 #include "MixerComponent.h"
@@ -45,6 +46,10 @@ struct AppSettings
     int guideChannel = 1;
     int clickChannel = 0, padPair = 0;  // outputs of the app's own strips
     float masterDb = 0.0f;
+    bool voiceOn = false;               // commands by voice: nothing is opened while this is off
+    juce::String voiceMic, voicePedal;  // the input card, the MIDI pedal ("cc 64", "nota 36")
+    int voiceChannel = 0;
+    bool voiceSave = false;             // keep every take in a folder (to teach it, to understand mistakes)
     bool showRouting = false;           // output selectors in the mixer also with a two-output card
 };
 
@@ -234,6 +239,25 @@ private:
     std::unique_ptr<RhythmScan> rhythmScan;
     std::vector<double> taps; // the ONEs tapped so far (seconds in the song)
     juce::uint32 lastTapMs = 0;
+    // voice commands
+    std::unique_ptr<VoiceInput> voice;
+    std::vector<pbc::VoiceCommand> voiceWords; // what could be said when the pedal went up
+    bool voiceKeyDown = false;
+    juce::String voiceError;
+    juce::uint32 voiceBadgeUntil = 0;
+    struct VoiceBadge : public juce::Component // big, in the middle: what was understood
+    {
+        VoiceBadge() { setInterceptsMouseClicks (false, false); }
+        void show (const juce::String& t, juce::Colour c) { if (t != text || c != colour) { text = t; colour = c; repaint(); } setVisible (true); toFront (false); }
+        void paint (juce::Graphics&) override;
+        juce::String text;
+        juce::Colour colour;
+    } voiceBadge;
+    void applyVoice();                 // the settings: opens or closes everything
+    void voiceButton (bool down);
+    void updateVoice();
+    void onVoice (const VoiceInput::Answer& a);
+    static juce::File voiceTakesFolder();
     void scanRhythm();
     void giveHitsToTimeline();
     void tapOne();

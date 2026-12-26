@@ -16,7 +16,7 @@ const std::vector<Spoken>& spokenParts()
     static const std::vector<Spoken> all {
         { Intro,          { "vai all'intro", "torna all'intro" },                               false, "intro" },
         { Strofa,         { "vai alla strofa", "torna alla strofa" },                           true,  "strofa" },
-        { PreRitornello,  { "vai al pre coro", "torna al pre coro" },                           false, "pre coro" },
+        { PreRitornello,  { "vai al pre coro", "vai al precoro", "torna al pre coro" },                           false, "pre coro" },
         { Ritornello,     { "vai al coro", "torna al coro", "vai al ritornello" },              false, "coro" },
         { PostChorus,     { "vai al post coro" },                                               false, "post coro" },
         { Bridge,         { "vai al bridge", "vai al ponte" },                                  false, "bridge" },

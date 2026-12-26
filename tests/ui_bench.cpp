@@ -275,7 +275,7 @@ int main (int argc, char** argv)
             for (int k = 0; k < ui::skinCount; ++k)
             {
                 mc->setSkin (k);
-                for (int p = 0; p < 6; ++p)
+                for (int p = 0; p < 7; ++p)
                 {
                     showSettingsWindow (*mc, (SettingsPage) p);
                     pump (300);
@@ -353,6 +353,57 @@ int main (int argc, char** argv)
                 const auto back = Library::songFromVar (juce::JSON::parse (Library::songToJson (mc->engine.getSong())));
                 check (back.tempo.timeSignature().denominator == 8 && std::abs (back.tempo.initialBpm() - bpm) < 0.01, "and it is saved");
             }
+
+            // the voice commands, with a real model and recorded phrases (VOICE = folder with model.bin and *.f32 at 16 kHz)
+            check (mc->voice == nullptr, "voice: nothing is opened while it is off");
+            if (const char* v = getenv ("VOICE"))
+            {
+                const juce::File dir (v);
+                GuideAnalyzer::defaultModelFile().getParentDirectory().createDirectory();
+                dir.getChildFile ("model.bin").copyFileTo (GuideAnalyzer::defaultModelFile());
+                mc->settings.voiceOn = mc->settings.voiceSave = true;
+                mc->applyVoice();
+                auto& in = *mc->voice;
+                check (waitFor ([&] { return in.modelLoaded(); }, 20000), "voice: the model is loaded");
+                in.devices.removeAudioCallback (&in);
+                in.rate = 16000.0;
+                in.ring.assign (160000, 0.0f);
+                in.setPedal ("cc 64");
+                auto say = [&] (const char* file)
+                {
+                    juce::MemoryBlock m;
+                    dir.getChildFile (file).loadFileAsData (m);
+                    in.handleIncomingMidiMessage (nullptr, juce::MidiMessage::controllerEvent (1, 64, 127));
+                    waitFor ([&] { return in.held(); }, 1000);
+                    const float* x = (const float*) m.getData();
+                    for (int at = 0, n = (int) m.getSize() / 4; at < n; at += 512)
+                    {
+                        const float* p = x + at;
+                        in.audioDeviceIOCallbackWithContext (&p, 1, nullptr, 0, juce::jmin (512, n - at), {});
+                    }
+                    mc->voiceBadge.text = {};
+                    in.handleIncomingMidiMessage (nullptr, juce::MidiMessage::controllerEvent (1, 64, 0));
+                    waitFor ([&] { return ! in.held() && ! in.thinking() && mc->voiceBadge.text != "..." && mc->voiceBadge.text.isNotEmpty(); }, 15000);
+                    std::printf ("      %s -> %s\n", file, mc->voiceBadge.text.toRawUTF8());
+                };
+                mc->engine.locate (0);
+                mc->togglePlay();
+                say ("c_paola_1.0_Vai-al-coro.f32");
+                shot (*mc, pics.getChildFile ("voce.png"));
+                const auto target = mc->engine.pendingJumpBlock();
+                check (target >= 0 && mc->engine.getSong().sections[(size_t) mc->engine.playBlocks()[(size_t) target].section].part == pbc::Ritornello, "voice: \"vai al coro\" plans the jump");
+                say ("o_paola_1.0_Grazie-a-tutti.f32");
+                check (mc->engine.isPlaying(), "voice: another sentence does nothing");
+                say ("c_paola_1.0_Ferma-tutto.f32");
+                check (! mc->engine.isPlaying(), "voice: \"ferma tutto\" stops");
+                check (MainComponent::voiceTakesFolder().getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 3, "voice: the takes are kept");
+                showSettingsWindow (*mc, SettingsPage::Voice);
+                pump (600);
+                if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("voce-imp.png")); modal()->exitModalState (0); }
+                mc->settings.voiceOn = false;
+                mc->applyVoice();
+                check (mc->voice == nullptr, "voice: switched off, all closed");
+            }
             std::printf (bad == 0 ? "All checks passed.\n" : "%d check(s) failed.\n", bad);
             return bad == 0 ? 0 : 1;
         }
@@ -371,7 +422,7 @@ int main (int argc, char** argv)
                 mc->setSkin (k);
                 mc->engine.requestBlockJump (3);
                 show (*mc, "skin" + juce::String (k));
-                for (int p = 0; p < 6; ++p)
+                for (int p = 0; p < 7; ++p)
                 {
                     showSettingsWindow (*mc, (SettingsPage) p);
                     pump (250);

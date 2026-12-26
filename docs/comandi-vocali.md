@@ -1,7 +1,7 @@
 # Sequenze Voce: i comandi a voce
 
 Versione alternativa di Sequenze: chi guida dice "vai al coro" e la sequenza ci va, a tempo.
-Questo e' il progetto e quello che abbiamo gia' provato. Il primo pezzo (`core/VoiceCommands`) e' nel codice, con i suoi test.
+Prima versione nell'app: Impostazioni, Voce. Spenta di base: finche' e' spenta non apre microfoni e non carica niente.
 
 ## Cosa abbiamo misurato
 
@@ -24,6 +24,17 @@ Da qui le scelte:
 3. **Nel dubbio, niente.** Un comando non capito si ripete; uno sbagliato rovina il momento.
 4. **Ascolta solo quando glielo chiedi.** Un pedale o un tasto MIDI premuto mentre parli: chi predica o canta non comanda la sequenza.
 
+## Nell'app, con il modello che scarica (base-q5_1), 17 comandi possibili
+
+Stesse voci sintetiche, misurato con `pbc_voice_test`:
+
+| | Eseguiti | Sbagliati | Partiti da frasi normali |
+|---|---|---|---|
+| Senza rumore | 60 su 78 | 1 | 0 su 48 |
+| Rumore forte | 41 su 78 | 1 | 1 su 48 |
+
+Gli altri: "Non capito", e non succede niente. Le voci vere sono ancora da misurare: "Salva le prove" le raccoglie.
+
 ## Come funziona
 
     pedale giu' -> microfono (scheda, canale scelto) -> pedale su
@@ -31,10 +42,10 @@ Da qui le scelte:
       -> punteggio di ogni comando della canzone -> soglia e distacco dal secondo
       -> stesso salto dei blocchi: a fine battuta, con il conto alla rovescia sullo schermo
 
-- `core/VoiceCommands`: lista delle frasi per la canzone, scelta con soglia, "quale coro" (il prossimo che arriva, altrimenti l'ultimo passato). Fatto e testato.
-- `app/VoiceInput`: ingresso audio su un canale della scheda, buffer di 4 secondi, un thread suo. Da fare.
-- `app/VoiceRecognizer`: Whisper con i punteggi della lista (`whisper_encode`, `whisper_decode`, `whisper_get_logits`). Il modello e' quello che l'app scarica gia' per la guida. Da fare.
-- Sullo schermo: il comando capito al posto di "Prossima", 4 battute per annullare con lo stesso pedale. Da fare.
+- `core/VoiceCommands`: lista delle frasi per la canzone, scelta con soglia, "quale coro" (il prossimo che arriva, altrimenti l'ultimo passato).
+- `app/VoiceInput`: un microfono suo (la scheda che suona non viene riaperta), pedale MIDI o tasto V, prove salvate.
+- `app/VoiceRecognizer`: Whisper con il punteggio di ogni frase della lista.
+- Da fare: annullare con lo stesso pedale, soglie regolate sulle voci vere.
 
 ## Prima di usarlo dal vivo
 
