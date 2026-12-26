@@ -24,7 +24,8 @@ add_library(pbc_core STATIC
     core/TapGrid.cpp
     core/Cues.cpp
     core/GuideCues.cpp
-    core/VoiceCommands.cpp)
+    core/VoiceCommands.cpp
+    core/VoiceIntent.cpp)
 target_include_directories(pbc_core PUBLIC core)
 
 option(PBC_BUILD_TESTS "Build the unit tests" ON)
@@ -235,4 +236,46 @@ if(PBC_BUILD_APP AND PBC_BUILD_BENCH AND PBC_WITH_WHISPER)
     target_include_directories(pbc_voice_test PRIVATE app)
     target_compile_definitions(pbc_voice_test PRIVATE PBC_HAS_WHISPER=1)
     target_link_libraries(pbc_voice_test PRIVATE pbc_core whisper)
+    add_executable(pbc_listen_test tests/listen_test.cpp app/VoiceRecognizer.cpp)
+    target_include_directories(pbc_listen_test PRIVATE app)
+    target_compile_definitions(pbc_listen_test PRIVATE PBC_HAS_WHISPER=1)
+    target_link_libraries(pbc_listen_test PRIVATE pbc_core whisper)
+endif()
+
+# "Sequenze Ascolto": the open microphone with a name and free sentences. For now it only writes what it would do.
+option(PBC_BUILD_LISTEN "Build Sequenze Ascolto" OFF)
+option(PBC_APPLE_SPEECH "Sequenze Ascolto: also the Mac's own speech recognition" ON)
+if(PBC_BUILD_APP AND PBC_BUILD_LISTEN AND PBC_WITH_WHISPER)
+    set(PBC_LISTEN_SOURCES app/ascolto/Ascolto.cpp app/VoiceRecognizer.cpp app/Ui.cpp app/Library.cpp app/GuideAnalyzer.cpp)
+    if(APPLE AND PBC_APPLE_SPEECH)
+        enable_language(OBJCXX)
+        list(APPEND PBC_LISTEN_SOURCES app/ascolto/AppleSpeech.mm)
+        set_source_files_properties(app/ascolto/AppleSpeech.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    else()
+        list(APPEND PBC_LISTEN_SOURCES app/ascolto/AppleSpeechNone.cpp)
+    endif()
+    juce_add_gui_app(SequenzeAscolto
+        PRODUCT_NAME "Sequenze Ascolto"
+        COMPANY_NAME "Matteo"
+        BUNDLE_ID "com.c18promax.sequenze.ascolto"
+        VERSION "${PBC_VERSION}"
+        ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/app/icon/icon.png"
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "Sequenze Ascolto riconosce i comandi a voce. L'audio resta su questo Mac."
+        PLIST_TO_MERGE "<plist><dict><key>NSSpeechRecognitionUsageDescription</key><string>Sequenze Ascolto riconosce i comandi a voce. L'audio resta su questo Mac.</string><key>NSAppSleepDisabled</key><true/><key>LSAppNapIsDisabled</key><true/></dict></plist>")
+    juce_add_console_app(pbc_ascolto_test PRODUCT_NAME "pbc_ascolto_test")
+    target_sources(SequenzeAscolto PRIVATE app/ascolto/Main.cpp ${PBC_LISTEN_SOURCES})
+    target_sources(pbc_ascolto_test PRIVATE tests/ascolto_test.cpp ${PBC_LISTEN_SOURCES})
+    set_target_properties(pbc_ascolto_test PROPERTIES EXCLUDE_FROM_ALL ON)
+    foreach(t SequenzeAscolto pbc_ascolto_test)
+        target_include_directories(${t} PRIVATE app)
+        target_compile_definitions(${t} PRIVATE PBC_HAS_WHISPER=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
+            JUCE_APPLICATION_NAME_STRING="Sequenze Ascolto" JUCE_APPLICATION_VERSION_STRING="${PBC_VERSION}")
+        target_link_libraries(${t} PRIVATE pbc_core pbc_fonts whisper
+            juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats juce::juce_events juce::juce_gui_basics
+            juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+        if(APPLE AND PBC_APPLE_SPEECH)
+            target_link_libraries(${t} PRIVATE "-framework Speech" "-framework AVFoundation")
+        endif()
+    endforeach()
 endif()

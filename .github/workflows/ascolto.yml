@@ -1,0 +1,39 @@
+# Builds "Sequenze Ascolto" (the voice listening test app) for Mac. It has a Release of its own, "ascolto".
+name: Ascolto
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/ascolto/**', 'app/VoiceRecognizer.*', 'core/VoiceIntent.*', '.github/workflows/ascolto.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >
+          cmake -S . -B build -DPBC_BUILD_APP=ON -DPBC_BUILD_LISTEN=ON -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DGGML_NATIVE=OFF -DPBC_VERSION=0.1.${{ github.run_number }}
+      - name: Build
+        run: cmake --build build --config Release --target SequenzeAscolto -j4
+      - name: Disk image
+        run: |
+          mkdir dmg
+          cp -R "build/SequenzeAscolto_artefacts/Release/Sequenze Ascolto.app" dmg/
+          codesign --force --deep --sign - "dmg/Sequenze Ascolto.app"
+          plutil -p "dmg/Sequenze Ascolto.app/Contents/Info.plist" | grep -i usage
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Sequenze Ascolto" -srcfolder dmg -ov -format UDZO "Sequenze-Ascolto-mac.dmg"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ascolto
+          name: Sequenze Ascolto (prova)
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: false
+          files: Sequenze-Ascolto-mac.dmg

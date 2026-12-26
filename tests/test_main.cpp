@@ -8,6 +8,7 @@
 #include "Cues.h"
 #include "GuideCues.h"
 #include "VoiceCommands.h"
+#include "VoiceIntent.h"
 #include "Parts.h"
 #include "Ltc.h"
 #include "Song.h"
@@ -1312,6 +1313,66 @@ static void testVoiceCommands()
     CHECK (parseCueFileName ("Chorus 99999999999.wav").number == 0);
 }
 
+static void testVoiceIntent()
+{
+    using A = VoiceCommand::Action;
+    struct Want { const char* said; A action; int part; int number; };
+    for (const auto& w : std::vector<Want> {
+             { "Ok regia, andiamo al coro", A::GoToPart, Ritornello, 0 }, { "Ok, adesso regia andiamo al coro.", A::GoToPart, Ritornello, 0 },
+             { "regia, rifacciamo il coro", A::GoToPart, Ritornello, 0 }, { "Regia ancora il bridge!", A::GoToPart, Bridge, 0 },
+             { "Reggia, vai alla seconda strofa", A::GoToPart, Strofa, 2 }, { "regia torniamo alla strofa due", A::GoToPart, Strofa, 2 },
+             { "regia coro", A::GoToPart, Ritornello, 0 }, { "regia, andiamo al pre-coro", A::GoToPart, PreRitornello, 0 },
+             { "Regia, dopo il coro andiamo al ponte", A::GoToPart, Bridge, 0 }, { "regia vai all'intro", A::GoToPart, Intro, 0 },
+             { "Regia, facciamo lo strumentale", A::GoToPart, Instrumental, 0 }, { "regia ancora una volta", A::Repeat, -1, 0 },
+             { "regia, ripetiamo", A::Repeat, -1, 0 }, { "Regia sfumiamo la musica", A::FadeOut, -1, 0 }, { "regia togli le basi", A::FadeOut, -1, 0 },
+             { "regia, rimetti la musica", A::FadeIn, -1, 0 }, { "Regia, fermiamo tutto", A::Stop, -1, 0 }, { "regia prossima canzone", A::NextSong, -1, 0 },
+             { "Ok regia, andiamo al coro. Ok regia, andiamo al coro. Ok regia, andiamo al", A::GoToPart, Ritornello, 0 }, { "regia, ripetela parte", A::Repeat, -1, 0 },
+             { "regia andiamo alla fine", A::GoToPart, Finale, 0 },
+             { "Ok regia, pronti per tornare sul coro", A::GoToPart, Ritornello, 0 }, { "regia, riandiamo sul coro", A::GoToPart, Ritornello, 0 },
+             { "regia, pronti a rifare la seconda strofa", A::GoToPart, Strofa, 2 }, { "regia si torna sul bridge", A::GoToPart, Bridge, 0 } })
+    {
+        const auto i = parseVoiceIntent (w.said, "Regia");
+        const bool ok = i.understood && i.command.action == w.action && (w.part < 0 || i.command.part == w.part) && i.command.number == w.number;
+        if (! ok) std::printf ("intent: \"%s\" -> %s\n", w.said, describe (i).c_str());
+        CHECK (ok);
+        CHECK (i.risky == (w.action == A::Stop || w.action == A::NextSong));
+    }
+    for (const auto* s : { "andiamo al coro", "cantiamo insieme il coro", "la regia ci manda al coro", "grazie alla regia, andiamo al coro", "regia, non andiamo al coro",
+                           "Regia, che bello quel coro stasera", "regia", "regia grazie", "regia strofa o coro", "Signore ti lodiamo ancora", "regia aspetta il coro", "" })
+    {
+        const auto i = parseVoiceIntent (s, "Regia");
+        if (i.understood) std::printf ("intent: \"%s\" -> %s\n", s, describe (i).c_str());
+        CHECK (! i.understood);
+    }
+
+    for (const auto* s : { "pronti per tornare sul coro", "rifacciamo il coro", "riandiamo sul coro" }) CHECK (parseWithoutName (s).understood && parseWithoutName (s).command.part == Ritornello);
+    for (const auto* s : { "coro", "che bello questo coro di voci", "grazie Signore", "ripeti" }) CHECK (! parseWithoutName (s).understood);
+
+    // sentences out of an open microphone: two of them over a room at -45 dB, then a band that starts
+    const double sr = 16000.0;
+    std::mt19937 rng (3);
+    std::normal_distribution<float> n (0.0f, 1.0f);
+    std::vector<float> x ((size_t) (30 * sr));
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        const double t = (double) i / sr;
+        const bool talk = (t > 4 && t < 6) || (t > 9 && t < 11.5) || (t > 26 && t < 28);
+        const float band = t > 15 ? 0.03f : 0.0f;
+        x[i] = (0.0056f + band) * n (rng) + (talk ? 0.25f * n (rng) * (0.6f + 0.4f * (float) std::sin (t * 25.0)) : 0.0f);
+    }
+    SpeechSegmenter s (sr);
+    std::vector<double> ends, lengths;
+    for (size_t i = 0; i < x.size(); i += 512)
+        if (s.process (x.data() + i, (int) std::min<size_t> (512, x.size() - i)))
+        {
+            ends.push_back ((double) i / sr);
+            lengths.push_back ((double) s.sentence().size() / sr);
+        }
+    auto near1 = [&] (double t, double len) { for (size_t i = 0; i < ends.size(); ++i) if (std::abs (ends[i] - t) < 0.4 && std::abs (lengths[i] - len) < 0.6) return true; return false; };
+    CHECK (near1 (6.6, 3.0) && near1 (12.1, 3.5) && near1 (28.6, 3.0));
+    CHECK (ends.size() <= 5); // the band's start may count as one or two
+}
+
 int main()
 {
     testVoiceCommands();
@@ -1328,6 +1389,7 @@ int main()
     testSeamlessPad();
     testCompoundClick();
     testTapGrid();
+    testVoiceIntent();
     testLoops();
     testGuideCues();
     testArrangement();

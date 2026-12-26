@@ -147,6 +147,32 @@ VoiceRecognizer::Answer VoiceRecognizer::recognise (const std::vector<float>& au
     return a;
 }
 
+std::string VoiceRecognizer::transcribe (const std::vector<float>& audio, const std::string& hint, int threads)
+{
+    if (impl == nullptr || audio.size() < 3200)
+        return {};
+    auto* ctx = impl->ctx;
+    std::vector<float> pcm (std::max<size_t> (audio.size() + 3200, 48000), 0.0f);
+    std::copy (audio.begin(), audio.end(), pcm.begin() + 1600);
+    auto p = whisper_full_default_params (WHISPER_SAMPLING_GREEDY);
+    p.n_threads = threads;
+    p.language = "it";
+    p.no_context = true;
+    p.no_timestamps = true;
+    p.single_segment = true;
+    p.max_tokens = 10 + (int) (audio.size() / 16000 * 8); // nobody speaks faster
+    p.temperature_inc = 0.0f;
+    p.suppress_nst = true;
+    p.initial_prompt = hint.c_str();
+    p.print_progress = p.print_realtime = p.print_timestamps = p.print_special = false;
+    p.audio_ctx = std::min (1500, (int) (pcm.size() / 320) + 16);
+    if (whisper_full (ctx, p, pcm.data(), (int) pcm.size()) != 0)
+        return {};
+    std::string text;
+    for (int i = 0; i < whisper_full_n_segments (ctx); ++i) text += whisper_full_get_segment_text (ctx, i);
+    return text;
+}
+
 #else
 struct VoiceRecognizer::Impl {};
 VoiceRecognizer::VoiceRecognizer() = default;
@@ -154,4 +180,20 @@ VoiceRecognizer::~VoiceRecognizer() = default;
 bool VoiceRecognizer::loaded() const { return false; }
 bool VoiceRecognizer::load (const std::string&) { return false; }
 VoiceRecognizer::Answer VoiceRecognizer::recognise (const std::vector<float>&, const std::vector<pbc::VoiceCommand>&, int) { return {}; }
+std::string VoiceRecognizer::transcribe (const std::vector<float>&, const std::string&, int) { return {}; }
 #endif
+
+pbc::VoiceIntent listenForCommand (VoiceRecognizer& r, const std::vector<float>& x, const std::string& name, int threads, std::string& heard)
+{
+    heard = r.transcribe (x, "Ok " + name + ". " + name + ", " + name + ".", threads);
+    auto i = pbc::parseVoiceIntent (heard, name);
+    if (! i.named || i.understood || i.words < 2) // the name alone: also what it hears in pure noise
+        return i;
+    const auto second = r.transcribe (x, "Ok " + name + ", andiamo al coro. " + name + ", torniamo alla strofa. Al bridge, al pre coro, all'intro, allo strumentale.", threads);
+    if (const auto j = pbc::parseVoiceIntent (second, name); j.understood)
+    {
+        heard = second;
+        return j;
+    }
+    return i;
+}

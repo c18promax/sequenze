@@ -13,7 +13,10 @@ permissions:
   contents: write
 
 jobs:
+  # Only if the Intel Mac below was not there: GitHub is often short of Apple Silicon machines.
   mac:
+    needs: [mac-intel]
+    if: ${{ always() && needs.mac-intel.result != 'success' }}
     runs-on: macos-latest        # Apple Silicon, like the MacBook Air M1
     steps:
       - uses: actions/checkout@v4
@@ -57,9 +60,8 @@ jobs:
           make_latest: true
           files: Sequenze-*-mac.dmg
 
-  # Backup for when GitHub has no Apple Silicon machines free: an Intel Mac builds the same app
-  # for Apple Silicon (cross-compiled; the tests run in the other jobs). The .dmg has the same
-  # name: whichever Mac job finishes last leaves its copy in the Release.
+  # First choice: an Intel Mac, because GitHub has more of them. It builds the app for Apple Silicon
+  # (cross-compiled; the tests run in the other jobs).
   mac-intel:
     runs-on: macos-15-intel
     steps:
