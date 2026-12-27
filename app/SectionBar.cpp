@@ -404,9 +404,8 @@ void SectionBar::askLength (int sectionIndex)
 {
     const auto& secs = engine.getSong().sections;
     if (sectionIndex < 0 || (size_t) sectionIndex >= secs.size()) return;
-    auto* w = new juce::AlertWindow ("Lunghezza di " + juce::String (secs[(size_t) sectionIndex].name), {},
-                                     juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor ("bars", juce::String (secs[(size_t) sectionIndex].lengthBars), "Battute:");
+    auto* w = new ui::Dialog ("Lunghezza di " + juce::String (secs[(size_t) sectionIndex].name), {}, this);
+    w->addTextEditor ("bars", juce::String (secs[(size_t) sectionIndex].lengthBars), "Battute");
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     juce::Component::SafePointer<SectionBar> safe (this);
@@ -552,7 +551,7 @@ void SectionBar::showBlockMenu (int k)
 
 void SectionBar::askArrangementName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done)
 {
-    auto* w = new juce::AlertWindow (title, {}, juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new ui::Dialog (title, {}, this);
     w->addTextEditor ("name", initial);
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));

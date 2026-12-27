@@ -1222,9 +1222,8 @@ void TimelineComponent::askLength (int sectionIndex)
 {
     if (sectionIndex < 0 || (size_t) sectionIndex >= song().sections.size())
         return;
-    auto* w = new juce::AlertWindow ("Lunghezza di " + juce::String (song().sections[(size_t) sectionIndex].name), {},
-                                     juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor ("bars", juce::String (song().sections[(size_t) sectionIndex].lengthBars), "Battute:");
+    auto* w = new ui::Dialog ("Lunghezza di " + juce::String (song().sections[(size_t) sectionIndex].name), {}, this);
+    w->addTextEditor ("bars", juce::String (song().sections[(size_t) sectionIndex].lengthBars), "Battute");
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     juce::Component::SafePointer<TimelineComponent> safe (this);
@@ -1241,7 +1240,7 @@ void TimelineComponent::askCustomName (int sectionIndex)
     if (sectionIndex < 0 || (size_t) sectionIndex >= song().sections.size())
         return;
 
-    auto* w = new juce::AlertWindow ("Nome della sezione", {}, juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new ui::Dialog ("Nome della sezione", {}, this);
     w->addTextEditor ("name", juce::String (song().sections[(size_t) sectionIndex].name), "Nome:");
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));

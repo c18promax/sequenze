@@ -155,10 +155,35 @@ public:
     void drawTextEditorOutline (juce::Graphics&, int w, int h, juce::TextEditor&) override;
     juce::Font getPopupMenuFont() override { return font (15.0f); }
     juce::Font getComboBoxFont (juce::ComboBox& b) override { return font (juce::jmin (15.0f, (float) b.getHeight() * 0.6f)); }
+    juce::AlertWindow* createAlertWindow (const juce::String& title, const juce::String& message, const juce::String& button1, const juce::String& button2,
+                                          const juce::String& button3, juce::MessageBoxIconType, int numButtons, juce::Component* associated) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
     juce::Font getAlertWindowMessageFont() override { return font (15.0f); }
     juce::Font getAlertWindowTitleFont() override { return heavy (18.0f); }
     juce::Font getTextButtonFont (juce::TextButton&, int h) override { return font (juce::jmin (15.0f, (float) h * 0.6f), true); }
     juce::Font getLabelFont (juce::Label& l) override { return font (l.getFont().getHeight() / 1.18f); }
+};
+
+// Every question of the app: a round card in the middle of the window, few words, the thing to do on the right
+// (in the accent colour, red when it deletes) and the way out on the left. A name beside each field.
+class Dialog : public juce::AlertWindow
+{
+public:
+    Dialog (const juce::String& title, const juce::String& message = {}, juce::Component* over = nullptr);
+    void addTextEditor (const juce::String& name, const juce::String& contents, const juce::String& label = {});
+    void addComboBox (const juce::String& name, const juce::StringArray& items, const juce::String& label = {});
+    void addCustomComponent (juce::Component*);
+    void paint (juce::Graphics&) override;
+    void visibilityChanged() override;
+
+private:
+    void arrange();
+    struct Row { juce::Component* c; juce::String label; };
+    std::vector<Row> rows;
+    juce::String message;
+    juce::Component::SafePointer<juce::Component> over;
+    int titleH = 0, messageH = 0;
+    static constexpr int edge = 24, labelW = 96;
 };
 
 // ---------------------------------------------------------------------------------------------

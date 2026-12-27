@@ -88,7 +88,7 @@ MainComponent::MainComponent()
     padButton.setOnColour (juce::Colour (0xff8fb8ff));
     keyButton.setToggleable (true);
     keyButton.setOnColour (juce::Colour (0xffd4a72c)); // lit when the song is transposed
-    keyButton.onClick = [this] { showKeyMenu(); };
+    keyButton.onClick = [this] { showKeyMenu (currentSongId, keyButton.getScreenBounds()); };
     editButton.setToggleable (true);
     editButton.setOnColour (ui::col::warn);
     followButton.setToggleable (true);
@@ -247,6 +247,8 @@ MainComponent::MainComponent()
     };
     setlistPanel.onImportMultitrack = [this] { chooseFiles(); };
     setlistPanel.onNewEmptySong = [this] { askEmptySong(); };
+    setlistPanel.onKeyMenu = [this] (const juce::String& id, juce::Rectangle<int> area) { showKeyMenu (id, area); };
+    setlistPanel.onMerge = [this] (const juce::String& a, const juce::String& b) { askMerge (a, b); };
     setlistPanel.onSongRemovedFromLibrary = [this] (const juce::String& id)
     {
         sidecars.removed (id);
@@ -580,8 +582,8 @@ std::optional<pbc::TimeSignature> meterAt (int i)
 
 void MainComponent::askBpm()
 {
-    auto* w = new juce::AlertWindow ("Tempo", {}, juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor ("bpm", juce::String (engine.getSong().tempo.initialBpm(), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."), "BPM:");
+    auto* w = new ui::Dialog ("Tempo", {}, this);
+    w->addTextEditor ("bpm", juce::String (engine.getSong().tempo.initialBpm(), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."), "BPM");
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -879,8 +881,8 @@ void MainComponent::mouseUp (const juce::MouseEvent&)
 void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (! bpmEditable() || ! bpmArea().contains (e.getPosition())) return;
-    auto* w = new juce::AlertWindow ("Tempo", {}, juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor ("bpm", juce::String (engine.getSong().tempo.initialBpm(), 1).replace (".0", ""), "BPM:");
+    auto* w = new ui::Dialog ("Tempo", {}, this);
+    w->addTextEditor ("bpm", juce::String (engine.getSong().tempo.initialBpm(), 1).replace (".0", ""), "BPM");
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -1144,6 +1146,13 @@ void MainComponent::timerCallback()
         pendingKeyVersion = -2;
         selectKeyVersion (v);
     }
+    if (transposer == nullptr && ! transposeQueue.empty())
+    {
+        const auto w = transposeQueue.front();
+        transposeQueue.erase (transposeQueue.begin());
+        transpose (w.songId, w.semitones, w.use);
+    }
+    setlistPanel.setPreparing (transposer != nullptr ? transposeSongId : juce::String(), transposer != nullptr ? juce::roundToInt (transposer->progress() * 100.0f) : 0);
     const bool sounding = engine.isPlaying() || deckAudible();
     updateKeyButton();
     fadeButton.setOn (engine.isSequenceFaded());
@@ -1267,8 +1276,8 @@ void MainComponent::reanalyse()
         startAnalysis (currentSongId, true);
         return;
     }
-    auto opts = juce::MessageBoxOptions().withTitle ("Hai modificato le parti di questa canzone")
-                    .withMessage ("Vuoi sostituirle con quelle lette dalla guida?")
+    auto opts = juce::MessageBoxOptions().withTitle ("Sostituire le parti?")
+                    .withMessage ("Le hai modificate tu.")
                     .withButton ("Sostituisci").withButton ("Solo la griglia").withButton ("Annulla")
                     .withAssociatedComponent (this);
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -1464,7 +1473,7 @@ void MainComponent::offerSidecar (const juce::File& f, const juce::Array<juce::F
     auto options = juce::MessageBoxOptions()
                        .withIconType (juce::MessageBoxIconType::NoIcon)
                        .withTitle (juce::String::fromUTF8 (song->title.c_str()))
-                       .withMessage ("Questo multitraccia ha gia' il suo lavoro salvato:\n" + juce::String ((int) song->sections.size()) + " parti, "
+                       .withMessage (juce::String ((int) song->sections.size()) + " parti, "
                                      + juce::String ((int) song->arrangements.size()) + " arrangiamenti, " + juce::String (juce::roundToInt (song->tempo.initialBpm())) + " BPM.\n"
                                      + f.getLastModificationTime().formatted ("%d/%m/%Y %H:%M"))
                        .withButton ("Usa").withButton ("Da capo").withButton ("Annulla")
@@ -1511,17 +1520,16 @@ void MainComponent::openSidecar (const juce::File& f)
 void MainComponent::askNewSong (const juce::Array<juce::File>& files)
 {
     const auto found = songinfo::lookInFiles (files); // the tags of the files
-    auto* w = new juce::AlertWindow ("Nuovo brano", "Se c'e' la traccia click, BPM e battuta 1 si trovano da soli.",
-                                     juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new ui::Dialog ("Nuovo brano", {}, this);
     auto* well = new songinfo::CoverWell();
     well->set (found.cover);
-    w->addTextEditor ("title", lastFolder.getFileName(), "Titolo:");
-    w->addTextEditor ("artist", found.artist, "Autore:");
-    w->addTextEditor ("album", found.album, "Album:");
+    w->addTextEditor ("title", lastFolder.getFileName(), "Titolo");
+    w->addTextEditor ("artist", found.artist, "Autore");
+    w->addTextEditor ("album", found.album, "Album");
     w->addCustomComponent (well);
-    w->addTextEditor ("key", found.key, "Tonalita' originale:");
-    w->addTextEditor ("bpm", found.bpm, "BPM:");
-    w->addComboBox ("meter", meterNames ("Automatica"), "Metrica:");
+    w->addTextEditor ("key", found.key, "Tonalita'");
+    w->addTextEditor ("bpm", found.bpm, "BPM");
+    w->addComboBox ("meter", meterNames ("Automatica"), "Metrica");
     w->addButton ("Apri", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
@@ -1530,11 +1538,11 @@ void MainComponent::askNewSong (const juce::Array<juce::File>& files)
                         {
                             if (result == 1)
                             {
-                                loadSongFromFiles (files, w->getTextEditorContents ("title"),
+                                addNewSong (songFromFiles (files, w->getTextEditorContents ("title"),
                                                    w->getTextEditorContents ("bpm").replaceCharacter (',', '.').getDoubleValue(), 0.0,
                                                    w->getTextEditorContents ("key").trim(),
                                                    meterAt (w->getComboBoxComponent ("meter")->getSelectedItemIndex() - 1),
-                                                   w->getTextEditorContents ("artist"), w->getTextEditorContents ("album"), cover->get());
+                                                   w->getTextEditorContents ("artist"), w->getTextEditorContents ("album"), cover->get()));
                             }
                         }),
                         true);
@@ -1542,11 +1550,10 @@ void MainComponent::askNewSong (const juce::Array<juce::File>& files)
 
 void MainComponent::askEmptySong()
 {
-    auto* w = new juce::AlertWindow ("Canzone vuota", "Solo BPM, click e pad: dai un nome al brano che devi suonare.",
-                                     juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor ("title", "Nuovo brano", "Titolo:");
-    w->addTextEditor ("bpm", juce::String (settings.lastBpm), "BPM:");
-    w->addComboBox ("meter", meterNames ({}), "Metrica:");
+    auto* w = new ui::Dialog ("Canzone vuota", {}, this);
+    w->addTextEditor ("title", "Nuovo brano", "Titolo");
+    w->addTextEditor ("bpm", juce::String (settings.lastBpm), "BPM");
+    w->addComboBox ("meter", meterNames ({}), "Metrica");
     w->addButton ("Crea", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
@@ -1622,7 +1629,7 @@ void MainComponent::buildDefaultSections (pbc::Song& song)
         pbc::setSectionPart (song, firstMain + i, pbc::guessedPartForIndex (i, numMain));
 }
 
-juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
+pbc::Song MainComponent::songFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
                                                double bpm, double firstBarSeconds, const juce::String& key,
                                                std::optional<pbc::TimeSignature> meter,
                                                const juce::String& artist, const juce::String& album, const juce::Image& cover)
@@ -1663,11 +1670,149 @@ juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& fi
         return rank (x.role) < rank (y.role);
     });
     buildDefaultSections (song);
+    return song;
+}
 
-    const auto id = addToLibrary (song);
+juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
+                                               double bpm, double firstBarSeconds, const juce::String& key,
+                                               std::optional<pbc::TimeSignature> meter,
+                                               const juce::String& artist, const juce::String& album, const juce::Image& cover)
+{
+    const auto id = addToLibrary (songFromFiles (files, title, bpm, firstBarSeconds, key, meter, artist, album, cover));
     loadSongById (id);
     startAnalysis (id);
     return id;
+}
+
+// ---------------------------------------------------------------------------------------------
+// One song, its keys inside
+// ---------------------------------------------------------------------------------------------
+void MainComponent::addNewSong (const pbc::Song& song)
+{
+    auto asNew = [this] (const pbc::Song& s)
+    {
+        const auto id = addToLibrary (s);
+        loadSongById (id);
+        startAnalysis (id);
+    };
+    syncCurrentSong();
+    const LibrarySong* twin = nullptr;
+    for (const auto& ls : library.songs())
+        if (! ls.song.isEmpty() && pbc::sameTitle (ls.song.title, song.title)) { twin = &ls; break; }
+    if (twin == nullptr) { asNew (song); return; }
+
+    const juce::String key (song.key), old (twin->song.key);
+    auto options = juce::MessageBoxOptions()
+                       .withIconType (juce::MessageBoxIconType::NoIcon)
+                       .withTitle ("\"" + juce::String (twin->song.title) + "\" c'e' gia'" + (old.isEmpty() ? juce::String() : " in " + old))
+                       .withButton (key.isEmpty() ? juce::String ("Altra tonalita'") : "Aggiungi in " + key).withButton ("Brano a parte").withButton ("Annulla")
+                       .withAssociatedComponent (this);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::AlertWindow::showAsync (options, [safe, song, asNew, id = twin->id] (int r)
+    {
+        if (safe == nullptr) return;
+        if (r == 1) safe->addAsKey (id, song);
+        else if (r == 2) asNew (song);
+    });
+}
+
+juce::String MainComponent::mergeProblem (pbc::MergeProblem p, const pbc::Song& a, const pbc::Song& b) const
+{
+    if (p == pbc::MergeProblem::Length)
+        return "Durate diverse: " + formatShort (a.lengthSeconds) + " e " + formatShort (b.lengthSeconds) + ".";
+    if (p == pbc::MergeProblem::Key)
+        return "Scrivi prima la tonalita' originale di tutte e due.";
+    return "Una delle due non ha tracce.";
+}
+
+void MainComponent::addAsKey (const juce::String& id, pbc::Song other)
+{
+    syncCurrentSong();
+    const auto* ls = library.findSong (id);
+    if (ls == nullptr) return;
+    if (id == currentSongId && (engine.isPlaying() || deckAudible())) { transientStatus = "Ferma la riproduzione"; return; }
+    auto song = ls->song;
+    const auto r = pbc::mergeKeys (song, other);
+    if (r.problem != pbc::MergeProblem::None)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Non si puo' aggiungere", mergeProblem (r.problem, song, other), "OK", this);
+        return;
+    }
+    library.keepKeys (id);
+    library.updateSong (id, song);
+    if (id == currentSongId) currentSongId.clear(); // loaded again, with the new key inside
+    if (r.added > 0) rememberKey (id, juce::String (pbc::keyCode (song, r.map[0])));
+    loadSongById (id);
+    transientStatus = r.added > 0 ? juce::String (song.title) + ": aggiunta la tonalita' " + juce::String (other.key) : juce::String ("Questa tonalita' c'e' gia'");
+    setlistPanel.refresh();
+}
+
+void MainComponent::askMerge (const juce::String& id, const juce::String& otherId)
+{
+    syncCurrentSong();
+    const auto *a = library.findSong (id), *b = library.findSong (otherId);
+    if (a == nullptr || b == nullptr || id == otherId) return;
+    juce::String stop;
+    if (engine.isPlaying() || deckAudible()) stop = "Ferma la riproduzione.";
+    else if (transposer != nullptr && (transposeSongId == id || transposeSongId == otherId)) stop = "Aspetta che la tonalita' sia pronta.";
+    else
+    {
+        auto test = a->song;
+        if (const auto r = pbc::mergeKeys (test, b->song); r.problem != pbc::MergeProblem::None) stop = mergeProblem (r.problem, a->song, b->song);
+    }
+    if (stop.isNotEmpty())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Non si possono unire", stop, "OK", this);
+        return;
+    }
+    auto line = [] (const pbc::Song& s)
+    {
+        juce::String keys (s.key);
+        for (const auto& v : s.versions) keys << ", " << juce::String (v.key);
+        return keys + ": " + juce::String ((int) s.sections.size()) + " parti, " + juce::String ((int) s.arrangements.size()) + (s.arrangements.size() == 1 ? " arrangiamento" : " arrangiamenti");
+    };
+    auto options = juce::MessageBoxOptions()
+                       .withIconType (juce::MessageBoxIconType::NoIcon)
+                       .withTitle ("Quale lavoro tieni?")
+                       .withMessage ("1.  " + line (a->song) + "\n2.  " + line (b->song) + "\n\nLe tonalita' restano tutte.")
+                       .withButton ("Tieni 1").withButton ("Tieni 2").withButton ("Annulla")
+                       .withAssociatedComponent (this);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::AlertWindow::showAsync (options, [safe, id, otherId] (int r)
+    {
+        if (safe == nullptr) return;
+        if (r == 1) safe->mergeSongs (id, otherId);
+        else if (r == 2) safe->mergeSongs (otherId, id);
+    });
+}
+
+void MainComponent::mergeSongs (const juce::String& keepId, const juce::String& goneId)
+{
+    if (engine.isPlaying() || deckAudible()) { transientStatus = "Ferma la riproduzione"; return; }
+    syncCurrentSong();
+    const auto *a = library.findSong (keepId), *b = library.findSong (goneId);
+    if (a == nullptr || b == nullptr) return;
+    auto song = a->song;
+    const auto gone = b->song;
+    const auto r = pbc::mergeKeys (song, gone);
+    if (r.problem != pbc::MergeProblem::None) { transientStatus = mergeProblem (r.problem, song, gone); return; }
+    if (library.backUp (goneId) == juce::File()) { transientStatus = "Non riesco a scrivere nella cartella di Sequenze: non ho unito nulla"; return; }
+
+    retireDeck();
+    const bool reload = currentSongId == keepId || currentSongId == goneId;
+    library.updateSong (keepId, song);
+    library.replaceSong (goneId, keepId, [&] (const juce::String& code) -> juce::String
+    {
+        const int v = pbc::versionForCode (gone, code.toStdString());
+        return v >= -1 ? juce::String (pbc::keyCode (song, r.map[(size_t) (v + 1)])) : code;
+    });
+    if (reload) currentSongId.clear();
+    if (queuedSongId == goneId) queuedSongId.clear();
+    library.removeSong (goneId);
+    if (setlistPanel.onSongRemovedFromLibrary) setlistPanel.onSongRemovedFromLibrary (goneId);
+    setlistPanel.refresh();
+    if (reload) loadSongById (keepId);
+    transientStatus = juce::String (song.title) + ": unite, " + juce::String ((int) song.versions.size() + 1) + " tonalita'";
 }
 
 void MainComponent::loadEmptySong (const juce::String& title, double bpm, std::optional<pbc::TimeSignature> meter)
@@ -1690,6 +1835,7 @@ juce::String MainComponent::addToLibrary (const pbc::Song& song)
     {
         sl->songIds.add (id);
         library.saveSetlist (*sl);
+        library.keepKeys (id);
     }
     setlistPanel.refresh();
     return id;
@@ -1707,9 +1853,14 @@ void MainComponent::loadSongById (const juce::String& id)
     auto* ls = library.findSong (id);
     if (ls == nullptr)
         return;
+    // the key this setlist asks for (-2: none, or still to be prepared)
+    const auto* setlist = library.findSetlist (setlistPanel.currentSetlistId());
+    const auto code = setlist != nullptr && setlist->songIds.contains (id) ? setlist->keyOf (id) : juce::String();
+    const int wanted = code.isEmpty() || ls->song.isEmpty() ? -2 : pbc::versionForCode (id == currentSongId ? engine.getSong() : ls->song, code.toStdString());
     if (id == currentSongId)
     {
         queuedSongId.clear();
+        if (wanted != -2 && wanted != engine.getSong().activeVersion && pendingKeyVersion == -2) selectKeyVersion (wanted); // from another setlist
         return;
     }
     if (engine.isPlaying() || (deckAudible() && id != deckSongId))
@@ -1720,11 +1871,17 @@ void MainComponent::loadSongById (const juce::String& id)
         return;
     }
 
+    if (pendingKeyVersion != -2) // chosen while it played: it belongs to that song, not to the next one
+    {
+        if (currentSongId.isNotEmpty() && pendingKeyVersion < (int) engine.getSong().versions.size()) engine.songForEditing().activeVersion = pendingKeyVersion;
+        pendingKeyVersion = -2;
+    }
     syncCurrentSong();
     pendingAnalysis.reset();
     peakBuilder.reset();
 
     pbc::Song song = ls->song;
+    if (wanted != -2) song.activeVersion = wanted;
     if (settings.monoPerTrack) song.spreadOutputs (outputsForTracks());
     const auto result = engine.loadSong (song, lastFolder);
     currentSongId = id;
@@ -1750,6 +1907,8 @@ void MainComponent::loadSongById (const juce::String& id)
     updateWelcome();
     if (result.ok && ! song.isEmpty())
         startPeaks (engine.getSong());
+    if (code.isNotEmpty() && wanted == -2 && ! song.isEmpty())
+        transientStatus = juce::String (song.title) + ": la tonalita' " + juce::String (pbc::keyNameForCode (song, code.toStdString())) + " non e' pronta, suona in " + juce::String (song.currentKey());
     setlistPanel.setCurrent (currentSongId, queuedSongId);
     saveAppSettings();
 
@@ -1798,6 +1957,8 @@ void MainComponent::restoreSnapshot (const juce::String& json)
 {
     const auto restored = Library::songFromVar (juce::JSON::parse (json));
     const auto& cur = engine.getSong();
+    if (restored.activeVersion != cur.activeVersion)
+        rememberKey (currentSongId, juce::String (pbc::keyCode (restored, restored.activeVersion)));
 
     // same audio files and key version: replaced in place (also while playing, unless the grid changes)
     bool sameAudio = restored.tracks.size() == cur.tracks.size() && restored.activeVersion == cur.activeVersion
@@ -1857,70 +2018,119 @@ void MainComponent::updateKeyButton()
     keyButton.setEnabled (! song.isEmpty() && currentSongId.isNotEmpty());
 }
 
-void MainComponent::showKeyMenu()
+const pbc::Song* MainComponent::songOf (const juce::String& id)
 {
-    const auto& song = engine.getSong();
-    if (song.isEmpty())
+    if (id.isNotEmpty() && id == currentSongId) return &engine.getSong();
+    const auto* ls = library.findSong (id);
+    return ls != nullptr ? &ls->song : nullptr;
+}
+
+// a key that will not be made after all: back to the one in use
+void MainComponent::forgetWanted (const juce::String& songId, int semitones)
+{
+    const auto* s = songOf (songId);
+    const auto* sl = library.findSetlist (setlistPanel.currentSetlistId());
+    if (s != nullptr && sl != nullptr && sl->keyOf (songId) == juce::String (pbc::transposedCode (semitones)))
+        rememberKey (songId, juce::String (pbc::keyCode (*s, s->activeVersion)));
+}
+
+void MainComponent::cancelTransposing()
+{
+    transposer.reset();
+    const auto waiting = transposeQueue;
+    transposeQueue.clear();
+    if (transposeUse) forgetWanted (transposeSongId, transposeSemitones);
+    for (const auto& w : waiting) if (w.use) forgetWanted (w.songId, w.semitones);
+    transposeLabel.clear();
+    transientStatus = "Preparazione annullata";
+}
+
+void MainComponent::rememberKey (const juce::String& songId, const juce::String& code)
+{
+    library.setKeyIn (setlistPanel.currentSetlistId(), songId, code);
+    setlistPanel.refresh();
+}
+
+void MainComponent::chooseKey (const juce::String& songId, int version)
+{
+    if (songId == currentSongId) { selectKeyVersion (version); return; }
+    auto* ls = library.findSong (songId);
+    if (ls == nullptr || version >= (int) ls->song.versions.size()) return;
+    if (deckAudible() && songId == deckSongId)
+    {
+        transientStatus = "Questa canzone sta gia' suonando";
         return;
+    }
+    rememberKey (songId, juce::String (pbc::keyCode (ls->song, version)));
+    auto song = ls->song;
+    song.activeVersion = version;
+    library.updateSong (songId, song);
+    if (songId == deckSongId) retireDeck(); // it was ready in the other key
+    deckFailedFor.clear();
+    setlistPanel.refresh();
+}
+
+void MainComponent::showKeyMenu (const juce::String& id, juce::Rectangle<int> screenArea)
+{
+    if (id == currentSongId) syncCurrentSong();
+    const auto* found = songOf (id);
+    if (found == nullptr || found->isEmpty())
+        return;
+    const auto& song = *found;
     const juce::String original (song.key);
-    const bool busy = transposer != nullptr;
+    const bool here = id == currentSongId;
+    int active = song.activeVersion;
+    if (auto* sl = library.findSetlist (setlistPanel.currentSetlistId()); sl != nullptr && ! here && sl->keyOf (id).isNotEmpty())
+        active = pbc::versionForCode (song, sl->keyOf (id).toStdString());
 
     juce::PopupMenu m;
-    m.addSectionHeader ("Tonalita'");
-    m.addItem (1, (original.isEmpty() ? juce::String ("Originale") : original + "   (originale)"), true, song.activeVersion < 0);
+    m.addSectionHeader (juce::String (song.title));
+    auto add = [&m] (int itemId, const juce::String& name, const juce::String& note, bool ticked)
+    {
+        juce::PopupMenu::Item item (name);
+        item.itemID = itemId;
+        item.isTicked = ticked;
+        item.shortcutKeyDescription = note;
+        m.addItem (std::move (item));
+    };
+    add (1, original.isEmpty() ? juce::String ("Originale") : original, original.isEmpty() ? juce::String() : juce::String ("originale"), active == -1);
     for (size_t i = 0; i < song.versions.size(); ++i)
     {
         const auto& v = song.versions[i];
-        juce::String t (v.key);
-        t << (v.generated ? juce::String ("   (") + (v.semitones > 0 ? "+" : "") + juce::String (v.semitones) + ")" : juce::String ("   (file)"));
-        m.addItem (10 + (int) i, t, true, song.activeVersion == (int) i);
+        add (10 + (int) i, juce::String (v.key), v.generated ? (v.semitones > 0 ? "+" : "") + juce::String (v.semitones) : juce::String ("file"), active == (int) i);
     }
 
-    m.addSeparator();
-    m.addSectionHeader (busy ? "Trasponi  (in preparazione: " + juce::String (juce::roundToInt (transposer->progress() * 100.0f)) + "%)"
-                             : juce::String ("Trasponi  (pronta in 1-3 minuti)"));
-    auto addSt = [&] (int st)
+    juce::PopupMenu other;
+    for (int st = 6; st >= -6; --st)
     {
-        juce::String t = (st > 0 ? "+" : "") + juce::String (st);
-        if (original.isNotEmpty()) t << "    " << juce::String (pbc::transposeKeyName (song.key, st));
-        bool ready = false;
-        for (const auto& v : song.versions) if (v.generated && v.semitones == st) ready = true;
-        if (ready) t << "    - pronta";
-        m.addItem (100 + st, t, ready || ! busy);
-    };
-    for (int st = 1; st <= 6; ++st) addSt (st);
+        if (st == 0) { other.addSeparator(); continue; }
+        const auto name = song.key.empty() ? std::string() : pbc::transposeKeyName (song.key, st);
+        if (pbc::versionForCode (song, pbc::transposedCode (st)) >= 0) continue; // it is in the list above
+        juce::PopupMenu::Item item (name.empty() ? (st > 0 ? "+" : "") + juce::String (st) : juce::String (name));
+        item.itemID = 100 + st;
+        if (! name.empty()) item.shortcutKeyDescription = (st > 0 ? "+" : "") + juce::String (st);
+        other.addItem (std::move (item));
+    }
     m.addSeparator();
-    for (int st = -1; st >= -6; --st) addSt (st);
+    m.addSubMenu ("Trasponi", other);
+    if (here) m.addItem (4, "Aggiungi file in altra tonalita'...");
 
     bool anyGenerated = false;
     for (const auto& v : song.versions) anyGenerated |= v.generated;
-    m.addSeparator();
-    if (busy) m.addItem (3, "Annulla la preparazione");
-    m.addItem (2, "Elimina versioni trasposte (libera spazio)", anyGenerated && ! engine.isPlaying());
+    if (transposer != nullptr) m.addItem (3, "Annulla la preparazione");
+    if (here && anyGenerated) m.addItem (2, "Elimina le trasposte", ! engine.isPlaying());
 
     juce::Component::SafePointer<MainComponent> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (keyButton), [safe] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea).withMinimumWidth (170), [safe, id] (int r)
     {
         if (safe == nullptr || r == 0) return;
         auto& self = *safe;
-        const auto& s = self.engine.getSong();
-        if (r == 1) self.selectKeyVersion (-1);
+        if (r == 1) self.chooseKey (id, -1);
         else if (r == 2) self.deleteGeneratedVersions();
-        else if (r == 3) { self.transposer.reset(); self.transposeLabel.clear(); self.autoSelectSongId.clear(); self.transientStatus = "Preparazione annullata"; }
-        else if (r >= 10 && r < 50) self.selectKeyVersion (r - 10);
-        else if (r >= 94 && r <= 106)
-        {
-            const int st = r - 100;
-            for (size_t i = 0; i < s.versions.size(); ++i)
-                if (s.versions[i].generated && s.versions[i].semitones == st)
-                {
-                    self.selectKeyVersion ((int) i);
-                    return;
-                }
-            self.autoSelectSongId = self.currentSongId;
-            self.autoSelectSemitones = st;
-            self.startTranspose (st);
-        }
+        else if (r == 3) self.cancelTransposing();
+        else if (r == 4) self.addKeyVersionFromFiles();
+        else if (r >= 10 && r < 90) self.chooseKey (id, r - 10);
+        else if (r >= 94 && r <= 106) self.transpose (id, r - 100, true);
     });
 }
 
@@ -2468,6 +2678,8 @@ void MainComponent::updateTransitions()
             auto deck = std::make_unique<AudioEngine> (deviceManager);
             deck->copySettingsFrom (engine);
             auto ns = library.findSong (nextId)->song;
+            if (const auto* sl = library.findSetlist (setlistPanel.currentSetlistId()); sl != nullptr && sl->keyOf (nextId).isNotEmpty())
+                if (const int v = pbc::versionForCode (ns, sl->keyOf (nextId).toStdString()); v != -2) ns.activeVersion = v;
             if (settings.monoPerTrack) ns.spreadOutputs (outputsForTracks());
             const auto r = deck->loadSong (ns, lastFolder);
             if (! r.ok)
@@ -2578,7 +2790,7 @@ void MainComponent::askRenameTrack (int index)
 {
     if (index < 0 || index >= engine.numStems())
         return;
-    auto* w = new juce::AlertWindow ("Rinomina traccia", {}, juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new ui::Dialog ("Rinomina traccia", {}, this);
     w->addTextEditor ("name", engine.stemName (index));
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -2604,7 +2816,7 @@ void MainComponent::askRemoveTrack (int index)
     const juce::String name (song.tracks[(size_t) index].name);
     juce::Component::SafePointer<MainComponent> safe (this);
     juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Rimuovere \"" + name + "\"?",
-        "Il file sul disco resta. Cmd+Z per annullare.",
+        "Cmd+Z per annullare.",
         "Rimuovi", "Annulla", this,
         juce::ModalCallbackFunction::create ([safe, index, name] (int ok)
         {
@@ -2632,19 +2844,22 @@ void MainComponent::reloadCurrentSong (const juce::String& message)
 
 bool MainComponent::selectKeyVersion (int versionIndex)
 {
+    if (versionIndex >= (int) engine.getSong().versions.size())
+        return false;
+    syncCurrentSong();
+    rememberKey (currentSongId, juce::String (pbc::keyCode (engine.getSong(), versionIndex)));
     if (engine.isPlaying())
     {
         pendingKeyVersion = versionIndex; // never swap the audio under a live song
         transientStatus = "La tonalita' cambia quando fermi la riproduzione";
         return false;
     }
+    pendingKeyVersion = -2;
     auto& song = engine.songForEditing();
-    if (versionIndex >= (int) song.versions.size())
-        return false;
     if (song.activeVersion == versionIndex)
         return true;
     song.activeVersion = versionIndex;
-    reloadCurrentSong ("Key " + juce::String (song.currentKey()));
+    reloadCurrentSong ("Tonalita': " + juce::String (song.currentKey()));
     return true;
 }
 
@@ -2663,8 +2878,7 @@ void MainComponent::addKeyVersionFromFiles()
             return;
         const auto files = fc.getResults();
 
-        auto* w = new juce::AlertWindow ("Nuova tonalita'", "Che tonalita' sono questi file? (es. E, F#m, Bb)",
-                                         juce::MessageBoxIconType::NoIcon);
+        auto* w = new ui::Dialog ("Tonalita' dei file", {}, safe.getComponent());
         w->addTextEditor ("key", "", "Tonalita'");
         w->addButton ("Aggiungi", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -2697,23 +2911,43 @@ void MainComponent::addKeyVersionFromFiles()
     });
 }
 
-void MainComponent::startTranspose (int semitones)
+bool MainComponent::cacheUsedElsewhere (const std::string& folder, const juce::String& songId) const
 {
-    const auto& song = engine.getSong();
-    if (transposer != nullptr || song.isEmpty() || semitones == 0)
-        return;
+    for (const auto& ls : library.songs())
+        if (ls.id != songId)
+            for (const auto& v : ls.song.versions)
+                if (v.generated && v.cacheFolder == folder) return true;
+    return false;
+}
 
-    for (const auto& v : song.versions)
-        if (v.generated && v.semitones == semitones)
-        {
-            transientStatus = "Questa versione esiste gia'";
-            return;
-        }
+void MainComponent::transpose (const juce::String& songId, int semitones, bool use)
+{
+    const auto* found = songOf (songId);
+    if (found == nullptr || found->isEmpty() || semitones == 0)
+        return;
+    const auto& song = *found;
+    if (const int ready = pbc::versionForCode (song, pbc::transposedCode (semitones)); ready >= 0)
+    {
+        if (use) chooseKey (songId, ready);
+        else transientStatus = "Questa versione esiste gia'";
+        return;
+    }
+    if (use) rememberKey (songId, juce::String (pbc::transposedCode (semitones))); // chosen now, played as soon as it is ready
+    if (transposer != nullptr)
+    {
+        if (songId == transposeSongId && semitones == transposeSemitones) { transposeUse |= use; return; }
+        for (auto& w : transposeQueue)
+            if (w.songId == songId && w.semitones == semitones) { w.use |= use; return; }
+        transposeQueue.push_back ({ songId, semitones, use });
+        return;
+    }
 
     const auto keyName = song.key.empty() ? juce::String (semitones > 0 ? "+" : "") + juce::String (semitones)
                                           : juce::String (pbc::transposeKeyName (song.key, semitones));
-    const auto folder = transposeCacheFolder().getChildFile (
-        juce::File::createLegalFileName (juce::String (song.title) + " [" + (semitones > 0 ? "+" : "") + juce::String (semitones) + "]"));
+    const auto folderName = juce::File::createLegalFileName (juce::String (song.title) + " [" + (semitones > 0 ? "+" : "") + juce::String (semitones) + "]");
+    auto folder = transposeCacheFolder().getChildFile (folderName);
+    for (int n = 2; cacheUsedElsewhere (folder.getFullPathName().toStdString(), songId); ++n) // another song with this title
+        folder = transposeCacheFolder().getChildFile (folderName + " " + juce::String (n));
 
     Transposer::Job job;
     job.semitones = semitones;
@@ -2733,9 +2967,11 @@ void MainComponent::startTranspose (int semitones)
     }
 
     const int serial = songSerial;
-    transposeSongId = currentSongId;
+    transposeSongId = songId;
+    transposeSemitones = semitones;
+    transposeUse = use;
     juce::Component::SafePointer<MainComponent> safe (this);
-    transposeLabel = "Trasposizione in " + keyName;
+    transposeLabel = juce::String (song.title) + " in " + keyName;
     transposer = std::make_unique<Transposer> (job, [safe, serial, semitones, folder] (bool ok, juce::String msg, juce::StringArray outs)
     {
         juce::MessageManager::callAsync ([safe, ok, msg, outs, serial, semitones, folder]
@@ -2754,6 +2990,7 @@ void MainComponent::finishTranspose (bool ok, const juce::String& message, const
     transposeLabel.clear();
     if (! ok)
     {
+        if (transposeUse) forgetWanted (transposeSongId, semitones);
         transientStatus = message;
         return;
     }
@@ -2783,12 +3020,24 @@ void MainComponent::finishTranspose (bool ok, const juce::String& message, const
     for (const auto& o : outputs)
         v.files.push_back (o.toStdString());
     song.versions.push_back (v);
+    const int made = (int) song.versions.size() - 1;
+    transientStatus = juce::String (song.title) + " in " + juce::String (v.key) + ": pronta";
     if (target == &librarySong)
+    {
+        if (transposeUse) librarySong.activeVersion = made;
         library.updateSong (transposeSongId, librarySong);
-    transientStatus = "Versione in " + juce::String (v.key) + " pronta";
-    if (target != &librarySong && autoSelectSongId == currentSongId && autoSelectSemitones == semitones)
-        selectKeyVersion ((int) song.versions.size() - 1); // while playing: as soon as it stops
-    autoSelectSongId.clear();
+        if (transposeSongId == deckSongId && ! deckAudible()) retireDeck();
+        setlistPanel.refresh();
+    }
+    else
+    {
+        syncCurrentSong();
+        // still the one that is wanted here (another key may have been chosen meanwhile)
+        const auto* sl = library.findSetlist (setlistPanel.currentSetlistId());
+        const auto wanted = sl != nullptr ? sl->keyOf (currentSongId) : juce::String();
+        if (transposeUse && (wanted.isEmpty() || wanted == juce::String (pbc::transposedCode (semitones))))
+            selectKeyVersion (made); // while playing: as soon as it stops
+    }
 }
 
 void MainComponent::deleteGeneratedVersions()
@@ -2799,6 +3048,7 @@ void MainComponent::deleteGeneratedVersions()
         return;
     }
     transposer.reset(); // cancels a running render (its folder is removed)
+    transposeQueue.clear();
 
     auto& song = engine.songForEditing();
     const bool activeWasGenerated = song.activeVersion >= 0 && song.versions[(size_t) song.activeVersion].generated;
@@ -2808,7 +3058,8 @@ void MainComponent::deleteGeneratedVersions()
     {
         if (song.versions[i].generated)
         {
-            juce::File (juce::String (song.versions[i].cacheFolder)).deleteRecursively();
+            if (! cacheUsedElsewhere (song.versions[i].cacheFolder, currentSongId))
+                juce::File (juce::String (song.versions[i].cacheFolder)).deleteRecursively();
             ++removed;
             continue;
         }
@@ -3345,12 +3596,10 @@ void MainComponent::offerRelink (const juce::String& songId, int missing)
     const auto* ls = library.findSong (songId);
     const juce::String title = ls != nullptr ? juce::String (ls->song.title) : juce::String();
     auto options = juce::MessageBoxOptions()
-                       .withIconType (juce::MessageBoxIconType::WarningIcon)
-                       .withTitle ("File non trovati")
-                       .withMessage (juce::String (missing) + (missing == 1 ? " file di \"" : " file di \"") + title
-                                     + "\" non si trovano.\nForse sono su un disco non collegato o in una cartella spostata.\n\n"
-                                       "Scegli la cartella dove sono ora: Sequenze li ritrova per nome (anche per le altre canzoni).")
-                       .withButton ("Cerca cartella...")
+                       .withTitle (title + (missing == 1 ? ": manca 1 file" : ": mancano " + juce::String (missing) + " file"))
+                       .withMessage ("Scegli la cartella dove sono ora.")
+                       .withButton ("Scegli...")
+                       .withAssociatedComponent (this)
                        .withButton ("Annulla");
     juce::AlertWindow::showAsync (options, [this] (int r) { if (r == 1) chooseRelinkFolder(); });
 }

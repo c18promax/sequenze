@@ -229,6 +229,7 @@ int main (int argc, char** argv)
             check (waitFor ([&] { return modal() != nullptr; }, 2000), "it asks title and key");
             if (auto* w = dynamic_cast<juce::AlertWindow*> (modal()))
             {
+                std::printf ("      title: [%s]\n", w->getTextEditorContents ("title").toRawUTF8());
                 check (w->getTextEditorContents ("title") == "Canzone di prova", "the title is the folder's name");
                 w->exitModalState (1);
             }
@@ -418,6 +419,7 @@ int main (int argc, char** argv)
                     mc->lastFolder = dir;
                     mc->askNewSong (fs);
                     pump (400);
+                    if (auto* d = dynamic_cast<ui::Dialog*> (modal())) check (d->getTextEditor ("title")->hasKeyboardFocus (true), "a window with fields: you can type at once");
                     if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("nuovo.png")); modal()->exitModalState (0); }
                     {
                         const auto was = mc->currentSongId;
@@ -595,6 +597,91 @@ int main (int argc, char** argv)
                 check (mc->sectionBar.chipX (0) + mc->sectionBar.scrollX == (float) (mc->sectionBar.getWidth() - mc->sectionBar.chipsRight()), "as much room on the left of the blocks as on the right");
                 targets (*mc, "song");
                 mc->mixer.stemStrips[0]->muteButton.setOn (true); mc->mixer.stemStrips[0]->muteButton.onClick();
+                {
+                    // one song, its keys inside; every setlist with its own
+                    auto& lib = mc->library;
+                    const auto id = mc->currentSongId;
+                    const auto beforeAll = mc->setlistPanel.currentSetlistId();
+                    const auto s1 = lib.addSetlist ("Domenica"), s2 = lib.addSetlist ("Giovedi");
+                    for (const auto& x : { s1, s2 }) { mc->setlistPanel.selectSetlist (x); mc->setlistPanel.addToSetlist (id); }
+                    mc->setlistPanel.selectSetlist (s1);
+                    mc->setlistPanel.setlistTab.onClick();
+                    mc->transpose (id, 2, true);
+                    mc->transpose (id, -1, false); // waits its turn
+                    check (mc->transposeQueue.size() == 1, "a second key waits");
+                    pump (300);
+                    check (! mc->setlistPanel.keyShown (id, mc->engine.getSong()).ready, "a key in preparation is marked");
+                    check (waitFor ([&] { return mc->transposer == nullptr && mc->transposeQueue.empty() && mc->engine.getSong().versions.size() == 2; }, 240000), "both keys made");
+                    pump (300);
+                    check (mc->engine.getSong().currentKey() == "E" && mc->setlistPanel.keyShown (id, mc->engine.getSong()).text == "E", "it plays in E, and the list says E");
+                    mc->setlistPanel.selectSetlist (s2);
+                    check (mc->setlistPanel.keyShown (id, mc->engine.getSong()).text == "D", "the other setlist still says D");
+                    mc->loadSongById (id);
+                    check (mc->engine.getSong().currentKey() == "D", "and plays it in D");
+                    mc->setlistPanel.selectSetlist (s1);
+                    mc->loadSongById (id);
+                    check (mc->engine.getSong().currentKey() == "E", "back in the first setlist: E");
+                    { Library again (lib.rootFolder()); again.loadAll(); check (again.findSetlist (s1)->keyOf (id) == "t+2" && again.findSetlist (s2)->keyOf (id) == "o", "the keys are saved with the setlists"); }
+
+                    // the same multitrack loaded a second time, in the setlist too
+                    mc->syncCurrentSong();
+                    auto copy = lib.findSong (id)->song;
+                    copy.versions.erase (copy.versions.begin()); copy.activeVersion = 0; copy.artist = "Autore";
+                    const auto twin = lib.addSong (copy);
+                    mc->setlistPanel.selectSetlist (s2);
+                    mc->setlistPanel.addToSetlist (id);   // off
+                    mc->setlistPanel.addToSetlist (twin); // the copy instead, in Db
+                    check (mc->setlistPanel.keyShown (twin, copy).text == "Db", "a song goes into the setlist with its key");
+                    const auto songsBefore = lib.songs().size();
+                    const auto partsBefore = lib.findSong (id)->song.sections.size();
+                    mc->askMerge (id, twin);
+                    pump (200);
+                    check (modal() != nullptr, "it asks whose work to keep");
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("unisci.png")); modal()->exitModalState (0); }
+                    pump (100);
+                    mc->mergeSongs (id, twin);
+                    pump (200);
+                    const auto& one = lib.findSong (id)->song;
+                    check (lib.songs().size() == songsBefore - 1 && lib.findSong (twin) == nullptr && one.versions.size() == 2 && one.sections.size() == partsBefore && one.artist == "Autore", "two copies become one song");
+                    check (lib.findSetlist (s2)->songIds.contains (id) && mc->setlistPanel.keyShown (id, one).text == "Db", "the setlist keeps its key");
+                    check (mc->currentSongId == id && mc->engine.getSong().currentKey() == "Db", "and it is loaded in that key");
+                    check (lib.rootFolder().getChildFile ("Unite").getNumberOfChildFiles (juce::File::findFiles) == 1, "the copy is kept aside");
+
+                    mc->offerRelink (id, 12);
+                    pump (200);
+                    check (dynamic_cast<ui::Dialog*> (modal()) != nullptr && static_cast<ui::Dialog*> (modal())->getButton (0)->hasKeyboardFocus (true), "Enter does the main thing");
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("mancano.png")); modal()->exitModalState (0); }
+                    pump (100);
+                    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("Eliminare \"Holy Forever\"?").withMessage ("I file audio restano.").withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (mc), [] (int) {});
+                    pump (200);
+                    check (dynamic_cast<ui::Dialog*> (modal()) != nullptr && static_cast<ui::Dialog*> (modal())->getButton (1)->hasKeyboardFocus (true), "Enter does not delete");
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("elimina.png")); modal()->exitModalState (0); }
+                    pump (100);
+                    // loading it once more offers to put it inside
+                    { auto l = lib.findSong (id)->song; l.title = "No One Like The Lord"; l.artist = "Bethel Music"; for (const auto& o : lib.songs()) if (! o.song.cover.empty()) l.cover = o.song.cover; const auto t = lib.addSong (l); mc->setlistPanel.libraryTab.onClick(); mc->setlistPanel.refresh(); shot (mc->setlistPanel, pics.getChildFile ("lista.png")); lib.removeSong (t); mc->setlistPanel.refresh(); }
+                    auto newer = lib.findSong (id)->song; newer.versions.clear(); newer.activeVersion = -1; newer.key = "G";
+                    for (auto& t : newer.tracks) t.file = juce::File (juce::String (t.file)).getParentDirectory().getChildFile ("altra").getChildFile (juce::File (juce::String (t.file)).getFileName()).getFullPathName().toStdString();
+                    const auto n0 = lib.songs().size();
+                    mc->addNewSong (newer);
+                    pump (200);
+                    check (modal() != nullptr && lib.songs().size() == n0, "a title already there: it asks first");
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("gia-in-libreria.png")); modal()->exitModalState (0); }
+                    pump (100);
+                    mc->setlistPanel.setlistTab.onClick();
+                    mc->showKeyMenu (id, mc->keyButton.getScreenBounds());
+                    pump (300);
+                    for (int i = juce::Desktop::getInstance().getNumComponents(); --i >= 0;)
+                        if (auto* c = juce::Desktop::getInstance().getComponent (i); c != mc->getTopLevelComponent())
+                            shot (*c, pics.getChildFile ("tonalita.png"));
+                    juce::PopupMenu::dismissAllActiveMenus();
+                    pump (200);
+                    mc->selectKeyVersion (-1);
+                    shot (*mc, pics.getChildFile ("tono-scaletta.png"));
+                    mc->deleteGeneratedVersions();
+                    mc->setlistPanel.selectSetlist (beforeAll);
+                    lib.removeSetlist (s1); lib.removeSetlist (s2);
+                    mc->setlistPanel.selectSetlist (beforeAll);
+                }
                 mc->mixer.stemStrips[2]->fader.setDb (-6.8f, true);
                 mc->setlistPanel.libraryTab.onClick();
                 pump (200);

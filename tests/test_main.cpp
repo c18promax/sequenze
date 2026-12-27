@@ -6,6 +6,7 @@
 #include "GridDetect.h"
 #include "TapGrid.h"
 #include "Tags.h"
+#include "Keys.h"
 #include "Cues.h"
 #include "GuideCues.h"
 #include "VoiceCommands.h"
@@ -587,6 +588,46 @@ static void testLoudness()
         CHECK (s.fileForTrack (0) == "bass_D.wav" && s.currentKey() == "D");
         s.activeVersion = 0;
         CHECK (s.fileForTrack (0) == "bass_E.flac" && s.fileForTrack (1) == "click.wav" && s.currentKey() == "E");
+    }
+    // the same song loaded twice becomes one, with its keys inside
+    {
+        auto make = [] (const std::string& key, const std::string& folder)
+        {
+            Song s;
+            s.title = "No One Like The Lord"; s.key = key; s.lengthSeconds = 500.0;
+            for (const char* n : { "Click", "Bass", "Keys" }) { Track t; t.name = n; t.file = folder + n + ".wav"; s.tracks.push_back (t); }
+            return s;
+        };
+        auto e = make ("E", "/e/"), a = make ("A", "/a/");
+        std::swap (a.tracks[1], a.tracks[2]); // another order
+        a.artist = "Bethel";
+        KeyVersion up; up.key = "B"; up.semitones = 2; up.generated = true; up.files = { "", "/t/Keys.flac", "/t/Bass.flac" };
+        a.versions.push_back (up);
+        a.activeVersion = 0;
+        auto one = e;
+        const auto r = mergeKeys (one, a);
+        CHECK (r.problem == MergeProblem::None && r.added == 2 && one.versions.size() == 2 && one.artist == "Bethel" && one.activeVersion == -1);
+        CHECK (one.versions[0].key == "A" && one.versions[0].files == (std::vector<std::string> { "/a/Click.wav", "/a/Bass.wav", "/a/Keys.wav" }));
+        CHECK (one.versions[1].files == (std::vector<std::string> { "/a/Click.wav", "/t/Bass.flac", "/t/Keys.flac" }));
+        CHECK (one.versions[1].semitones == -5); // E + 5 = A, + 2 = B: from E, five down
+        CHECK (r.map == (std::vector<int> { 0, 1 }));
+        CHECK (keyCode (one, -1) == "o" && keyCode (one, 0) == "f:A" && keyCode (one, 1) == "t-5");
+        CHECK (versionForCode (one, "t-5") == 1 && versionForCode (one, "t+3") == -2 && keyNameForCode (one, "t+3") == "G");
+        CHECK (mergeKeys (one, a).added == 0); // again: nothing new
+
+        // the same multitrack twice, one of them transposed: only the prepared key is new, and click and guide stay ours
+        auto twin = e;
+        KeyVersion v; v.key = "A"; v.semitones = 5; v.generated = true; v.files = { "", "/t/b.flac", "/t/k.flac" };
+        twin.versions.push_back (v);
+        auto keep = e;
+        const auto q = mergeKeys (keep, twin);
+        CHECK (q.added == 1 && keep.versions[0].files[0].empty() && keep.versions[0].semitones == 5 && q.map == (std::vector<int> { -1, 0 }));
+
+        auto live = make ("A", "/l/"); live.lengthSeconds = 487.0;
+        CHECK (mergeKeys (keep, live).problem == MergeProblem::Length && keep.versions.size() == 1);
+        auto unknown = make ("", "/u/");
+        CHECK (mergeKeys (keep, unknown).problem == MergeProblem::Key);
+        CHECK (sameTitle ("No One Like The Lord", "no one like the LORD ") && ! sameTitle ("Center", "Gratitude"));
     }
 }
 

@@ -23,6 +23,7 @@ add_library(pbc_core STATIC
     core/GridDetect.cpp
     core/TapGrid.cpp
     core/Tags.cpp
+    core/Keys.cpp
     core/Cues.cpp
     core/GuideCues.cpp
     core/VoiceCommands.cpp

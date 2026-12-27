@@ -40,6 +40,8 @@ struct Setlist
     juce::String id;
     juce::String name;
     juce::StringArray songIds;
+    std::map<juce::String, juce::String> keys; // the key each song is played in here (pbc::keyCode)
+    juce::String keyOf (const juce::String& songId) const { const auto it = keys.find (songId); return it != keys.end() ? it->second : juce::String(); }
     std::map<juce::String, Transition> transitions; // after the song with that id (only non-default ones are saved)
     Transition transitionAfter (const juce::String& songId) const
     {
@@ -70,6 +72,12 @@ public:
     juce::String addSetlist (const juce::String& name);
     void saveSetlist (const Setlist& s);
     void removeSetlist (const juce::String& id);
+    // The key of a song in one setlist. The other setlists that have it keep the one they were showing.
+    void setKeyIn (const juce::String& setlistId, const juce::String& songId, const juce::String& code);
+    void keepKeys (const juce::String& songId); // writes down the key in use wherever none is written
+    // `gone` becomes `now` in every setlist: newCode turns its key into the one of the new song
+    void replaceSong (const juce::String& gone, const juce::String& now, const std::function<juce::String (const juce::String&)>& newCode);
+    juce::File backUp (const juce::String& songId) const; // a copy of its file in "Unite"
 
     // ---- app settings (free-form JSON object) ----
     juce::var loadSettings() const;

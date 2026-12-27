@@ -167,6 +167,151 @@ void LookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rec
     g.drawFittedText (name, area.reduced (16, 0), juce::Justification::centredLeft, 1);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Questions
+// ---------------------------------------------------------------------------------------------
+Dialog::Dialog (const juce::String& title, const juce::String& m, juce::Component* o)
+    : juce::AlertWindow (title, m, juce::MessageBoxIconType::NoIcon, o), message (m), over (o)
+{
+    setOpaque (false); // round corners
+}
+
+void Dialog::addTextEditor (const juce::String& name, const juce::String& contents, const juce::String& label)
+{
+    juce::AlertWindow::addTextEditor (name, contents);
+    auto* e = getTextEditor (name);
+    e->setIndents (10, 0);
+    e->setJustification (juce::Justification::centredLeft);
+    rows.push_back ({ e, label });
+}
+
+void Dialog::addComboBox (const juce::String& name, const juce::StringArray& items, const juce::String& label)
+{
+    juce::AlertWindow::addComboBox (name, items);
+    rows.push_back ({ getComboBoxComponent (name), label });
+}
+
+void Dialog::addCustomComponent (juce::Component* c)
+{
+    juce::AlertWindow::addCustomComponent (c);
+    rows.push_back ({ c, {} });
+}
+
+void Dialog::visibilityChanged()
+{
+    juce::AlertWindow::visibilityChanged();
+    if (isVisible()) arrange();
+}
+
+static juce::TextLayout wrapped (const juce::String& text, const juce::Font& f, juce::Colour c, float width)
+{
+    juce::AttributedString a;
+    a.append (text, f, c);
+    a.setJustification (juce::Justification::centredTop);
+    a.setLineSpacing (3.0f);
+    juce::TextLayout t;
+    t.createLayout (a, width);
+    return t;
+}
+
+void Dialog::arrange()
+{
+    bool labels = false;
+    for (const auto& r : rows) labels |= r.label.isNotEmpty();
+    const int n = getNumButtons();
+    const int w = labels ? 440 : n > 2 ? 430 : 360, inner = w - 2 * edge;
+    titleH = juce::roundToInt (std::ceil (wrapped (getName(), heavy (18.0f), col::text, (float) inner).getHeight()));
+    messageH = message.trim().isEmpty() ? 0 : juce::roundToInt (std::ceil (wrapped (message, font (14.5f), col::textDim, (float) inner).getHeight()));
+
+    int y = edge + titleH + (messageH > 0 ? 10 + messageH : 0) + 20;
+    for (const auto& r : rows)
+    {
+        const int left = edge + (labels ? labelW : 0);
+        const bool field = dynamic_cast<juce::TextEditor*> (r.c) != nullptr || dynamic_cast<juce::ComboBox*> (r.c) != nullptr;
+        r.c->setBounds (left, y, w - edge - left, field ? 34 : r.c->getHeight());
+        y += r.c->getHeight() + 8;
+    }
+    if (! rows.empty()) y += 12;
+
+    // the first button given is the thing to do: on the right
+    const int gap = 8, each = n > 0 ? (inner - (n - 1) * gap) / n : 0;
+    const bool numbered = n == 3 && getButton (0)->getButtonText().startsWith ("Tieni"); // 1, 2: in their order
+    for (int i = 0; i < n; ++i)
+    {
+        const int place = numbered && i < 2 ? 1 - i : i; // 0 = at the right end
+        getButton (i)->setBounds (n == 1 ? edge : w - edge - each - place * (each + gap), y, each, 40);
+        getButton (i)->setExplicitFocusOrder (10 + i);
+    }
+    // where the keyboard starts: the first field; else what Enter should do, which is never to delete
+    if (! rows.empty()) for (size_t i = 0; i < rows.size(); ++i) rows[i].c->setExplicitFocusOrder ((int) i + 1);
+    else if (n > 0)
+    {
+        const auto first = getButton (0)->getButtonText();
+        getButton (first.startsWith ("Elimina") || numbered ? n - 1 : 0)->setExplicitFocusOrder (1);
+    }
+    const int h = y + 40 + edge;
+
+    auto* top = over != nullptr ? over->getTopLevelComponent() : nullptr;
+    if (top != nullptr) setBounds (juce::Rectangle<int> (w, h).withCentre (top->getScreenBounds().getCentre()));
+    else centreWithSize (w, h);
+    repaint();
+}
+
+void Dialog::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat();
+    const auto fill = solid (col::panel);
+    if (! juce::Desktop::canUseSemiTransparentWindows()) g.fillAll (fill);
+    g.setColour (fill);
+    g.fillRoundedRectangle (r, corner (12.0f));
+    g.setColour (col::text.withAlpha (0.10f));
+    g.drawRoundedRectangle (r.reduced (0.5f), corner (12.0f), 1.0f);
+
+    auto area = getLocalBounds().reduced (edge).toFloat();
+    wrapped (getName(), heavy (18.0f), col::text, area.getWidth()).draw (g, area.removeFromTop ((float) titleH));
+    if (messageH > 0)
+    {
+        area.removeFromTop (10.0f);
+        wrapped (message, font (14.5f), col::textDim, area.getWidth()).draw (g, area.removeFromTop ((float) messageH));
+    }
+    g.setColour (col::textDim);
+    g.setFont (font (14.0f));
+    for (const auto& row : rows)
+        g.drawText (row.label, edge, row.c->getY(), labelW - 8, row.c->getHeight(), juce::Justification::centredLeft, true);
+}
+
+juce::AlertWindow* LookAndFeel::createAlertWindow (const juce::String& title, const juce::String& message, const juce::String& b1, const juce::String& b2,
+                                                   const juce::String& b3, juce::MessageBoxIconType, int n, juce::Component* associated)
+{
+    auto* d = new Dialog (title, message, associated);
+    const juce::KeyPress enter (juce::KeyPress::returnKey), esc (juce::KeyPress::escapeKey);
+    if (n <= 1) d->addButton (b1, 0, enter, esc);
+    else if (n == 2) { d->addButton (b1, 1, enter); d->addButton (b2, 0, esc); }
+    else { d->addButton (b1, 1); d->addButton (b2, 2); d->addButton (b3, 0, esc); } // three ways: none by accident
+    return d;
+}
+
+void LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool isOver, bool isDown)
+{
+    const auto t = b.getButtonText();
+    const auto* d = dynamic_cast<Dialog*> (b.getParentComponent());
+    const bool remove = t.startsWith ("Elimina") || t.startsWith ("Rimuovi");
+    const bool main = d != nullptr && d->getNumButtons() > 1 && d->getButton (0) == &b && ! t.startsWith ("Tieni");
+    auto fill = remove ? col::hot : main ? col::accent : solid (col::raised);
+    if (isDown) fill = fill.darker (0.15f);
+    else if (isOver) fill = fill.brighter (0.12f);
+    g.setColour (fill);
+    g.fillRoundedRectangle (b.getLocalBounds().toFloat(), corner (7.0f));
+    if (b.hasKeyboardFocus (false))
+    {
+        g.setColour (col::text.withAlpha (0.7f));
+        g.drawRoundedRectangle (b.getLocalBounds().toFloat().reduced (1.0f), corner (7.0f), 1.5f);
+    }
+    const auto ink = remove || main ? solid (col::bg) : col::text;
+    b.setColour (juce::TextButton::textColourOffId, ink);
+    b.setColour (juce::TextButton::textColourOnId, ink);
+}
+
 juce::Typeface::Ptr LookAndFeel::getTypefaceForFont (const juce::Font& f)
 {
     const auto name = f.getTypefaceName();

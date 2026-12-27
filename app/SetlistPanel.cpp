@@ -1,5 +1,6 @@
 #include "SetlistPanel.h"
 #include "SongInfo.h"
+#include "Keys.h"
 #include <cmath>
 
 namespace
@@ -20,8 +21,7 @@ juce::String bpmText (double bpm)
 juce::String songDetails (const pbc::Song& s)
 {
     juce::StringArray parts;
-    const auto key = juce::String (s.currentKey());
-    if (key.isNotEmpty()) parts.add (key);
+    if (s.isEmpty() && ! s.key.empty()) parts.add (juce::String (s.key)); // (the others have it on the right)
     parts.add (bpmText (s.tempo.initialBpm()) + " BPM");
     if (s.activeArrangement >= 0 && (size_t) s.activeArrangement < s.arrangements.size())
         parts.add (juce::String (s.arrangements[(size_t) s.activeArrangement].name));
@@ -29,13 +29,12 @@ juce::String songDetails (const pbc::Song& s)
     else if (s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
     return parts.joinIntoString ("  \xc2\xb7  ");
 }
-juce::String libraryDetails (const pbc::Song& s) // author first: the rest is in the setlist
+juce::String libraryDetails (const pbc::Song& s)
 {
     juce::StringArray parts;
-    if (! s.artist.empty()) parts.add (juce::String (s.artist));
-    if (! s.key.empty()) parts.add (juce::String (s.key));
-    parts.add (bpmText (s.tempo.initialBpm()) + (s.artist.empty() ? " BPM" : ""));
-    if (s.artist.empty() && s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
+    if (s.isEmpty() && ! s.key.empty()) parts.add (juce::String (s.key));
+    parts.add (bpmText (s.tempo.initialBpm()) + " BPM");
+    if (s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
     return parts.joinIntoString ("  \xc2\xb7  ");
 }
 
@@ -229,6 +228,18 @@ public:
                             right.withTrimmedRight (6), juce::Justification::centred);
             }
 
+            if (! ls->song.isEmpty()) // its key: press it to change it
+            {
+                const auto k = owner.keyShown (ids[i], ls->song);
+                const auto pill = keyButton (i).toFloat();
+                r.setRight ((int) pill.getX() - 6);
+                g.setColour (i == hoverRow && hoverKey ? ui::col::raised.brighter (0.1f) : ui::col::raised);
+                g.fillRoundedRectangle (pill, ui::corner (6.0f));
+                g.setColour (! k.ready ? ui::col::warn : k.original ? ui::col::text : ui::col::accent);
+                g.setFont (ui::font (k.text.length() > 3 ? 11.5f : 13.5f, true));
+                g.drawText (k.text, pill, juce::Justification::centred, false);
+            }
+
             auto top = r.removeFromTop (r.getHeight() / 2 + 4);
             if (queued)
             {
@@ -241,7 +252,7 @@ public:
             }
             g.setColour (current ? ui::col::text : ui::col::text.withAlpha (0.9f));
             g.setFont (ui::heavy (15.5f));
-            g.drawText (juce::String (ls->song.title), top.withTrimmedBottom (1), juce::Justification::bottomLeft, true);
+            g.drawFittedText (juce::String (ls->song.title), top.withTrimmedBottom (1), juce::Justification::bottomLeft, 1, 0.8f);
 
             g.setColour (ui::col::textDim);
             g.setFont (ui::font (12.5f));
@@ -286,6 +297,18 @@ public:
                 }
     }
 
+    juce::Rectangle<int> keyButton (int row) const
+    {
+        const int right = getWidth() - 8 - (owner.showingLibrary ? 36 : 8);
+        return { right - 42, rowY (row) + (rowH - 28) / 2, 42, 28 };
+    }
+    bool overKey (int row, juce::Point<int> p) const
+    {
+        if (row < 0 || row >= ids.size() || isHead (row) || ! keyButton (row).expanded (3).contains (p)) return false;
+        const auto* ls = owner.library.findSong (ids[row]);
+        return ls != nullptr && ! ls->song.isEmpty();
+    }
+
     juce::Rectangle<int> transitionButton (int row) const
     {
         return { getWidth() - 40, (row + 1) * rowH - 12, 24, 24 };
@@ -301,8 +324,14 @@ public:
         return -1;
     }
 
-    void mouseMove (const juce::MouseEvent& e) override { setHover (rowAt (e.y)); }
-    void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int row = rowAt (e.y);
+        const bool key = overKey (row, e.getPosition());
+        if (key != hoverKey) { hoverKey = key; repaint(); }
+        setHover (row);
+    }
+    void mouseExit (const juce::MouseEvent&) override { hoverKey = false; setHover (-1); }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -323,6 +352,12 @@ public:
             return;
         }
         if (dragRow < 0) return;
+        if (! e.mods.isPopupMenu() && overKey (dragRow, e.getPosition()))
+        {
+            if (owner.onKeyMenu) owner.onKeyMenu (ids[dragRow], localAreaToGlobal (keyButton (dragRow)));
+            dragRow = -1;
+            return;
+        }
         if (e.mods.isPopupMenu())
         {
             owner.showSongMenu (ids[dragRow], ! owner.showingLibrary, dragRow);
@@ -378,6 +413,7 @@ public:
 private:
     void setHover (int r) { if (r != hoverRow) { hoverRow = r; repaint(); } }
     SetlistPanel& owner;
+    bool hoverKey = false;
     int hoverRow = -1, dragRow = -1, dropRow = -1;
     bool dragging = false;
 };
@@ -477,6 +513,32 @@ void SetlistPanel::setCurrent (const juce::String& songId, const juce::String& q
     if (songId == currentId && queued == queuedId) return;
     currentId = songId;
     queuedId = queued;
+    list->repaint();
+}
+
+SetlistPanel::KeyShown SetlistPanel::keyShown (const juce::String& songId, const pbc::Song& s) const
+{
+    KeyShown k;
+    int v = s.activeVersion;
+    juce::String name (s.currentKey());
+    if (const auto* sl = const_cast<Library&> (library).findSetlist (setlistId); sl != nullptr && ! showingLibrary)
+        if (const auto code = sl->keyOf (songId); code.isNotEmpty())
+        {
+            v = pbc::versionForCode (s, code.toStdString());
+            name = juce::String (pbc::keyNameForCode (s, code.toStdString()));
+        }
+    k.original = v == -1;
+    k.ready = v != -2;
+    k.text = songId == preparingId ? juce::String (preparingPercent) + "%" : name.isEmpty() ? juce::String ("Tono") : name + (k.ready ? "" : "!");
+    if (songId == preparingId) k.ready = false;
+    return k;
+}
+
+void SetlistPanel::setPreparing (const juce::String& songId, int percent)
+{
+    if (songId == preparingId && percent == preparingPercent) return;
+    preparingId = songId;
+    preparingPercent = percent;
     list->repaint();
 }
 
@@ -601,10 +663,14 @@ void SetlistPanel::addToSetlist (const juce::String& songId)
     if (auto* sl = library.findSetlist (setlistId))
     {
         if (sl->songIds.contains (songId))
+        {
             sl->songIds.removeString (songId); // the tick toggles it off again
+            sl->keys.erase (songId);
+        }
         else
             sl->songIds.add (songId);
         library.saveSetlist (*sl);
+        library.keepKeys (songId);
         refresh();
     }
     else
@@ -613,7 +679,7 @@ void SetlistPanel::addToSetlist (const juce::String& songId)
 
 void SetlistPanel::askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done)
 {
-    auto* w = new juce::AlertWindow (title, {}, juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new ui::Dialog (title, {}, this);
     w->addTextEditor ("name", initial);
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -681,17 +747,16 @@ void SetlistPanel::showSetlistMenu()
             });
         else if (r == 3 && sl != nullptr)
         {
-            const auto ids = sl->songIds;
+            const auto from = *sl;
             const auto id = self.library.addSetlist (sl->name + " (copia)");
-            if (auto* copy = self.library.findSetlist (id)) { copy->songIds = ids; self.library.saveSetlist (*copy); }
+            if (auto* copy = self.library.findSetlist (id)) { copy->songIds = from.songIds; copy->keys = from.keys; copy->transitions = from.transitions; self.library.saveSetlist (*copy); }
             self.setlistId = id;
             self.refresh();
         }
         else if (r == 5)
         {
             const auto ids = self.emptySetlists();
-            auto opts = juce::MessageBoxOptions().withTitle ("Elimina le scalette vuote")
-                            .withMessage (juce::String (ids.size()) + (ids.size() == 1 ? " scaletta senza canzoni." : " scalette senza canzoni."))
+            auto opts = juce::MessageBoxOptions().withTitle (ids.size() == 1 ? juce::String ("Eliminare la scaletta vuota?") : "Eliminare " + juce::String (ids.size()) + " scalette vuote?")
                             .withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (&self);
             juce::AlertWindow::showAsync (opts, [safe, ids] (int b)
             {
@@ -702,8 +767,8 @@ void SetlistPanel::showSetlistMenu()
         {
             // it can't be undone: its name and how much is in it, unless there is nothing to lose
             if (sl->songIds.isEmpty()) { self.removeSetlists ({ sl->id }); return; }
-            auto opts = juce::MessageBoxOptions().withTitle ("Elimina \"" + sl->name + "\"")
-                            .withMessage (juce::String (sl->songIds.size()) + (sl->songIds.size() == 1 ? " canzone. Resta" : " canzoni. Restano") + " nella libreria.")
+            auto opts = juce::MessageBoxOptions().withTitle ("Eliminare \"" + sl->name + "\"?")
+                            .withMessage ("Le canzoni restano in libreria.")
                             .withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (&self);
             juce::AlertWindow::showAsync (opts, [safe, id = sl->id] (int b)
             {
@@ -727,27 +792,52 @@ void SetlistPanel::showSongMenu (const juce::String& songId, bool inSetlist, int
         m.addItem (5, "Aggiungi / togli dalla scaletta");
     m.addSeparator();
     const auto* chosen = library.findSong (songId);
+    juce::StringArray others;
+    if (chosen != nullptr && ! chosen->song.isEmpty())
+    {
+        juce::PopupMenu with;
+        for (const bool same : { true, false }) // the ones with this title first
+        {
+            for (const auto& o : library.songs())
+                if (o.id != songId && ! o.song.isEmpty() && pbc::sameTitle (o.song.title, chosen->song.title) == same)
+                {
+                    juce::PopupMenu::Item item { juce::String (o.song.title) };
+                    others.add (o.id);
+                    item.itemID = 999 + others.size();
+                    item.shortcutKeyDescription = juce::String (o.song.key);
+                    with.addItem (std::move (item));
+                }
+            if (same && ! others.isEmpty()) with.addSeparator();
+        }
+        m.addSubMenu ("Unisci con", with, ! others.isEmpty());
+    }
     m.addItem (7, "Mostra il file del brano", chosen != nullptr && ! chosen->song.isEmpty());
     m.addItem (6, "Elimina dalla libreria (i file audio restano)");
 
     juce::Component::SafePointer<SetlistPanel> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options(), [safe, songId, row] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options(), [safe, songId, row, others] (int r)
     {
         if (safe == nullptr) return;
         auto& self = *safe;
+        if (r >= 1000)
+        {
+            if (self.onMerge) self.onMerge (songId, others[r - 1000]);
+            return;
+        }
         auto* sl = self.library.findSetlist (self.setlistId);
         switch (r)
         {
             case 1: if (self.onSongChosen) self.onSongChosen (songId); break;
             case 2: if (sl && row > 0) { sl->songIds.move (row, row - 1); self.library.saveSetlist (*sl); } break;
             case 3: if (sl && row + 1 < sl->songIds.size()) { sl->songIds.move (row, row + 1); self.library.saveSetlist (*sl); } break;
-            case 4: if (sl) { sl->songIds.remove (row); self.library.saveSetlist (*sl); } break;
+            case 4: if (sl) { sl->keys.erase (songId); sl->songIds.remove (row); self.library.saveSetlist (*sl); } break;
             case 5: self.addToSetlist (songId); break;
             case 7: if (self.onExport) self.onExport (songId); break;
             case 6:
             {
-                auto opts = juce::MessageBoxOptions().withTitle ("Elimina canzone")
-                                .withMessage ("Eliminare la canzone dalla libreria e da tutte le scalette? I file audio non vengono toccati.")
+                const auto* chosenSong = self.library.findSong (songId);
+                auto opts = juce::MessageBoxOptions().withTitle ("Eliminare \"" + (chosenSong != nullptr ? juce::String (chosenSong->song.title) : juce::String()) + "\"?")
+                                .withMessage ("I file audio restano.")
                                 .withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (&self);
                 juce::AlertWindow::showAsync (opts, [safe, songId] (int b)
                 {

@@ -11,7 +11,7 @@ public:
     explicit SetlistPanel (Library& lib);
     ~SetlistPanel() override;
 
-    static constexpr int preferredWidth = 270;
+    static constexpr int preferredWidth = 300;
 
     void refresh();                                   // library / setlists changed
     void lookAndFeelChanged() override;               // a new skin: colours and type again
@@ -26,6 +26,9 @@ public:
     std::function<void (const juce::String& songId)> onSongRemovedFromLibrary;
     std::function<void()> onSetlistSwitched;
     std::function<void (const juce::String& songId)> onExport; // the song's ".sequenza" file
+    std::function<void (const juce::String& songId, juce::Rectangle<int> screenArea)> onKeyMenu; // the key of a song was pressed
+    std::function<void (const juce::String& songId, const juce::String& otherId)> onMerge;       // the same song, twice in the library
+    void setPreparing (const juce::String& songId, int percent); // a key being made
     void setSort (int s);                              // the library: 0 title, 1 author, 2 album, 3 BPM, 4 key
     int sort() const { return sortBox.getSelectedId() - 1; }
     std::function<void()> onSortChanged;
@@ -49,6 +52,10 @@ private:
     juce::String groupOf (const pbc::Song& s) const;
 
     Library& library;
+    struct KeyShown { juce::String text; bool original = true, ready = true; };
+    KeyShown keyShown (const juce::String& songId, const pbc::Song& s) const; // the one it plays in, in this setlist
+    juce::String preparingId;
+    int preparingPercent = 0;
     juce::String setlistId, currentId, queuedId;
     bool showingLibrary = false;
 

@@ -1,4 +1,5 @@
 #include "Library.h"
+#include "Keys.h"
 #include "Parts.h"
 
 namespace
@@ -360,6 +361,9 @@ void Library::loadAll()
             for (const auto& id : *a)
                 if (findSong (id.toString()) != nullptr)
                     s.songIds.add (id.toString());
+        if (auto* k = v["keys"].getDynamicObject())
+            for (const auto& p : k->getProperties())
+                s.keys[p.name.toString()] = p.value.toString();
         if (auto* t = v["transitions"].getDynamicObject())
             for (const auto& p : t->getProperties())
             {
@@ -455,6 +459,10 @@ void Library::saveSetlist (const Setlist& s)
     juce::Array<juce::var> ids;
     for (const auto& id : s.songIds) ids.add (id);
     set (o, "songs", ids);
+    auto ks = obj();
+    for (const auto& [id, code] : s.keys)
+        if (s.songIds.contains (id)) ks.getDynamicObject()->setProperty (juce::Identifier (id), code);
+    set (o, "keys", ks);
     auto tr = obj();
     for (const auto& [id, t] : s.transitions)
         if (s.songIds.contains (id) && (t.mode != TransitionMode::CueNext || ! t.continuePad))
@@ -466,6 +474,58 @@ void Library::saveSetlist (const Setlist& s)
         }
     set (o, "transitions", tr);
     writeAtomically (setlistFile (s.id), juce::JSON::toString (o, false));
+}
+
+void Library::keepKeys (const juce::String& songId)
+{
+    const auto* ls = findSong (songId);
+    if (ls == nullptr) return;
+    const juce::String now (pbc::keyCode (ls->song, ls->song.activeVersion));
+    for (auto& sl : setlistList)
+        if (sl.songIds.contains (songId) && sl.keyOf (songId).isEmpty())
+        {
+            sl.keys[songId] = now;
+            saveSetlist (sl);
+        }
+}
+
+void Library::setKeyIn (const juce::String& setlistId, const juce::String& songId, const juce::String& code)
+{
+    keepKeys (songId);
+    if (auto* sl = findSetlist (setlistId); sl != nullptr && sl->songIds.contains (songId) && sl->keyOf (songId) != code)
+    {
+        sl->keys[songId] = code;
+        saveSetlist (*sl);
+    }
+}
+
+void Library::replaceSong (const juce::String& gone, const juce::String& now, const std::function<juce::String (const juce::String&)>& newCode)
+{
+    keepKeys (gone);
+    keepKeys (now);
+    for (auto& sl : setlistList)
+    {
+        const int at = sl.songIds.indexOf (gone);
+        if (at < 0) continue;
+        if (sl.songIds.contains (now))
+            sl.songIds.remove (at); // both were there: one row, with the key of the song that stays
+        else
+        {
+            sl.songIds.set (at, now);
+            sl.keys[now] = newCode (sl.keyOf (gone));
+            if (const auto t = sl.transitions.find (gone); t != sl.transitions.end()) sl.transitions[now] = t->second;
+        }
+        sl.keys.erase (gone);
+        sl.transitions.erase (gone);
+        saveSetlist (sl);
+    }
+}
+
+juce::File Library::backUp (const juce::String& songId) const
+{
+    const auto to = root.getChildFile ("Unite").getChildFile (songId + ".json");
+    to.getParentDirectory().createDirectory();
+    return songFile (songId).copyFileTo (to) ? to : juce::File();
 }
 
 void Library::removeSetlist (const juce::String& id)

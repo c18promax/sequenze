@@ -4,6 +4,7 @@
 #include "AudioEngine.h"
 #include "MidiClock.h"
 #include "GuideAnalyzer.h"
+#include "Keys.h"
 #include "SongInfo.h"
 #include <optional>
 #include "RhythmScan.h"
@@ -150,7 +151,8 @@ public:
     // ---- key versions --------------------------------------------------------------------------------
     bool selectKeyVersion (int versionIndex);          // -1 = original; only while stopped
     void addKeyVersionFromFiles();                     // files recorded in another key
-    void startTranspose (int semitones);               // prepared (offline) transposition
+    void startTranspose (int semitones) { transpose (currentSongId, semitones, false); } // prepared (offline) transposition
+    void transpose (const juce::String& songId, int semitones, bool use); // one at a time: the others wait. use: the song plays in it when it is ready
     void deleteGeneratedVersions();
     bool isTransposing() const { return transposer != nullptr; }
     static juce::File transposeCacheFolder();
@@ -286,11 +288,27 @@ private:
     void restoreSnapshot (const juce::String& json);
 
     // transpose button in the header
-    void showKeyMenu();
+    void showKeyMenu (const juce::String& songId, juce::Rectangle<int> screenArea); // any song, also from the lists
+    void chooseKey (const juce::String& songId, int version);
+    void rememberKey (const juce::String& songId, const juce::String& code); // in the setlist on screen
+    void cancelTransposing();
+    void forgetWanted (const juce::String& songId, int semitones);
+    const pbc::Song* songOf (const juce::String& id); // the loaded one is the engine's
+    bool cacheUsedElsewhere (const std::string& folder, const juce::String& songId) const;
+    // one song, its keys inside
+    void askMerge (const juce::String& id, const juce::String& otherId);
+    void mergeSongs (const juce::String& keepId, const juce::String& goneId);
+    void addAsKey (const juce::String& songId, pbc::Song other);
+    juce::String mergeProblem (pbc::MergeProblem p, const pbc::Song& a, const pbc::Song& b) const;
+    pbc::Song songFromFiles (const juce::Array<juce::File>& files, const juce::String& title, double bpm, double firstBarSeconds, const juce::String& key,
+                             std::optional<pbc::TimeSignature> meter, const juce::String& artist, const juce::String& album, const juce::Image& cover);
+    void addNewSong (const pbc::Song& song);
+    struct Waiting { juce::String songId; int semitones; bool use; };
+    std::vector<Waiting> transposeQueue;
+    bool transposeUse = false;
+    int transposeSemitones = 0;
     void updateKeyButton();
     int pendingKeyVersion = -2;        // chosen while playing: applied when stopped (-2 = none)
-    int autoSelectSemitones = 0;       // prepared version to select as soon as it is ready
-    juce::String autoSelectSongId;
     juce::String lastSavedSettings;
 
     struct ModelDownload;
