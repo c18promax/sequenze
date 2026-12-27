@@ -48,40 +48,188 @@ int partFromCue (const std::string& raw, const std::string& nextRaw)
     if (w == "outro") return Outro;
     if (w == "tag") return Tag;
     if (w == "vamp") return Vamp;
-    if (w == "acapella" || w == "acappella" || w == "a-cappella" || w == "a-capella" || (w == "a" && (next == "cappella" || next == "capella")))
+    if (w == "acapella" || w == "acappella" || w == "accapella" || w == "accappella" || w == "a-cappella" || w == "a-capella" || (w == "a" && (next == "cappella" || next == "capella")))
         return Acapella;
     if (w == "rap") return Rap;
     if (w == "exhortation" || w == "exhort" || w == "esortazione") return Exhortation;
     return -1;
 }
 
-std::vector<CueMark> cueMarksFromWords (const std::vector<TimedWord>& words, const TempoMap& tempo)
+std::vector<SpokenPhrase> findPhrases (const float* x, int64_t n, double sr)
+{
+    // level every 10 ms
+    const auto hop = (int64_t) std::max (1.0, sr * 0.01);
+    std::vector<float> level;
+    for (int64_t i = 0; i + hop <= n; i += hop)
+    {
+        double sum = 0.0;
+        for (int64_t k = i; k < i + hop; ++k) sum += (double) x[k] * x[k];
+        level.push_back ((float) std::sqrt (sum / (double) hop));
+    }
+    if (level.empty()) return {};
+
+    // speech: from 26 dB under the voice (the loudest moments, not one single peak), and never the noise floor
+    auto sorted = level;
+    std::sort (sorted.begin(), sorted.end());
+    const float voice = sorted[sorted.size() - 1 - std::min (sorted.size() - 1, std::max<size_t> (10, sorted.size() / 200))];
+    if (voice < 1.0e-4f) return {};
+    const float noise = sorted[sorted.size() / 2];
+    const float on = std::max (voice * 0.05f, std::min (noise * 4.0f, voice * 0.3f));
+
+    // words: runs above the threshold (shorter than 40 ms: a click), a short breath inside a word is still the word
+    struct Run { size_t a, b; };
+    std::vector<Run> words;
+    for (size_t i = 0; i < level.size(); ++i)
+    {
+        if (level[i] < on) continue;
+        if (! words.empty() && i - words.back().b <= 8) words.back().b = i + 1;
+        else words.push_back ({ i, i + 1 });
+    }
+    words.erase (std::remove_if (words.begin(), words.end(), [] (const Run& r) { return r.b - r.a < 4; }), words.end());
+
+    std::vector<SpokenPhrase> out;
+    const double step = (double) hop / sr;
+    for (const auto& w : words)
+    {
+        const double a = (double) w.a * step, b = (double) w.b * step;
+        if (! out.empty() && a - out.back().end < 0.55 && b - out.back().start < 8.0)
+        {
+            out.back().end = b;
+            if (b - a > 0.08) out.back().lastWord = a;
+        }
+        else
+            out.push_back ({ a, b, a });
+    }
+    return out;
+}
+
+namespace
+{
+std::vector<std::string> splitWords (const std::string& text)
+{
+    std::vector<std::string> w;
+    std::string cur;
+    for (char c : text + " ")
+    {
+        const auto u = (unsigned char) c;
+        if (std::isalnum (u) || u >= 0x80 || (c == '-' && ! cur.empty())) cur += c;
+        else if (! cur.empty()) { w.push_back (cur); cur.clear(); }
+    }
+    return w;
+}
+
+// The numbers in a word: "two" -> "2", "2-3-4" and "234" -> "234", "" if it is something else
+std::string numbersIn (const std::string& raw)
+{
+    std::string digits;
+    bool other = false;
+    for (char c : raw)
+    {
+        if (std::isdigit ((unsigned char) c)) digits += c;
+        else other = other || c != '-';
+    }
+    if (! digits.empty()) return other ? std::string() : digits;
+    const auto w = clean (raw);
+    static const char* const names[2][8] = { { "one", "two", "three", "four", "five", "six", "seven", "eight" },
+                                             { "uno", "due", "tre", "quattro", "cinque", "sei", "sette", "otto" } };
+    for (const auto& language : names)
+        for (int n = 0; n < 8; ++n)
+            if (w == language[n]) return std::to_string (n + 1);
+    return {};
+}
+} // namespace
+
+namespace
+{
+int editDistance (const std::string& a, const std::string& b)
+{
+    std::vector<int> row (b.size() + 1);
+    for (size_t j = 0; j <= b.size(); ++j) row[j] = (int) j;
+    for (size_t i = 1; i <= a.size(); ++i)
+    {
+        int diagonal = row[0];
+        row[0] = (int) i;
+        for (size_t j = 1; j <= b.size(); ++j)
+        {
+            const int up = row[j];
+            row[j] = std::min ({ up + 1, row[j - 1] + 1, diagonal + (a[i - 1] == b[j - 1] ? 0 : 1) });
+            diagonal = up;
+        }
+    }
+    return row[b.size()];
+}
+
+// The Italian names come out of the recognition a little bent ("Stova", "Pre-corro"): only long names,
+// and only when nothing was understood exactly
+int partAlmost (const std::string& raw)
+{
+    auto w = clean (raw);
+    w.erase (std::remove (w.begin(), w.end(), '-'), w.end());
+    int best = -1, bestDistance = 100;
+    for (const char* name : { "strofa", "precoro", "ritornello", "strumentale", "interludio", "assolo", "esortazione" })
+    {
+        const std::string n (name);
+        const int d = editDistance (w, n);
+        if (d < bestDistance && w.size() >= 5 && d * 3 <= (int) n.size()) { bestDistance = d; best = partFromCue (n); }
+    }
+    return best;
+}
+} // namespace
+
+int partFromPhrase (const std::string& text, int& counts)
+{
+    const auto w = splitWords (text);
+    counts = 0;
+    int part = -1;
+    char last = 0;
+    for (size_t i = 0; i < w.size(); ++i)
+    {
+        for (char n : numbersIn (w[i]))
+        {
+            if (n == last + 1 || last == 0) ++counts; // one after the other: "two, two, two" is not a count
+            last = n;
+        }
+        const int p = partFromCue (w[i], i + 1 < w.size() ? w[i + 1] : std::string());
+        if (p >= 0 && part < 0) part = p; // the first name said: "pre chorus" is not a chorus
+    }
+    for (size_t i = 0; i < w.size() && part < 0; ++i) part = partAlmost (w[i]);
+    return part;
+}
+
+std::vector<CueMark> cueMarksFromPhrases (const std::vector<SpokenPhrase>& phrases, const std::vector<std::string>& texts, const TempoMap& tempo)
 {
     std::vector<CueMark> marks;
-    for (size_t i = 0; i < words.size(); ++i)
+    const double tolerance = 0.25 / tempo.beatsPerBar(); // a cue just before the bar line belongs to that bar
+    for (size_t i = 0; i < phrases.size() && i < texts.size(); ++i)
     {
-        const int part = partFromCue (words[i].text, i + 1 < words.size() ? words[i + 1].text : std::string());
-        if (part < 0)
+        int counts = 0;
+        const int part = partFromPhrase (texts[i], counts);
+        if (part < 0 && counts < 2) // not a part ("build", "all in")
             continue;
-        // "chorus" right after "pre" was already taken as the pre-chorus
-        if (part == Ritornello && i > 0 && words[i].start - words[i - 1].end < 0.6)
-        {
-            const int prev = partFromCue (words[i - 1].text, words[i].text);
-            if (prev == PreRitornello || prev == PostChorus)
-                continue;
-        }
+        // the part starts on the first bar line after the cue; counted in, after the last number
+        const double from = counts >= 2 ? phrases[i].lastWord : phrases[i].start;
+        const int bar = (int) std::floor (tempo.secondsToBar (from) + tolerance) + 1;
 
-        const double beatsPerBar = tempo.beatsPerBar();
-        const double startBar = tempo.secondsToBar (words[i].start) + 0.25 / beatsPerBar; // a quarter-beat of tolerance
-        const int bar = (int) std::floor (startBar) + 1;
+        if (part < 0 && (marks.empty() || (marks.size() == 1 && marks[0].time < 0.0)))
+        {
+            // the count-in: what it counts into is the intro, unless a name says otherwise
+            if (counts >= 3) marks.assign (1, { bar, Intro, -1.0 });
+            continue;
+        }
+        if (marks.size() == 1 && marks[0].time < 0.0)
+        {
+            if (bar <= marks[0].bar + 1) marks.clear();
+            else marks[0].time = 0.0;
+        }
 
         if (! marks.empty())
         {
             auto& prev = marks.back();
-            if (bar == prev.bar) { prev.part = part; continue; }                 // corrected / repeated cue
-            if (part == prev.part && bar - prev.bar <= 2) continue;             // "chorus... chorus"
+            if (bar <= prev.bar) { if (part >= 0) prev.part = part; continue; } // corrected / repeated cue
+            if (part < 0 && bar - prev.bar <= 1) continue;                      // "Chorus" and then its count, one bar later
+            if (part >= 0 && part == prev.part && bar - prev.bar <= 1) { prev.bar = bar; continue; } // called early, then counted in
         }
-        marks.push_back ({ bar, part, words[i].start });
+        marks.push_back ({ bar, part, phrases[i].start });
     }
     return marks;
 }
@@ -116,8 +264,13 @@ bool applyCueStructure (Song& song, const std::vector<CueMark>& marks)
         return false;
 
     song.sections = secs;
+    int unnamed = 0;
     for (size_t i = 0; i < song.sections.size(); ++i)
-        setSectionPart (song, (int) i, song.sections[i].part);
+        if (! setSectionPart (song, (int) i, song.sections[i].part)) // called, but not understood: a name to choose
+        {
+            song.sections[i].name = "Parte " + std::to_string (++unnamed);
+            song.sections[i].shortName = "?" + std::to_string (unnamed);
+        }
     song.syncArrangements(); // new structure: old arrangements lose their blocks
     return true;
 }

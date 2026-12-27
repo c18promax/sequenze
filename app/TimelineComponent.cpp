@@ -72,6 +72,7 @@ void TimelineComponent::arrangementChanged()
 void TimelineComponent::setEditMode (bool on)
 {
     editMode = on;
+    gridLocked = true;
     arrangementChanged(); // EDIT shows the file order
     addPartButton.setVisible (on);
     tapButton.setVisible (on && ! song().isEmpty());
@@ -707,19 +708,46 @@ void TimelineComponent::paintRuler (juce::Graphics& g, juce::Rectangle<int> clip
 
     if (editMode && ! song().isEmpty())
     {
-        const auto& t = song().tempo;
-        const juce::String dot (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
-        const juce::String hint = juce::String (t.initialBpm(), 2) + " BPM  " + juce::String (t.timeSignature().numerator) + "/"
-                                + juce::String (t.timeSignature().denominator) + dot + "battuta 1 a " + juce::String (t.firstBarSeconds(), 3)
-                                + " s      trascina: sposta" + dot + "frecce: 10 ms" + dot + "Shift: BPM" + dot + "Alt: senza snap";
-        g.setFont (ui::font (10.5f, true));
-        const int w = juce::jmin (getWidth() - headerW - 20, juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), hint) + 16);
-        juce::Rectangle<int> box (getWidth() - w - 8, 3, w, rulerH - 8);
+        auto box = gridBox();
         g.setColour (ui::col::bg.withAlpha (0.85f));
         g.fillRoundedRectangle (box.toFloat(), ui::corner (3.0f));
-        g.setColour (ui::col::warn);
-        g.drawText (hint, box, juce::Justification::centred, true);
+        g.setColour (gridLocked ? ui::col::textDim : ui::col::warn);
+
+        const auto c = box.removeFromLeft (20).toFloat().getCentre().translated (2.0f, 0.0f);
+        g.fillRoundedRectangle (c.x - 4.0f, c.y - 0.5f, 8.0f, 6.0f, ui::corner (1.0f));
+        juce::Path shackle; // open: lifted on one side
+        const float up = gridLocked ? 0.0f : 1.5f;
+        shackle.startNewSubPath (c.x - 2.5f, c.y - 0.5f);
+        shackle.lineTo (c.x - 2.5f, c.y - 2.5f - up);
+        shackle.addCentredArc (c.x, c.y - 2.5f - up, 2.5f, 2.5f, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi);
+        if (gridLocked) shackle.lineTo (c.x + 2.5f, c.y - 0.5f);
+        g.strokePath (shackle, juce::PathStrokeType (1.4f));
+
+        g.setFont (ui::font (10.5f, true));
+        g.drawText (gridText(), box.withTrimmedRight (6), juce::Justification::centredLeft, true);
     }
+}
+
+juce::String TimelineComponent::gridText() const
+{
+    const auto& t = song().tempo;
+    const juce::String dot (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
+    return juce::String (t.initialBpm(), 2) + " BPM  " + juce::String (t.timeSignature().numerator) + "/"
+         + juce::String (t.timeSignature().denominator) + dot + "battuta 1 a " + juce::String (t.firstBarSeconds(), 3) + " s"
+         + (gridLocked ? juce::String() : "      trascina: sposta" + dot + "frecce: 10 ms" + dot + "Shift: BPM" + dot + "Alt: senza snap");
+}
+
+juce::Rectangle<int> TimelineComponent::gridBox() const
+{
+    const int w = juce::jmin (getWidth() - headerW - 20, juce::GlyphArrangement::getStringWidthInt (ui::font (10.5f, true), gridText()) + 30);
+    return { getWidth() - w - 8, 3, w, rulerH - 8 };
+}
+
+void TimelineComponent::setGridLocked (bool locked)
+{
+    if (gridLocked == locked) return;
+    gridLocked = locked;
+    repaint();
 }
 
 void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
@@ -878,7 +906,12 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
     }
 
     const bool inSectionLane = pos.y >= rulerH && pos.y < rulerH + sectionH;
-    if (editMode && pos.y < rulerH && ! engine.isPlaying() && ! song().isEmpty())
+    if (editMode && ! song().isEmpty() && gridBox().expanded (0, 3).contains (pos))
+    {
+        setGridLocked (! gridLocked);
+        return;
+    }
+    if (editMode && ! gridLocked && pos.y < rulerH && ! engine.isPlaying() && ! song().isEmpty())
     {
         gridAtDown = song().tempo;
         grabBar = xToBar (pos.x);
@@ -993,11 +1026,18 @@ void TimelineComponent::showRulerMenu (int x, bool free)
         before = before || sc.startBar < 0;
 
     juce::PopupMenu m;
+    if (editMode)
+    {
+        m.addItem (3, "Griglia bloccata", true, gridLocked);
+        m.addSeparator();
+    }
     m.addItem (1, "Battuta 1 qui");
     m.addItem (2, "Togli le parti prima della battuta 1", before);
     juce::Component::SafePointer<TimelineComponent> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options(), [safe, at] (int r)
     {
+        if (safe != nullptr && r == 3)
+            safe->setGridLocked (! safe->gridLocked);
         if (safe == nullptr || (r != 1 && r != 2) || safe->engine.isPlaying())
             return;
         auto& s = safe->engine.songForEditing();
@@ -1013,10 +1053,12 @@ void TimelineComponent::showRulerMenu (int x, bool free)
     });
 }
 
-void TimelineComponent::nudgeGrid (double seconds)
+bool TimelineComponent::nudgeGrid (double seconds)
 {
     if (song().isEmpty()) // while it plays too: moved by ear against the click
-        return;
+        return true;
+    if (gridLocked)
+        return false;
     auto& tempo = engine.songForEditing().tempo;
     tempo.setFirstBarSeconds (tempo.firstBarSeconds() + seconds);
     engine.songForEditing().fitSectionsToAudio();
@@ -1024,13 +1066,15 @@ void TimelineComponent::nudgeGrid (double seconds)
     repaint();
     if (onGridChanged)
         onGridChanged();
+    return true;
 }
 
 void TimelineComponent::mouseDrag (const juce::MouseEvent& e)
 {
     if (gridDrag != GridDrag::None)
     {
-        applyGridDrag (e);
+        if (e.mouseWasDraggedSinceMouseDown()) // a click with a trembling hand moves nothing
+            applyGridDrag (e);
         return;
     }
     if (dragIndex >= 0)
@@ -1074,8 +1118,9 @@ void TimelineComponent::mouseDoubleClick (const juce::MouseEvent& e)
 void TimelineComponent::mouseMove (const juce::MouseEvent& e)
 {
     const bool overHandle = editMode && e.x >= headerW && e.y >= rulerH && e.y < rulerH + sectionH && boundaryNear (e.x) >= 0;
-    const bool overRuler = editMode && e.x >= headerW && e.y < rulerH;
-    setMouseCursor (overHandle ? juce::MouseCursor::LeftRightResizeCursor
+    const bool overRuler = editMode && ! gridLocked && e.x >= headerW && e.y < rulerH;
+    const bool overLock = editMode && ! song().isEmpty() && gridBox().expanded (0, 3).contains (e.getPosition());
+    setMouseCursor (overLock ? juce::MouseCursor::PointingHandCursor : overHandle ? juce::MouseCursor::LeftRightResizeCursor
                                : overRuler ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
 }
 

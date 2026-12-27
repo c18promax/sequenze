@@ -461,6 +461,7 @@ int main (int argc, char** argv)
                 std::printf ("      %.3f BPM, bar line off by %.1f ms, bar 1 at %.3f\n", mc->engine.getSong().tempo.initialBpm(), off() * 1000.0, mc->engine.getSong().tempo.firstBarSeconds());
                 check (mc->engine.isPlaying() && std::abs (mc->engine.getSong().tempo.initialBpm() - bpm) < 0.01 && std::abs (off()) < 0.005, "the grid is on the music, still playing");
                 const double was = mc->engine.getSong().tempo.firstBarSeconds();
+                check (! mc->timeline.isGridLocked(), "after the taps the grid is open for the arrows");
                 mc->timeline.nudgeGrid (0.010);
                 pump (200);
                 check (std::abs (mc->engine.getSong().tempo.firstBarSeconds() - was - 0.010) < 1e-9 && mc->engine.isPlaying(), "the arrows move it while it plays");
@@ -468,6 +469,38 @@ int main (int argc, char** argv)
                 for (int i = 0; i < 4; ++i) mc->timeline.zoomBy (1.4, 200.0);
                 mc->togglePlay();
                 pump (300);
+                {
+                    // the padlock: closed, the ruler moves the playhead and nothing else
+                    auto& tl = mc->timeline;
+                    auto mouse = [&] (juce::Point<int> from, juce::Point<int> to)
+                    {
+                        const auto now = juce::Time::getCurrentTime();
+                        auto ev = [&] (juce::Point<int> at, bool moved) { return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys::leftButtonModifier,
+                                                                                                    0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tl, &tl, now, from.toFloat(), now, 1, moved); };
+                        tl.mouseDown (ev (from, false)); tl.mouseDrag (ev (to, from != to)); tl.mouseUp (ev (to, from != to));
+                    };
+                    auto first1 = [&] { return mc->engine.getSong().tempo.firstBarSeconds(); };
+                    tl.setGridLocked (true);
+                    const double had = first1();
+                    const auto pos = mc->engine.positionSeconds();
+                    mouse ({ 300, 8 }, { 420, 8 });
+                    check (std::abs (first1() - had) < 1e-9 && ! tl.nudgeGrid (0.010) && std::abs (first1() - had) < 1e-9, "locked: dragging the ruler and the arrows leave the grid alone");
+                    check (std::abs (mc->engine.positionSeconds() - pos) > 0.01, "locked: the ruler moves the playhead");
+                    pump (100);
+                    shot (*mc, pics.getChildFile ("griglia-chiusa.png"));
+                    mouse (tl.gridBox().getCentre(), tl.gridBox().getCentre());
+                    check (! tl.isGridLocked(), "a click on the padlock opens it");
+                    mouse ({ 300, 8 }, { 300, 8 });
+                    check (std::abs (first1() - had) < 1e-9, "open: a click alone moves nothing");
+                    mouse ({ 300, 8 }, { 420, 8 });
+                    check (std::abs (first1() - had) > 0.05, "open: dragging moves it");
+                    mc->engine.songForEditing().tempo.setFirstBarSeconds (had);
+                    mc->engine.songForEditing().fitSectionsToAudio();
+                    mc->engine.notifyStructureChanged();
+                    shot (*mc, pics.getChildFile ("griglia-aperta.png"));
+                    tl.setEditMode (true);
+                    check (tl.isGridLocked(), "locked again when Edit is opened");
+                }
                 for (int k = 0; k < ui::skinCount; ++k) { mc->setSkin (k); pump (300); shot (*mc, pics.getChildFile ("sei-edit-" + juce::String (k) + ".png")); }
                 mc->timeline.setEditMode (false);
                 pump (200);

@@ -235,6 +235,12 @@ if(PBC_BUILD_APP AND PBC_BUILD_BENCH)
     pbc_dev_target(pbc_ui_bench tests/ui_bench.cpp app/SettingsView.cpp) # includes MainComponent.cpp
 endif()
 if(PBC_BUILD_APP AND PBC_BUILD_BENCH AND PBC_WITH_WHISPER)
+    juce_add_console_app(pbc_guide_test PRODUCT_NAME "pbc_guide_test") # the parts found in a guide track
+    target_sources(pbc_guide_test PRIVATE tests/guide_test.cpp app/GuideAnalyzer.cpp app/Library.cpp)
+    target_include_directories(pbc_guide_test PRIVATE app)
+    target_compile_definitions(pbc_guide_test PRIVATE PBC_HAS_WHISPER=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
+        JUCE_APPLICATION_NAME_STRING="Sequenze" JUCE_APPLICATION_VERSION_STRING="dev")
+    target_link_libraries(pbc_guide_test PRIVATE pbc_core whisper juce::juce_audio_formats juce::juce_events)
     add_executable(pbc_voice_test tests/voice_test.cpp app/VoiceRecognizer.cpp) # accuracy on recorded phrases
     target_include_directories(pbc_voice_test PRIVATE app)
     target_compile_definitions(pbc_voice_test PRIVATE PBC_HAS_WHISPER=1)

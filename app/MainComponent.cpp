@@ -777,6 +777,7 @@ void MainComponent::updateTaps()
     engine.notifyStructureChanged();
     timeline.songChanged();
     sectionBar.songChanged();
+    timeline.setGridLocked (false); // the arrows are the next thing to use
     transientStatus = "Griglia: " + juce::String (g.bpm, std::abs (g.bpm - std::round (g.bpm)) < 0.005 ? 0 : 1) + " BPM"
                     + (g.refined ? juce::String() : juce::String ("  (ritocca con le frecce)"));
     syncCurrentSong();
@@ -940,7 +941,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     {
         // nudge the grid: 10 ms, 1 ms with shift
         const double step = k.getModifiers().isShiftDown() ? 0.001 : 0.010;
-        timeline.nudgeGrid (k.getKeyCode() == juce::KeyPress::rightKey ? step : -step);
+        if (! timeline.nudgeGrid (k.getKeyCode() == juce::KeyPress::rightKey ? step : -step))
+            transientStatus = "Griglia bloccata: apri il lucchetto in alto a destra";
         return true;
     }
 
@@ -1742,6 +1744,7 @@ void MainComponent::loadSongById (const juce::String& id)
     taps.clear();
     engine.setClickHeld (false);
     giveHitsToTimeline();
+    timeline.setGridLocked (true);
     if (timeline.isEditMode()) scanRhythm();
     resetUndo();
     updateWelcome();
@@ -2065,9 +2068,11 @@ juce::String MainComponent::applyAnalysisToSong (pbc::Song& song, const GuideAna
     {
         if (r.transcribed)
         {
-            const auto marks = pbc::cueMarksFromWords (r.words, song.tempo);
+            const auto marks = pbc::cueMarksFromPhrases (r.phrases, r.texts, song.tempo);
             structured = pbc::applyCueStructure (song, marks);
+            const auto unnamed = std::count_if (marks.begin(), marks.end(), [] (const pbc::CueMark& m) { return m.part < 0; });
             msg.add (structured ? "struttura dalla guida: " + juce::String ((int) song.sections.size()) + " parti"
+                                      + (unnamed > 0 ? " (" + juce::String ((int) unnamed) + " da nominare)" : juce::String())
                                 : juce::String ("nessuna parte riconosciuta nella guida"));
         }
         if (! structured)

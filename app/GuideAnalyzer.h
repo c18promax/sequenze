@@ -7,8 +7,9 @@
 
 // Background analysis of a newly imported multitrack:
 //  1. the click track gives the grid (tempo, tempo changes, bar 1)
-//  2. the guide track is transcribed (whisper.cpp, offline) and its cues ("Verse", "Chorus"...)
-//     become the structure. Everything stays editable afterwards.
+//  2. the spoken cues of the guide track are found by their level (exact times), then each one is
+//     recognised on its own (whisper.cpp, offline): "Verse", "Chorus"... become the structure.
+//     Everything stays editable afterwards.
 class GuideAnalyzer : public juce::Thread
 {
 public:
@@ -20,7 +21,8 @@ public:
         pbc::TempoMap tempo;                 // from the grid
         std::vector<double> onsets;          // click times, for snapping
         bool transcribed = false;
-        std::vector<pbc::TimedWord> words;
+        std::vector<pbc::SpokenPhrase> phrases;
+        std::vector<std::string> texts;      // what each phrase says
         juce::String note;                   // why something was skipped
     };
     using Done = std::function<void (Result)>;
@@ -40,9 +42,9 @@ public:
     static juce::String modelUrl();
     static constexpr int modelSizeMB = 57;
 
-    // whisper on 16 kHz mono; returns words with times (seconds)
+    // whisper on each phrase of the guide (16 kHz mono)
     static bool transcribe (const juce::File& model, const std::vector<float>& mono16k, const juce::String& language,
-                            std::vector<pbc::TimedWord>& words, juce::String& error,
+                            const std::vector<pbc::SpokenPhrase>& phrases, std::vector<std::string>& texts, juce::String& error,
                             std::function<bool (float)> progress);
 
 private:
