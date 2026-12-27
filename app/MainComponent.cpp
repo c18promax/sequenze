@@ -331,14 +331,27 @@ void MainComponent::resizedBoard()
     padMoreButton.setBounds (padButton.getBounds().getCentreX() + (small ? 13 : 12), padButton.getY() - 4, 24, 24);
     padMoreButton.toFront (false);
     const bool hidden = settings.timelineHidden || welcome != nullptr;
-    followButton.setBounds (32, by - 18, 92, 36);
-    zoomOutButton.setBounds (132, by - 18, 36, 36);
-    zoomInButton.setBounds (176, by - 18, 36, 36);
-    fitButton.setBounds (220, by - 18, 68, 36);
     for (auto* b : { &fitButton, &zoomInButton, &zoomOutButton, &followButton }) b->setVisible (! hidden);
     timelineButton.setIcon (hidden ? ui::IconButton::Icon::TriRight : ui::IconButton::Icon::TriDown);
     boardFooter = { 0, H - bottomH, W, bottomH };
-    boardStatus = { x0 + 16, by - 10, keyButton.getX() - 16 - x0 - 16, 20 };
+    // the timeline's own buttons: at the bottom right of its card; in a low window in the bottom row, so no lane is lost
+    auto placeTools = [&] (juce::Rectangle<int> t)
+    {
+        const int zh = t.getHeight();
+        fitButton.setBounds (t.removeFromRight (68));
+        for (const auto& [b, bw] : { std::pair<ui::IconButton*, int> { &zoomInButton, zh }, { &zoomOutButton, zh }, { &followButton, 76 } })
+        {
+            t.removeFromRight (8);
+            b->setBounds (t.removeFromRight (bw));
+        }
+    };
+    int statusEnd = keyButton.getX() - 16;
+    if (small && ! hidden)
+    {
+        placeTools ({ statusEnd - 260, by - 15, 252, 30 });
+        statusEnd = followButton.getX() - 16;
+    }
+    boardStatus = { 32, by - 10, statusEnd - 32, 20 };
 
     const juce::Rectangle<int> left (16, top, leftW, H - bottomH - top);
     setlistPanel.setBounds (left);
@@ -370,7 +383,9 @@ void MainComponent::resizedBoard()
             parts = area;
             auto in = parts.withTrimmedLeft (16).withTrimmedRight (16).withTrimmedTop (2);
             sectionBar.setBounds (in.removeFromTop (small ? 70 : 78));
-            timeline.setBounds (in.withTrimmedRight (8).withTrimmedBottom (6));
+            if (small) in.removeFromBottom (6);
+            else placeTools (in.removeFromBottom (50).withTrimmedRight (8).withTrimmedBottom (12).removeFromBottom (30));
+            timeline.setBounds (in.withTrimmedRight (8));
         }
         mixer.setBounds (mix.withTrimmedLeft (10).withTrimmedRight (16).withTrimmedBottom (2));
         boardCards.push_back (parts);
@@ -1463,6 +1478,8 @@ void MainComponent::showMenu()
    #else
     const juce::KeyPress full (juce::KeyPress::F11Key);
    #endif
+    if (! coveringScreen && isScreenFilled != nullptr)
+        m.addItem (item (53, isScreenFilled() ? "Finestra piccola" : "Finestra grande", true));
     m.addItem (item (52, coveringScreen ? "Esci da tutto schermo" : "Tutto schermo", onFullScreen != nullptr, keys (full)));
     m.addItem (item (4, "Impostazioni...", true, keys (juce::KeyPress (',', cmd, 0))));
 
@@ -1480,6 +1497,7 @@ void MainComponent::showMenu()
             case 30: self.undo(); break;
             case 31: self.redo(); break;
             case 51: self.chooseRelinkFolder(); break;
+            case 53: if (self.onFillScreen) self.onFillScreen(); break;
             case 52: if (self.onFullScreen) self.onFullScreen(); break;
             default: break;
         }

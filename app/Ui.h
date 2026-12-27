@@ -194,6 +194,15 @@ inline juce::Font px (float size, int weight = 500)
                     : weight >= 600 ? (h ? fonts::hankenSemiBold() : fonts::interSemiBold()) : (h ? fonts::hankenMedium() : fonts::interMedium());
     return juce::Font (juce::FontOptions (face).withPointHeight (size));
 }
+// A text too long for its place is written smaller (never squeezed), on the same middle line; only below `least` it is cut
+inline void drawShrunk (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r, float size, int weight, juce::Justification j, float least)
+{
+    auto f = px (size, weight);
+    if (const float w = juce::GlyphArrangement::getStringWidth (f, text); w > r.getWidth() - 1.0f && w > 0.0f)
+        f = px (juce::jmax (least, std::floor (size * (r.getWidth() - 1.0f) / w * 4.0f) / 4.0f), weight);
+    g.setFont (f);
+    g.drawText (text, r, j, true);
+}
 // Hanken Grotesk is a little smaller than Inter at the same size: one pixel more in buttons and labels, and they look the same
 inline float even (float size) { return currentSkin == Skin::Orologio ? size + 1.0f : size; }
 inline juce::Colour ink() { return currentSkin == Skin::Orologio ? juce::Colour (0xff000000) : juce::Colour (0xff0d1a14); } // on the accent

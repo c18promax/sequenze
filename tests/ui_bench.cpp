@@ -240,6 +240,8 @@ int main (int argc, char** argv)
                 }
             }
             const auto id = mc->addToLibrary (one);
+            plain ("No One Like The Lord", "E", 72, 500);
+            { auto l = mc->library.songs().back(); juce::Image c (juce::Image::RGB, 200, 200, true); { juce::Graphics gg (c); gg.fillAll (juce::Colours::orange.darker()); } if (juce::SystemStats::getEnvironmentVariable ("COVER", "") == "1") { l.song.cover = songinfo::saveCover (mc->library, c); mc->library.updateSong (l.id, l.song); } }
             plain ("Holy Forever", "F", 72, 323);
             plain ("Gratitude", "B", 78, 545);
             plain ("Raise a Hallelujah", "Db", 82.0021, 467);

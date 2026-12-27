@@ -939,8 +939,8 @@ void TimelineComponent::paintBoard (juce::Graphics& g, juce::Rectangle<int> clip
             const auto row = juce::Rectangle<int> (0, top + i * laneH, headerW - 6, laneH);
             const bool audible = loops ? ! engine.isLoopMuted (i) : engine.isStemAudible (i);
             g.setColour (! loops && engine.isStemMissing (i) ? ui::col::hot : ui::col::textDim.withMultipliedAlpha (audible ? 1.0f : 0.5f));
-            g.setFont (ui::px (laneH >= 14 ? 11.0f : 9.5f, 600));
-            g.drawText (loops ? engine.loopLaneName (i) : engine.stemName (i), loops && laneH >= 30 ? row.withTrimmedBottom (laneH / 2 - 2) : row, loops && laneH >= 30 ? juce::Justification::bottomLeft : juce::Justification::centredLeft, true);
+            ui::drawShrunk (g, loops ? engine.loopLaneName (i) : engine.stemName (i), (loops && laneH >= 30 ? row.withTrimmedBottom (laneH / 2 - 2) : row).toFloat(), laneH >= 14 ? 11.0f : 9.5f, 600,
+                            loops && laneH >= 30 ? juce::Justification::bottomLeft : juce::Justification::centredLeft, 8.5f);
             if (loops && laneH >= 30)
             {
                 g.setFont (ui::px (10.0f, 500));

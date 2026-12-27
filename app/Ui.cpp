@@ -59,7 +59,7 @@ void IconButton::paintBoard (juce::Graphics& g)
             g.setColour ((down ? col::raised.brighter (0.1f) : hover ? col::raised : col::panelHi).withMultipliedAlpha (dim));
             g.fillRoundedRectangle (r, rad);
         }
-        g.setColour (col::line.withMultipliedAlpha (dim));
+        g.setColour (col::text.withAlpha (0.16f * dim)); // see-through: a solid grey turns yellowish over the blue glow
         g.drawRoundedRectangle (r.reduced (1.0f), rad - 1.0f, 2.0f);
     }
     g.setColour (inkNow.withMultipliedAlpha (dim));
@@ -83,7 +83,7 @@ void IconButton::paintBoard (juce::Graphics& g)
     if (icon == Icon::None)
     {
         if (alignLeft) g.drawText (text, r.reduced (bare ? 0.0f : 12.0f, 0.0f), juce::Justification::centredLeft, true);
-        else g.drawFittedText (text, getLocalBounds().reduced (3, 0), juce::Justification::centred, 1, 0.75f);
+        else drawShrunk (g, text, r.reduced (4.0f, 0.0f), fontSize, bare ? 600 : 700, juce::Justification::centred, 9.0f);
         return;
     }
     const float t = text.isEmpty() ? juce::jmax (3.5f, rad * 0.32f) : 4.0f, gapW = 5.0f;

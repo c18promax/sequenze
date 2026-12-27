@@ -473,15 +473,22 @@ private:
     {
         explicit LookPage (MainComponent& o) : Page (o)
         {
-            row ("Skin", skin);
-            skin.setSelected (owner.settings.skin);
-            skin.onChange = [this] (int i)
+            for (int k = 0; k < ui::skinCount; ++k) skin.addItem (ui::skinName ((ui::Skin) k), k + 1);
+            skin.setSelectedId (owner.settings.skin + 1, juce::dontSendNotification);
+            skin.onChange = [this]
             {
-                owner.settings.skin = i;
-                owner.saveAppSettings();
-                owner.setSkin (i);
-                restyle();
+                // after the list has closed: it is drawn with the skin too
+                juce::Component::SafePointer<LookPage> safe (this);
+                juce::MessageManager::callAsync ([safe, i = skin.getSelectedId() - 1]
+                {
+                    if (safe == nullptr || i < 0) return;
+                    safe->owner.settings.skin = i;
+                    safe->owner.saveAppSettings();
+                    safe->owner.setSkin (i);
+                    safe->restyle();
+                });
             };
+            row ("Skin", skin, 160);
             for (int z : MainComponent::zoomSteps())
                 if (MainComponent::zoomFits (z)) // only what fits this screen
                     zoom.addItem (juce::String (z) + "%", z);
@@ -497,15 +504,8 @@ private:
             bold.onChange = [this] (bool on) { owner.setBoldText (on); owner.saveAppSettings(); restyle(); };
             row ("Testi in grassetto", bold);
         }
-        static juce::StringArray names()
-        {
-            juce::StringArray a;
-            for (int k = 0; k < ui::skinCount; ++k) a.add (ui::skinName ((ui::Skin) k));
-            return a;
-        }
         void restyle() { if (auto* top = getTopLevelComponent()) { top->sendLookAndFeelChange(); top->repaint(); } }
-        ui::Segmented skin { names() };
-        juce::ComboBox zoom;
+        juce::ComboBox skin, zoom;
         ui::Switch bold;
     };
 

@@ -57,10 +57,19 @@ private:
             mc->onFullScreen = [this] { coverScreen (! covering); };
             mc->onLookChanged = [this] { updateIcon(); if (covering) { fullscreen::refit (*this); updateNotch(); } };
             updateIcon();
-            fullscreen::attach (*this, mc->onFullScreen);
+            mc->onFillScreen = [this] { fullscreen::fill (*this, ! fullscreen::isFilled (*this)); };
+            mc->isScreenFilled = [this] { return fullscreen::isFilled (*this); };
+            fullscreen::attach (*this, [this] { greenButton(); });
            #if PBC_SELFTEST
             selfTest();
            #endif
+        }
+
+        // two steps: first as big as it can be with menu bar and Dock in sight, then the whole screen
+        void greenButton()
+        {
+            if (! covering && ! fullscreen::isFilled (*this)) fullscreen::fill (*this, true);
+            else coverScreen (! covering);
         }
 
         void coverScreen (bool on)
@@ -117,12 +126,14 @@ private:
             auto skin = [this] (int s) { auto* mc = dynamic_cast<MainComponent*> (getContentComponent()); mc->setSkin (s); };
             const std::vector<std::pair<int, std::function<void()>>> steps {
                 { 3000, [=] { skin (3); } }, { 4000, [=] { say ("1-finestra"); } },
-                { 5000, [=, this] { coverScreen (true); } }, { 7000, [=] { say ("2-tutto-schermo"); } },
-                { 8000, [=, this] { testNotch = 38.0f; skin (2); } }, { 9500, [=] { say ("3-skin-vecchia-notch"); } },
-                { 10000, [=] { skin (4); } }, { 11500, [=] { say ("4-orologio"); } },
-                { 12000, [=, this] { coverScreen (false); } }, { 14000, [=] { say ("5-tornata"); } },
-                { 15000, [=, this] { coverScreen (true); } }, { 17000, [=] { say ("6-di-nuovo"); } },
-                { 18000, [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); } } };
+                { 5000, [=, this] { greenButton(); } }, { 6500, [=] { say ("2-riempita"); } },
+                { 7000, [=, this] { greenButton(); } }, { 9000, [=] { say ("3-tutto-schermo"); } },
+                { 9500, [=, this] { testNotch = 38.0f; skin (2); } }, { 11000, [=] { say ("4-skin-vecchia-notch"); } },
+                { 11500, [=, this] { skin (4); coverScreen (false); } }, { 13500, [=] { say ("5-tornata-riempita"); } },
+                { 14000, [=, this] { fullscreen::fill (*this, false); } }, { 15500, [=] { say ("6-finestra-di-prima"); } },
+                { 16000, [=, this] { coverScreen (true); } }, { 18000, [=] { say ("7-dal-menu"); } },
+                { 18500, [=, this] { coverScreen (false); } }, { 20500, [=] { say ("8-finestra-di-prima"); } },
+                { 21000, [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); } } };
             for (const auto& [ms, f] : steps) juce::Timer::callAfterDelay (ms, f);
         }
        #endif
