@@ -286,7 +286,10 @@ void TimelineComponent::updateLoopButton()
     {
         const int laneH = juce::jmax (0, laneHeight());
         const int y = juce::jmin (getHeight() - 34, lanesTop() + laneH * engine.numLoopLanes() + 8);
-        addLoopButton.setBounds (10, y, headerW - 20, 26);
+        if (getHeight() < lanesTop() + 42) // folded: no room below, so next to "+ Parte" (an empty song has no Tap there)
+            addLoopButton.setBounds (4, rulerH + 5, 50, sectionH - 10);
+        else
+            addLoopButton.setBounds (10, y, headerW - 20, 26);
     }
 }
 

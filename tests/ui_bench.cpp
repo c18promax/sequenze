@@ -394,6 +394,30 @@ int main (int argc, char** argv)
                     mc->askNewSong (fs);
                     pump (400);
                     if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("nuovo.png")); modal()->exitModalState (0); }
+                    {
+                        const auto was = mc->currentSongId;
+                        pbc::Song e;
+                        e.title = "Vuota piegata"; e.analysed = true; e.generatedGuide = true;
+                        const auto id = mc->library.addSong (e);
+                        mc->loadSongById (id);
+                        pump (200);
+                        const bool hid = mc->settings.timelineHidden;
+                        mc->timeline.setEditMode (true);
+                        for (bool folded : { true, false })
+                        {
+                            mc->setTimelineHidden (folded);
+                            pump (150);
+                            auto& t = mc->timeline;
+                            check (t.addLoopButton.isVisible() && t.addPartButton.isVisible() && ! t.addLoopButton.getBounds().intersects (t.addPartButton.getBounds()), "+ Loop and + Parte apart");
+                            if (folded) shot (t, pics.getChildFile ("piegata.png"));
+                        }
+                        mc->timeline.setEditMode (false);
+                        mc->setTimelineHidden (hid);
+                        mc->loadSongById (was);
+                        pump (200);
+                        mc->library.removeSong (id);
+                        mc->setlistPanel.refresh();
+                    }
                     pump (200);
                     showSongWindow (*mc);
                     pump (500);

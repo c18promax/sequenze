@@ -1465,7 +1465,7 @@ void MainComponent::offerSidecar (const juce::File& f, const juce::Array<juce::F
                        .withIconType (juce::MessageBoxIconType::NoIcon)
                        .withTitle (juce::String::fromUTF8 (song->title.c_str()))
                        .withMessage ("Questo multitraccia ha gia' il suo lavoro salvato:\n" + juce::String ((int) song->sections.size()) + " parti, "
-                                     + juce::String ((int) song->arrangements.size()) + " arrangiamenti, " + juce::String (song->tempo.initialBpm(), 0) + " BPM.\n"
+                                     + juce::String ((int) song->arrangements.size()) + " arrangiamenti, " + juce::String (juce::roundToInt (song->tempo.initialBpm())) + " BPM.\n"
                                      + f.getLastModificationTime().formatted ("%d/%m/%Y %H:%M"))
                        .withButton ("Usa").withButton ("Da capo").withButton ("Annulla")
                        .withAssociatedComponent (this);
