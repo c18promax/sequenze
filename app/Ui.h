@@ -707,7 +707,8 @@ public:
             }
             g.setColour (i == selected ? col::accent : col::textDim);
             g.setFont (font (13.0f, i == selected));
-            g.drawText (items[i], r, juce::Justification::centred, true);
+            if (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), items[i]) > r.getWidth() - 6.0f) g.drawFittedText (items[i], r.reduced (3.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.75f);
+            else g.drawText (items[i], r, juce::Justification::centred, true);
         }
     }
     void mouseUp (const juce::MouseEvent& e) override

@@ -399,7 +399,7 @@ int main (int argc, char** argv)
                 {
                     showSettingsWindow (*mc, (SettingsPage) p);
                     pump (300);
-                    if (modal() != nullptr) modal()->exitModalState (0);
+                    if (modal() != nullptr) { if (k >= 3) shot (*modal(), pics.getChildFile ("impostazioni-" + juce::String (k) + "-" + juce::String (p) + ".png")); modal()->exitModalState (0); }
                     pump (200);
                 }
             }

@@ -228,7 +228,7 @@ private:
             title ("Mixer");
             row ("Una uscita mono per traccia", mono);
             row ("Fino all'uscita", lastOut, 200);
-            note ("Vale per tutti i multitraccia. Le uscite cambiate a mano nel mixer restano.");
+            note ("Vale per tutti i multitraccia. Le uscite cambiate a mano nel mixer restano.", ui::board() ? 2 : 1);
             row ("Uscite sempre visibili", routing);
             note ("Con piu' di due uscite si vedono da sole.");
             title ("Controllo");
