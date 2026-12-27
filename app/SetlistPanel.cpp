@@ -253,7 +253,8 @@ public:
             g.setColour (ui::col::textFaint);
             g.setFont (ui::font (13.0f));
             g.drawFittedText (owner.showingLibrary ? "Nessuna canzone.\nTrascina qui una cartella di tracce."
-                                                   : "Scaletta vuota.\nAggiungi canzoni dalla Libreria.",
+                                                   : owner.library.setlists().empty() ? "Nessuna scaletta.\nCreane una dal menu in alto."
+                                                                                       : "Scaletta vuota.\nAggiungi canzoni dalla Libreria.",
                               getLocalBounds().reduced (20, 16).withHeight (60), juce::Justification::centredTop, 3);
         }
 
@@ -435,8 +436,7 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
         if (onSortChanged) onSortChanged();
     };
     search.onTextChange = [this] { list->update(); };
-
-    refresh();
+    // (the library is not read yet: refresh() comes after it)
 }
 
 SetlistPanel::~SetlistPanel() = default;
@@ -460,6 +460,8 @@ void SetlistPanel::refresh()
     }
     setlistBox.setTextWhenNothingSelected ("Nessuna scaletta");
     setlistBox.setEnabled (! library.setlists().empty());
+    if (library.setlists().empty() && ! showingLibrary)
+        libraryTab.onClick(); // the songs are there
     list->update();
 }
 

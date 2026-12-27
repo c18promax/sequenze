@@ -451,6 +451,7 @@ int main (int argc, char** argv)
                         l.findSetlist (one)->songIds.add (l.addSong (so));
                         for (int i = 0; i < 4; ++i) l.addSetlist ("Scaletta");
                         SetlistPanel p (l);
+                        p.refresh();
                         p.setSize (270, 500);
                         mc->addAndMakeVisible (p);
                         p.toFront (false);
