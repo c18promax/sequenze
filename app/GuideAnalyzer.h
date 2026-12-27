@@ -17,6 +17,7 @@ public:
         juce::String songId;
         bool gridOk = false;
         pbc::GridResult grid;
+        pbc::TempoMap tempo;                 // from the grid
         std::vector<double> onsets;          // click times, for snapping
         bool transcribed = false;
         std::vector<pbc::TimedWord> words;
@@ -28,6 +29,7 @@ public:
                    juce::String language, Done onDone);
     ~GuideAnalyzer() override;
 
+    void setMeter (pbc::TimeSignature ts, double chartBpm) { meterKnown = true; meter = ts; bpm = chartBpm; } // before starting
     void run() override;
     float progress() const { return progressValue.load(); }
     juce::String stage() const { const juce::ScopedLock l (lock); return stageText; }
@@ -50,6 +52,9 @@ private:
     juce::File click, guide, model;
     juce::String lang;
     Done done;
+    bool meterKnown = false;
+    pbc::TimeSignature meter;
+    double bpm = 0.0;
     std::atomic<float> progressValue { 0.0f };
     juce::CriticalSection lock;
     juce::String stageText;

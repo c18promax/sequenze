@@ -670,6 +670,27 @@ static void testGridDetect()
         // the beat after the silent break still lands on the grid
         CHECK (near (t.beatToSeconds (110.0), c.beatTimes[110], 0.003));
     }
+    // the time signature given at import, 78 in 6/8: a bar lasts 3 quarters whatever the click plays
+    for (auto [clicks, chart] : { std::pair<int, double> { 6, 78.0 }, { 6, 0.0 }, { 2, 78.0 }, { 2, 0.0 }, { 3, 78.0 } })
+    {
+        SynthClick c; c.build (60.0, 1.2, 78.0 * clicks / 3.0, clicks);
+        TempoMap t;
+        const auto g = fitGridInMeter (detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr), { 6, 8 }, chart, t);
+        CHECK (g.ok && near (t.initialBpm(), 78.0, 0.03) && t.timeSignature().numerator == 6 && t.timeSignature().denominator == 8);
+        CHECK (near (t.barToSeconds (0.0), 1.2, 0.002) && near (t.barToSeconds (10.0), 1.2 + 10 * 180.0 / 78.0, 0.01));
+    }
+    {   // the same number meant for the dotted quarter: the click tells (eighths at 234)
+        SynthClick c; c.build (40.0, 0.5, 234.0, 6);
+        TempoMap t;
+        fitGridInMeter (detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr), { 6, 8 }, 78.0, t);
+        std::printf ("6/8, eighths at 234, chart says 78: %.1f, bar %.3f s\n", t.initialBpm(), t.barToSeconds (1.0) - t.barToSeconds (0.0));
+    }
+    {   // 4/4 chosen: as before; 2/4 is no longer turned into 4/4
+        SynthClick c; c.build (40.0, 0.5, 100.0, 2);
+        TempoMap t;
+        fitGridInMeter (detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr), { 2, 4 }, 0.0, t);
+        CHECK (near (t.initialBpm(), 100.0, 0.03) && t.timeSignature().numerator == 2 && near (t.barToSeconds (0.0), 0.5, 0.002));
+    }
     {   // no accent at all: still the right tempo, bar 1 = first click, flagged
         SynthClick c; c.build (30.0, 0.8, 100.0, 4, {}, {}, 0.0f, false);
         const auto g = fitGrid (detectClickOnsets (c.x.data(), (int64_t) c.x.size(), c.sr));

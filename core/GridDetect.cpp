@@ -72,7 +72,7 @@ std::vector<ClickOnset> detectClickOnsets (const float* x, int64_t n, double sr)
     return out;
 }
 
-GridResult fitGrid (const std::vector<ClickOnset>& on)
+GridResult fitGrid (const std::vector<ClickOnset>& on, int clicksPerBar)
 {
     GridResult g;
     if (on.size() < 8)
@@ -154,7 +154,7 @@ GridResult fitGrid (const std::vector<ClickOnset>& on)
     }
     double bestSep = 0.0;
     int bestBpb = 4, bestPhase = 0;
-    for (int bpb : { 4, 3, 6, 2 })
+    for (int bpb : clicksPerBar > 0 ? std::vector<int> { clicksPerBar } : std::vector<int> { 4, 3, 6, 2 })
         for (int ph = 0; ph < bpb; ++ph)
         {
             double a = 0, o = 0; int na = 0, no = 0;
@@ -165,7 +165,7 @@ GridResult fitGrid (const std::vector<ClickOnset>& on)
             }
             if (na < 2 || no < 2) continue;
             double sep = a / na - o / no;
-            if (bpb == 2 || bpb == 6) sep -= 0.25; // prefer 4/4 and 3/4 when equally good
+            if (clicksPerBar == 0 && (bpb == 2 || bpb == 6)) sep -= 0.25; // prefer 4/4 and 3/4 when equally good
             if (sep > bestSep + 1e-9) { bestSep = sep; bestBpb = bpb; bestPhase = ph; }
         }
     g.accentFound = bestSep > 1.0;
@@ -173,6 +173,7 @@ GridResult fitGrid (const std::vector<ClickOnset>& on)
     // an accent every 2 beats is almost always a 4/4 click that also marks beat 3:
     // 2/4 only if chosen by hand (the downbeat stays on the first accent)
     if (bestBpb == 2) bestBpb = 4;
+    if (clicksPerBar > 0) bestBpb = clicksPerBar;
     g.beatsPerBar = bestBpb;
 
     const size_t first = (size_t) bestPhase;
@@ -209,6 +210,31 @@ GridResult fitGrid (const std::vector<ClickOnset>& on)
         }
     }
     g.ok = true;
+    return g;
+}
+
+GridResult fitGridInMeter (const std::vector<ClickOnset>& on, TimeSignature ts, double chartBpm, TempoMap& tempo)
+{
+    const auto any = fitGrid (on);
+    if (! any.ok) return any;
+    // the length of a click in quarters; every bar must hold a whole number of them
+    double unit = 4.0 / ts.denominator, best = 1.0e9;
+    const double quarters = ts.numerator * 4.0 / ts.denominator;
+    for (double u : { 0.5, 1.0, 1.5 })
+    {
+        if (u == 1.5 && ! ts.compound()) continue;
+        if (u == 0.5 && ts.denominator != 8 && chartBpm <= 0.0) continue;
+        const double perBar = quarters / u;
+        if (std::abs (perBar - std::round (perBar)) > 1.0e-9) continue;
+        // without a BPM: eighths up to 0.65 s apart, else dotted quarters
+        const double cost = chartBpm > 0.0 ? std::abs (std::log (any.bpm * u / chartBpm))
+                          : ts.compound() ? (u == (any.bpm > 92.0 ? 0.5 : 1.5) ? 0.0 : 1.0) : std::abs (u - 4.0 / ts.denominator);
+        if (cost < best - 1.0e-9) { best = cost; unit = u; }
+    }
+    auto g = fitGrid (on, (int) std::lround (quarters / unit));
+    tempo = TempoMap (g.bpm * unit, ts, g.firstDownbeat);
+    for (const auto& c : g.changes)
+        tempo.addTempoChange (c.beat * unit, c.bpm * unit);
     return g;
 }
 

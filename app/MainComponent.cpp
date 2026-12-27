@@ -551,6 +551,17 @@ juce::String meterName (const pbc::TimeSignature& t)
     return juce::String (t.numerator) + "/" + juce::String (t.denominator)
          + (t.compound() ? " in " + juce::String (t.counts()) : juce::String()); // how many clicks in a bar
 }
+juce::StringArray meterNames (const juce::String& first) // for a list; first: an entry before them
+{
+    juce::StringArray a;
+    if (first.isNotEmpty()) a.add (first);
+    for (const auto& c : meterChoices) a.add (meterName (c));
+    return a;
+}
+std::optional<pbc::TimeSignature> meterAt (int i)
+{
+    return i >= 0 && i < (int) std::size (meterChoices) ? std::optional<pbc::TimeSignature> (meterChoices[i]) : std::nullopt;
+}
 } // namespace
 
 void MainComponent::askBpm()
@@ -1389,13 +1400,12 @@ void MainComponent::chooseFiles()
 
 void MainComponent::askSongDetails (const juce::Array<juce::File>& files)
 {
-    auto* w = new juce::AlertWindow ("Nuovo brano",
-                                     "BPM e battuta 1 vengono dalla traccia click, la struttura dalla guida: poi puoi modificare tutto in Edit.\n"
-                                     "Il BPM qui serve solo se il multitraccia non ha il click.",
+    auto* w = new juce::AlertWindow ("Nuovo brano", "Se c'e' la traccia click, BPM e battuta 1 si trovano da soli.",
                                      juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("title", lastFolder.getFileName(), "Titolo:");
     w->addTextEditor ("key", "", "Tonalita' (facoltativa):");
-    w->addTextEditor ("bpm", "", "BPM se non c'e' il click:");
+    w->addTextEditor ("bpm", "", "BPM (facoltativo):");
+    w->addComboBox ("meter", meterNames ("Automatica"), "Metrica:");
     w->addButton ("Apri", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
@@ -1405,8 +1415,9 @@ void MainComponent::askSongDetails (const juce::Array<juce::File>& files)
                             if (result == 1)
                             {
                                 loadSongFromFiles (files, w->getTextEditorContents ("title"),
-                                                   w->getTextEditorContents ("bpm").getDoubleValue(), 0.0,
-                                                   w->getTextEditorContents ("key").trim());
+                                                   w->getTextEditorContents ("bpm").replaceCharacter (',', '.').getDoubleValue(), 0.0,
+                                                   w->getTextEditorContents ("key").trim(),
+                                                   meterAt (w->getComboBoxComponent ("meter")->getSelectedItemIndex() - 1));
                             }
                         }),
                         true);
@@ -1418,6 +1429,7 @@ void MainComponent::askEmptySong()
                                      juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("title", "Nuovo brano", "Titolo:");
     w->addTextEditor ("bpm", juce::String (settings.lastBpm), "BPM:");
+    w->addComboBox ("meter", meterNames ({}), "Metrica:");
     w->addButton ("Crea", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
@@ -1426,7 +1438,8 @@ void MainComponent::askEmptySong()
                         {
                             if (result == 1)
                                 loadEmptySong (w->getTextEditorContents ("title"),
-                                               w->getTextEditorContents ("bpm").getDoubleValue());
+                                               w->getTextEditorContents ("bpm").replaceCharacter (',', '.').getDoubleValue(),
+                                               meterAt (w->getComboBoxComponent ("meter")->getSelectedItemIndex()));
                         }),
                         true);
 }
@@ -1493,14 +1506,19 @@ void MainComponent::buildDefaultSections (pbc::Song& song)
 }
 
 juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
-                                               double bpm, double firstBarSeconds, const juce::String& key)
+                                               double bpm, double firstBarSeconds, const juce::String& key,
+                                               std::optional<pbc::TimeSignature> meter)
 {
-    bpm = juce::jlimit (30.0, 300.0, bpm > 0.0 ? bpm : 120.0);
+    const bool bpmGiven = bpm > 0.0;
+    bpm = juce::jlimit (30.0, 300.0, bpmGiven ? bpm : 120.0);
     firstBarSeconds = juce::jmax (0.0, firstBarSeconds);
 
+    const double given = bpmGiven ? bpm : 0.0;
     pbc::Song song;
     song.title = (title.trim().isEmpty() ? juce::String ("Nuovo brano") : title.trim()).toStdString();
-    song.tempo = pbc::TempoMap (bpm, { 4, 4 }, firstBarSeconds);
+    song.tempo = pbc::TempoMap (bpm, meter.value_or (pbc::TimeSignature { 4, 4 }), firstBarSeconds);
+    song.meterChosen = meter.has_value();
+    song.chartBpm = given;
     song.key = key.toStdString();
 
     juce::AudioFormatManager fm;
@@ -1531,14 +1549,14 @@ juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& fi
     return id;
 }
 
-void MainComponent::loadEmptySong (const juce::String& title, double bpm)
+void MainComponent::loadEmptySong (const juce::String& title, double bpm, std::optional<pbc::TimeSignature> meter)
 {
     bpm = juce::jlimit (30.0, 300.0, bpm > 0.0 ? bpm : 100.0);
     settings.lastBpm = bpm;
 
     pbc::Song song;
     song.title = (title.trim().isEmpty() ? juce::String ("Nuova canzone") : title.trim()).toStdString();
-    song.tempo = pbc::TempoMap (bpm, { 4, 4 }, 0.0);
+    song.tempo = pbc::TempoMap (bpm, meter.value_or (pbc::TimeSignature { 4, 4 }), 0.0);
     song.analysed = true; // no tracks: click, pad and the generated guide
     song.generatedGuide = true;
     loadSongById (addToLibrary (song));
@@ -1904,6 +1922,8 @@ void MainComponent::startAnalysis (const juce::String& songId, bool force)
                 safe->onAnalysisDone (std::move (r));
         });
     });
+    if (song.meterChosen)
+        analyzer->setMeter (song.tempo.timeSignature(), song.chartBpm);
     analyzer->startThread (juce::Thread::Priority::low);
 }
 
@@ -1912,8 +1932,8 @@ juce::String MainComponent::applyAnalysisToSong (pbc::Song& song, const GuideAna
     juce::StringArray msg;
     if (r.gridOk)
     {
-        song.tempo = pbc::tempoMapFromGrid (r.grid);
-        juce::String g = "griglia dal click " + juce::String (r.grid.bpm, 1) + " BPM "
+        song.tempo = r.tempo;
+        juce::String g = "griglia dal click " + juce::String (song.tempo.initialBpm(), 1) + " BPM "
                        + juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator);
         if (! r.grid.changes.empty()) g << " (" << (int) r.grid.changes.size() << " cambi di tempo)";
         if (! r.grid.accentFound) g << " - battuta 1 da verificare";

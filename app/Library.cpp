@@ -60,6 +60,7 @@ juce::var Library::songToVar (const pbc::Song& s)
     set (o, "lengthSeconds", s.lengthSeconds);
     set (o, "analysed", s.analysed);
     set (o, "userEditedStructure", s.userEditedStructure);
+    if (s.meterChosen) { set (o, "meterChosen", true); set (o, "chartBpm", s.chartBpm); }
     set (o, "ltcOffsetHours", s.ltcOffsetHours);
     set (o, "activeVersion", s.activeVersion);
 
@@ -192,6 +193,8 @@ pbc::Song Library::songFromVar (const juce::var& o)
     s.key = std8 (o["key"]);
     s.lengthSeconds = num (o, "lengthSeconds", 0.0);
     s.analysed = bval (o, "analysed", false);
+    s.meterChosen = bval (o, "meterChosen", false);
+    s.chartBpm = num (o, "chartBpm", 0.0);
     s.userEditedStructure = bval (o, "userEditedStructure", false);
     s.ltcOffsetHours = inum (o, "ltcOffsetHours", 0);
 

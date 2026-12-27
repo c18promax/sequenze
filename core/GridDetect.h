@@ -28,6 +28,11 @@ struct GridResult
     double confidence = 0.0;         // 0..1, share of clicks that sit on the grid
 };
 
-GridResult fitGrid (const std::vector<ClickOnset>& onsets);
+// clicksPerBar: 0 = from the accents; otherwise known, and the accents only say where the bar starts
+GridResult fitGrid (const std::vector<ClickOnset>& onsets, int clicksPerBar = 0);
 TempoMap tempoMapFromGrid (const GridResult& g);
+
+// The time signature is known (chosen by the user): what is left to find is what a click stands for. In 6/8 it may be
+// an eighth, a quarter or a dotted quarter: the one nearest to the BPM on the chart, or, without it (0), by its speed.
+GridResult fitGridInMeter (const std::vector<ClickOnset>& onsets, TimeSignature ts, double chartBpm, TempoMap& tempo);
 } // namespace pbc

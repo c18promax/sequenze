@@ -76,7 +76,8 @@ void GuideAnalyzer::run()
         {
             const auto onsets = pbc::detectClickOnsets (mono.data(), (int64_t) mono.size(), rate);
             for (const auto& o : onsets) r.onsets.push_back (o.time);
-            r.grid = pbc::fitGrid (onsets);
+            r.grid = meterKnown ? pbc::fitGridInMeter (onsets, meter, bpm, r.tempo) : pbc::fitGrid (onsets);
+            if (! meterKnown && r.grid.ok) r.tempo = pbc::tempoMapFromGrid (r.grid);
             r.gridOk = r.grid.ok && r.grid.confidence > 0.6;
             if (! r.gridOk) r.note = "click non riconosciuto";
         }

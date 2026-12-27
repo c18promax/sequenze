@@ -91,6 +91,8 @@ public:
     int activeVersion = -1;     // -1 = original files
     double lengthSeconds = 0.0; // longest stem
     bool analysed = false;      // grid / structure analysis already ran (it never runs twice by itself)
+    bool meterChosen = false;         // time signature given at import: the analysis keeps it
+    double chartBpm = 0.0;            // BPM given at import (0 = none): says what a click stands for
     bool userEditedStructure = false; // the analysis never overwrites the user's own structure
     std::vector<Arrangement> arrangements;
     int activeArrangement = -1;  // -1 = "Originale": every section in file order

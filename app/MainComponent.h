@@ -4,6 +4,7 @@
 #include "AudioEngine.h"
 #include "MidiClock.h"
 #include "GuideAnalyzer.h"
+#include <optional>
 #include "RhythmScan.h"
 #include "VoiceInput.h"
 #include "Library.h"
@@ -121,8 +122,9 @@ public:
     void applyTempo (double bpm, double firstBarSeconds); // only while stopped
     // Adds the multitrack to the library and the current setlist, loads it and starts the analysis.
     juce::String loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
-                                    double bpm, double firstBarSeconds, const juce::String& key = {});
-    void loadEmptySong (const juce::String& title, double bpm);
+                                    double bpm, double firstBarSeconds, const juce::String& key = {},
+                                    std::optional<pbc::TimeSignature> meter = {}); // no meter: from the click
+    void loadEmptySong (const juce::String& title, double bpm, std::optional<pbc::TimeSignature> meter = {});
     void applyLeveller();
 
     // ---- library / setlist ----------------------------------------------------------------------------

@@ -312,6 +312,16 @@ int main (int argc, char** argv)
                     wr->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
                     fs.add (f);
                 }
+                {
+                    mc->lastFolder = dir;
+                    mc->askSongDetails (fs);
+                    pump (400);
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("nuovo.png")); modal()->exitModalState (0); }
+                    pump (200);
+                }
+                mc->loadSongFromFiles (fs, "Gratitude", 78.0, 0.0, "B", pbc::TimeSignature { 6, 8 });
+                waitFor ([&] { return ! mc->isAnalysing(); }, 60000);
+                check (mc->engine.getSong().tempo.timeSignature().denominator == 8 && std::abs (mc->engine.getSong().tempo.initialBpm() - 78.0) < 0.01, "78 in 6/8 chosen at import stays, without a click");
                 mc->loadSongFromFiles (fs, "Piu sto con te", 120.0, 0.0, "D");
                 waitFor ([&] { return ! mc->isAnalysing() && ! mc->peakBuilder->isThreadRunning(); }, 60000);
                 mc->engine.startClickFirst();
