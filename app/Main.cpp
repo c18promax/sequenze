@@ -8,12 +8,14 @@ public:
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override { return false; }
 
-    void initialise (const juce::String&) override
+    void initialise (const juce::String& commandLine) override
     {
         juce::Desktop::getInstance().setScreenSaverEnabled (false); // no display sleep during a service
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
         window = std::make_unique<MainWindow> (getApplicationName());
+        openFile (commandLine);
     }
+    void anotherInstanceStarted (const juce::String& commandLine) override { openFile (commandLine); } // on the Mac also a file opened from the Finder
 
     void shutdown() override
     {
@@ -23,6 +25,14 @@ public:
     void systemRequestedQuit() override { quit(); }
 
 private:
+    void openFile (const juce::String& commandLine)
+    {
+        const auto path = commandLine.trim().unquoted();
+        if (! path.endsWithIgnoreCase (".sequenza") || ! juce::File::isAbsolutePath (path) || window == nullptr) return;
+        if (auto* mc = dynamic_cast<MainComponent*> (window->getContentComponent()))
+            mc->openSidecar (juce::File (path));
+    }
+
     class MainWindow : public juce::DocumentWindow
     {
     public:

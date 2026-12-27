@@ -236,17 +236,29 @@ MainComponent::MainComponent()
     timeline.onGridChanged = [this] { sectionBar.songChanged(); repaint (headerBounds()); };
 
     setlistPanel.onSongChosen = [this] (const juce::String& id) { loadSongById (id); };
+    library.onSongSaved = [this] (const juce::String& id) { sidecars.changed (id); };
+    setlistPanel.onExport = [this] (const juce::String& id) // the file, in the Finder: written now if it has to be
+    {
+        if (id == currentSongId) syncCurrentSong();
+        sidecars.write (id);
+        const auto f = sidecars.fileFor (id);
+        if (f.existsAsFile()) f.revealToUser();
+        else transientStatus = "La cartella del multitraccia non si trova, o non ci si puo' scrivere";
+    };
     setlistPanel.onImportMultitrack = [this] { chooseFiles(); };
     setlistPanel.onNewEmptySong = [this] { askEmptySong(); };
     setlistPanel.onSongRemovedFromLibrary = [this] (const juce::String& id)
     {
+        sidecars.removed (id);
         if (id == currentSongId) { currentSongId.clear(); updateWelcome(); }
         if (id == queuedSongId) queuedSongId.clear();
         analysisQueue.removeString (id);
     };
     setlistPanel.onSetlistSwitched = [this] { saveAppSettings(); };
+    setlistPanel.onSortChanged = [this] { saveAppSettings(); };
 
     library.loadAll();
+    sidecars.load();
     loadAppSettings();
     if (settings.voiceOn) // when the window is up: opening a card takes a moment
     {
@@ -273,6 +285,8 @@ MainComponent::~MainComponent()
     retiringDecks.clear();
     deviceManager.removeAudioCallback (&blockClock);
     syncCurrentSong();
+    sidecars.flush();
+    library.onSongSaved = nullptr;
     saveAppSettings();
     modelDownload.reset();
     analyzer.reset();
@@ -1094,6 +1108,7 @@ void MainComponent::timerCallback()
     updateMidiClock();
     updateTaps();
     updateVoice();
+    if (! engine.isPlaying() && ! deckAudible()) sidecars.tick();
 
     if (! engine.isPlaying() && ! deckAudible())
     {
@@ -1263,14 +1278,33 @@ void MainComponent::reanalyse()
     });
 }
 
-void MainComponent::spreadOutputs()
+int MainComponent::outputsForTracks() const
 {
-    const int numOut = engine.getNumOutputChannels();
-    for (int i = 0; i < engine.numStems(); ++i)
-        engine.setStemMonoOutput (i, i % juce::jmax (1, numOut));
+    const int all = engine.getNumOutputChannels();
+    return settings.monoLastOutput > 0 ? juce::jmin (all, settings.monoLastOutput) : all;
+}
+
+void MainComponent::applyOutputs()
+{
+    if (! settings.monoPerTrack || engine.getSong().isEmpty() || engine.isPlaying() || deckAudible()) return;
+    auto& song = engine.songForEditing();
+    song.spreadOutputs (outputsForTracks());
+    engine.reapplyMixFromSong();
     mixer.rebuild();
-    transientStatus = engine.numStems() > numOut ? "La scheda ha " + juce::String (numOut) + " uscite: alcune tracce la condividono"
-                                                 : "Tracce sulle uscite 1-" + juce::String (engine.numStems());
+}
+
+void MainComponent::spreadOutputs() // asked for this song: also over what was chosen by hand
+{
+    auto& song = engine.songForEditing();
+    song.manualOutputs = false;
+    song.spreadOutputs (outputsForTracks());
+    engine.reapplyMixFromSong();
+    mixer.rebuild();
+    const int outs = outputsForTracks();
+    transientStatus = outs <= 2 ? juce::String ("Con due uscite tutto resta in stereo su 1-2")
+                    : engine.numStems() > outs ? "Uscite usate: " + juce::String (outs) + ". Alcune tracce la condividono"
+                                               : "Tracce sulle uscite 1-" + juce::String (engine.numStems());
+    syncCurrentSong();
 }
 
 void MainComponent::toggleGeneratedGuide()
@@ -1300,7 +1334,7 @@ juce::Array<juce::File> audioFilesIn (const juce::File& folder)
 bool MainComponent::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& p : files)
-        if (const juce::File f (p); f.isDirectory() || f.hasFileExtension ("wav;mp3;flac;aif;aiff;m4a;ogg"))
+        if (const juce::File f (p); f.isDirectory() || f.hasFileExtension ("wav;mp3;flac;aif;aiff;m4a;ogg;sequenza"))
             return true;
     return false;
 }
@@ -1313,6 +1347,12 @@ void MainComponent::filesDropped (const juce::StringArray& paths, int, int)
     for (const auto& p : paths)
     {
         const juce::File f (p);
+        if (f.hasFileExtension (songinfo::extension))
+        {
+            juce::Component::SafePointer<MainComponent> safe (this);
+            juce::MessageManager::callAsync ([safe, f] { if (safe != nullptr) safe->openSidecar (f); });
+            return;
+        }
         if (! f.isDirectory())
         {
             if (f.hasFileExtension ("wav;mp3;flac;aif;aiff;m4a;ogg"))
@@ -1383,13 +1423,21 @@ void MainComponent::updateWelcome()
 
 void MainComponent::chooseFiles()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Scegli le tracce (WAV, MP3, FLAC, AIFF)", lastFolder, "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.m4a");
+    chooser = std::make_unique<juce::FileChooser> ("Scegli le tracce (WAV, MP3, FLAC, AIFF)", lastFolder, "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.m4a;*.sequenza");
     const auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                             | juce::FileBrowserComponent::canSelectMultipleItems;
 
     chooser->launchAsync (chooserFlags, [this] (const juce::FileChooser& fc)
     {
-        const auto files = fc.getResults();
+        auto files = fc.getResults();
+        juce::File work;
+        for (int i = files.size(); --i >= 0;)
+            if (files[i].hasFileExtension (songinfo::extension)) { work = files[i]; files.remove (i); }
+        if (files.isEmpty() && work != juce::File())
+        {
+            openSidecar (work);
+            return;
+        }
         if (! files.isEmpty())
         {
             lastFolder = files.getReference (0).getParentDirectory();
@@ -1398,26 +1446,93 @@ void MainComponent::chooseFiles()
     });
 }
 
+// The window of a new multitrack, or, if its folder already has the work done on it, that one
 void MainComponent::askSongDetails (const juce::Array<juce::File>& files)
 {
+    if (const auto f = songinfo::sidecarFor (files); f.existsAsFile())
+        offerSidecar (f, files);
+    else
+        askNewSong (files);
+}
+
+void MainComponent::offerSidecar (const juce::File& f, const juce::Array<juce::File>& files)
+{
+    const auto song = songinfo::fromSidecar (library, f);
+    if (! song.has_value()) { askNewSong (files); return; }
+    auto options = juce::MessageBoxOptions()
+                       .withIconType (juce::MessageBoxIconType::NoIcon)
+                       .withTitle (juce::String::fromUTF8 (song->title.c_str()))
+                       .withMessage ("Questo multitraccia ha gia' il suo lavoro salvato:\n" + juce::String ((int) song->sections.size()) + " parti, "
+                                     + juce::String ((int) song->arrangements.size()) + " arrangiamenti, " + juce::String (song->tempo.initialBpm(), 0) + " BPM.\n"
+                                     + f.getLastModificationTime().formatted ("%d/%m/%Y %H:%M"))
+                       .withButton ("Usa").withButton ("Da capo").withButton ("Annulla")
+                       .withAssociatedComponent (this);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::AlertWindow::showAsync (options, [safe, f, files] (int r)
+    {
+        if (safe == nullptr) return;
+        if (r == 1) safe->openSidecar (f);
+        else if (r == 2) safe->askNewSong (files);
+    });
+}
+
+void MainComponent::openSidecar (const juce::File& f)
+{
+    auto song = songinfo::fromSidecar (library, f);
+    if (! song.has_value())
+    {
+        transientStatus = "Questo file non e' un brano di Sequenze";
+        return;
+    }
+    // the same multitrack is already in the library: this work takes its place
+    juce::String id;
+    if (! song->isEmpty())
+        for (const auto& s : library.songs())
+            if (s.song.tracks.size() > 0 && s.song.tracks[0].file == song->tracks[0].file) { id = s.id; break; }
+    if (id.isNotEmpty() && id == currentSongId && (engine.isPlaying() || deckAudible()))
+    {
+        transientStatus = "Ferma la riproduzione";
+        return;
+    }
+    if (id.isNotEmpty())
+    {
+        if (id == currentSongId) currentSongId.clear(); // what is on screen is not saved over it
+        library.updateSong (id, *song);
+        setlistPanel.refresh();
+    }
+    else
+        id = addToLibrary (*song);
+    sidecars.adopt (id, f);
+    loadSongById (id);
+}
+
+void MainComponent::askNewSong (const juce::Array<juce::File>& files)
+{
+    const auto found = songinfo::lookInFiles (files); // the tags of the files
     auto* w = new juce::AlertWindow ("Nuovo brano", "Se c'e' la traccia click, BPM e battuta 1 si trovano da soli.",
                                      juce::MessageBoxIconType::NoIcon, this);
+    auto* well = new songinfo::CoverWell();
+    well->set (found.cover);
     w->addTextEditor ("title", lastFolder.getFileName(), "Titolo:");
-    w->addTextEditor ("key", "", "Tonalita' (facoltativa):");
-    w->addTextEditor ("bpm", "", "BPM (facoltativo):");
+    w->addTextEditor ("artist", found.artist, "Autore:");
+    w->addTextEditor ("album", found.album, "Album:");
+    w->addCustomComponent (well);
+    w->addTextEditor ("key", found.key, "Tonalita' originale:");
+    w->addTextEditor ("bpm", found.bpm, "BPM:");
     w->addComboBox ("meter", meterNames ("Automatica"), "Metrica:");
     w->addButton ("Apri", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
     w->enterModalState (true,
-                        juce::ModalCallbackFunction::create ([this, w, files] (int result)
+                        juce::ModalCallbackFunction::create ([this, w, files, cover = std::shared_ptr<songinfo::CoverWell> (well)] (int result)
                         {
                             if (result == 1)
                             {
                                 loadSongFromFiles (files, w->getTextEditorContents ("title"),
                                                    w->getTextEditorContents ("bpm").replaceCharacter (',', '.').getDoubleValue(), 0.0,
                                                    w->getTextEditorContents ("key").trim(),
-                                                   meterAt (w->getComboBoxComponent ("meter")->getSelectedItemIndex() - 1));
+                                                   meterAt (w->getComboBoxComponent ("meter")->getSelectedItemIndex() - 1),
+                                                   w->getTextEditorContents ("artist"), w->getTextEditorContents ("album"), cover->get());
                             }
                         }),
                         true);
@@ -1507,7 +1622,8 @@ void MainComponent::buildDefaultSections (pbc::Song& song)
 
 juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
                                                double bpm, double firstBarSeconds, const juce::String& key,
-                                               std::optional<pbc::TimeSignature> meter)
+                                               std::optional<pbc::TimeSignature> meter,
+                                               const juce::String& artist, const juce::String& album, const juce::Image& cover)
 {
     const bool bpmGiven = bpm > 0.0;
     bpm = juce::jlimit (30.0, 300.0, bpmGiven ? bpm : 120.0);
@@ -1520,6 +1636,9 @@ juce::String MainComponent::loadSongFromFiles (const juce::Array<juce::File>& fi
     song.meterChosen = meter.has_value();
     song.chartBpm = given;
     song.key = key.toStdString();
+    song.artist = artist.trim().toStdString();
+    song.album = album.trim().toStdString();
+    song.cover = songinfo::saveCover (library, cover);
 
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
@@ -1603,7 +1722,8 @@ void MainComponent::loadSongById (const juce::String& id)
     pendingAnalysis.reset();
     peakBuilder.reset();
 
-    const pbc::Song song = ls->song;
+    pbc::Song song = ls->song;
+    if (settings.monoPerTrack) song.spreadOutputs (outputsForTracks());
     const auto result = engine.loadSong (song, lastFolder);
     currentSongId = id;
     queuedSongId.clear();
@@ -2075,12 +2195,15 @@ void MainComponent::saveAppSettings()
     o->setProperty ("clickChannel", settings.clickChannel);
     o->setProperty ("padPair", settings.padPair);
     o->setProperty ("masterDb", settings.masterDb);
+    o->setProperty ("monoPerTrack", settings.monoPerTrack);
+    o->setProperty ("monoLastOutput", settings.monoLastOutput);
     o->setProperty ("showRouting", settings.showRouting);
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
     o->setProperty ("clickSound", settings.clickSound);
     o->setProperty ("clickBaseChosen", true);
     o->setProperty ("clickAuto", settings.clickAuto);
     o->setProperty ("skin", settings.skin);
+    o->setProperty ("librarySort", setlistPanel.sort());
     o->setProperty ("voiceOn", settings.voiceOn);
     o->setProperty ("voiceMic", settings.voiceMic);
     o->setProperty ("voicePedal", settings.voicePedal);
@@ -2154,6 +2277,7 @@ void MainComponent::loadAppSettings()
             setZoom (z);
         if (! (bool) get ("clickBaseChosen", false))
             settings.clickSound = pbc::ClickBase; // the recorded click is the sound to start from (once: then it is your choice)
+        setlistPanel.setSort ((int) get ("librarySort", 0));
         settings.voiceOn = (bool) get ("voiceOn", false);
         settings.voiceMic = get ("voiceMic", "").toString();
         settings.voicePedal = get ("voicePedal", "").toString();
@@ -2171,6 +2295,8 @@ void MainComponent::loadAppSettings()
         settings.clickChannel = juce::jmax (0, (int) get ("clickChannel", settings.clickChannel));
         settings.padPair = juce::jmax (0, (int) get ("padPair", settings.padPair));
         settings.masterDb = juce::jlimit (-60.0f, 6.0f, (float) get ("masterDb", settings.masterDb));
+        settings.monoPerTrack = (bool) get ("monoPerTrack", true);
+        settings.monoLastOutput = (int) get ("monoLastOutput", 0);
         settings.showRouting = (bool) get ("showRouting", settings.showRouting);
         engine.setClickChannel (settings.clickChannel);
         engine.setPadOutputPair (settings.padPair);
@@ -2210,6 +2336,7 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     if (auto xml = deviceManager.createStateXml()) // remember the card for the next launch
         xml->writeTo (audioStateFile());
+    applyOutputs();
     mixer.rebuild(); // card or channel count changed: refresh the output selectors
 }
 
@@ -2335,7 +2462,8 @@ void MainComponent::updateTransitions()
             // load the next song on the second engine, now that this one is in place
             auto deck = std::make_unique<AudioEngine> (deviceManager);
             deck->copySettingsFrom (engine);
-            const auto& ns = library.findSong (nextId)->song;
+            auto ns = library.findSong (nextId)->song;
+            if (settings.monoPerTrack) ns.spreadOutputs (outputsForTracks());
             const auto r = deck->loadSong (ns, lastFolder);
             if (! r.ok)
             {

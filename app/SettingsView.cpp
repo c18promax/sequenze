@@ -13,10 +13,10 @@ public:
     static constexpr int labelW = 170, margin = 24, rowH = 36;
 
     void title (const juce::String& text) { items.push_back ({ Kind::Title, text, nullptr, 0, 38 }); }
-    void row (const juce::String& label, juce::Component& c, int width = 0) // 0 = as wide as the page
+    void row (const juce::String& label, juce::Component& c, int width = 0, int height = rowH) // 0 = as wide as the page
     {
         addAndMakeVisible (c);
-        items.push_back ({ Kind::Row, label, &c, width, rowH });
+        items.push_back ({ Kind::Row, label, &c, width, height });
     }
     void note (const juce::String& text, int lines = 1) { items.push_back ({ Kind::Note, text, nullptr, 0, 6 + lines * 17 }); }
     void clearItems() { items.clear(); }
@@ -30,7 +30,7 @@ public:
             if (it.kind == Kind::Row && it.c != nullptr)
             {
                 const int w = it.width > 0 ? it.width : width - margin * 2 - labelW;
-                it.c->setBounds (margin + labelW, y + 4, juce::jmin (w, width - margin * 2 - labelW), rowH - 8);
+                it.c->setBounds (margin + labelW, y + 4, juce::jmin (w, width - margin * 2 - labelW), it.h - 8);
             }
             y += it.h;
         }
@@ -226,6 +226,9 @@ private:
             row ("Buffer", buffer, 200);
             note (problem.isNotEmpty() ? problem : juce::String ("Con MainStage: stessa frequenza nelle due app, buffer 512 o 1024."));
             title ("Mixer");
+            row ("Una uscita mono per traccia", mono);
+            row ("Fino all'uscita", lastOut, 200);
+            note ("Vale per tutti i multitraccia. Le uscite cambiate a mano nel mixer restano.");
             row ("Uscite sempre visibili", routing);
             note ("Con piu' di due uscite si vedono da sole.");
             title ("Controllo");
@@ -234,6 +237,22 @@ private:
             type.onChange = [this] { owner.deviceManager.setCurrentAudioDeviceType (type.getText(), true); };
             for (auto* c : { &device, &rate, &buffer })
                 c->onChange = [this, c] { changed (c); };
+            mono.setOn (owner.settings.monoPerTrack);
+            mono.onChange = [this] (bool on)
+            {
+                owner.settings.monoPerTrack = on;
+                owner.applyOutputs();
+                owner.saveAppSettings();
+            };
+            lastOut.addItem ("Tutte", 1);
+            for (int i = 3; i <= juce::jmax (18, owner.engine.getNumOutputChannels()); ++i) lastOut.addItem (juce::String (i), i);
+            lastOut.setSelectedId (owner.settings.monoLastOutput > 2 ? owner.settings.monoLastOutput : 1, juce::dontSendNotification);
+            lastOut.onChange = [this]
+            {
+                owner.settings.monoLastOutput = lastOut.getSelectedId() > 2 ? lastOut.getSelectedId() : 0;
+                owner.applyOutputs();
+                owner.saveAppSettings();
+            };
             routing.setOn (owner.settings.showRouting);
             routing.onChange = [this] (bool on)
             {
@@ -260,7 +279,8 @@ private:
         }
 
         juce::ComboBox type, device, rate, buffer;
-        ui::Switch routing;
+        juce::ComboBox lastOut;
+        ui::Switch routing, mono;
         ui::IconButton diagnosis;
         static inline juce::String problem; // told by the driver, shown when the page comes back
     };
@@ -626,7 +646,26 @@ public:
             e->onFocusLost = [this] { commit(); };
         }
         form.row ("Titolo", name);
-        form.row ("Tonalita'", key, 90);
+        styleEditor (artist, {});
+        styleEditor (album, {});
+        artist.setText (juce::String (song.artist), false);
+        album.setText (juce::String (song.album), false);
+        for (auto* e : { &artist, &album })
+        {
+            e->onReturnKey = [this] { commit(); };
+            e->onFocusLost = [this] { commit(); };
+        }
+        form.row ("Autore", artist);
+        form.row ("Album", album);
+        form.row ("", cover, 300, 84);
+        cover.set (songinfo::cover (owner.library, song.cover));
+        cover.onChange = [this]
+        {
+            if (songId != owner.currentSong()) return;
+            owner.getEngine().songForEditing().cover = songinfo::saveCover (owner.library, cover.get());
+            owner.syncCurrentSong();
+        };
+        form.row ("Tonalita' originale", key, 90);
         form.row ("BPM", bpm, 90);
         if (! empty)
             form.row ("Battuta 1 a (secondi)", first, 90);
@@ -711,6 +750,8 @@ private:
         auto& s = owner.getEngine().songForEditing();
         const auto t = name.getText().trim();
         if (name.getText() != shown[0] && t.isNotEmpty()) s.title = t.toStdString();
+        s.artist = artist.getText().trim().toStdString();
+        s.album = album.getText().trim().toStdString();
         const bool keyTyped = key.getText() != shown[1];
         if (keyTyped) s.key = key.getText().trim().toStdString();
 
@@ -777,7 +818,8 @@ private:
     juce::Component::SafePointer<MainComponent> alive { &owner };
     juce::Viewport viewport;
     Form form;
-    juce::TextEditor name, key, bpm, first;
+    juce::TextEditor name, artist, album, key, bpm, first;
+    songinfo::CoverWell cover;
     juce::ComboBox version, semitones;
     ui::IconButton prepare, addFiles, remove, analyse, spread, pad;
     ui::Switch guide;

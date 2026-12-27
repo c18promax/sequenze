@@ -1129,6 +1129,8 @@ void TimelineComponent::showEditMenu (int x)
     menu.addSeparator();
     menu.addSubMenu ("Parte", partsMenu, hasSection);
     menu.addItem (3, "Nome personalizzato...", hasSection);
+    if (song().hasClickTrack())
+        menu.addItem (5, "Click di Sequenze", hasSection, hasSection && pbc::usesAppClick (sections[(size_t) idx]));
     menu.addSeparator();
     menu.addItem (4, "Elimina sezione", hasSection && sections.size() > 1);
     const bool empty = song().isEmpty();
@@ -1152,6 +1154,12 @@ void TimelineComponent::showEditMenu (int x)
         else if (result == 2)  changed = s.mergeWithNext (idx);
         else if (result == 3)  safe->askCustomName (idx);
         else if (result == 4)  { changed = s.isEmpty() ? s.deleteSectionRipple (idx) : s.removeSection (idx); safe->selected = -1; }
+        else if (result == 5)
+        {
+            auto& sc = s.sections[(size_t) idx];
+            sc.appClick = pbc::usesAppClick (sc) ? 0 : 1;
+            changed = true;
+        }
         else if (result == 6000) { safe->askLength (idx); return; }
         else if (result > 6000) changed = s.setSectionLength (idx, result - 6000);
         else if (result >= 200) { safe->addPartAtBar (splitBar, result - 200); return; }

@@ -1,4 +1,5 @@
 #include "SetlistPanel.h"
+#include "SongInfo.h"
 #include <cmath>
 
 namespace
@@ -22,6 +23,42 @@ juce::String songDetails (const pbc::Song& s)
     else if (s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
     return parts.joinIntoString ("  \xc2\xb7  ");
 }
+juce::String libraryDetails (const pbc::Song& s) // author first: the rest is in the setlist
+{
+    juce::StringArray parts;
+    if (! s.artist.empty()) parts.add (juce::String (s.artist));
+    if (! s.key.empty()) parts.add (juce::String (s.key));
+    parts.add (juce::String (s.tempo.initialBpm(), std::abs (s.tempo.initialBpm() - std::round (s.tempo.initialBpm())) < 0.005 ? 0 : 1) + (s.artist.empty() ? " BPM" : ""));
+    if (s.artist.empty() && s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
+    return parts.joinIntoString ("  \xc2\xb7  ");
+}
+
+// "Bb", "A#", "Sib minore", "F#m": 0-11 from C, +12 for the minor ones; -1 = not a key
+int keyNumber (const juce::String& text)
+{
+    const auto k = text.trim();
+    if (k.isEmpty()) return -1;
+    static const char* const italian[] = { "do", "re", "mi", "fa", "sol", "la", "si" };
+    static const int notes[] = { 0, 2, 4, 5, 7, 9, 11 };
+    int n = -1, used = 0;
+    for (int i = 0; i < 7 && n < 0; ++i)
+        if (k.startsWithIgnoreCase (italian[i])) { n = notes[i]; used = juce::String (italian[i]).length(); }
+    if (n < 0)
+    {
+        const int i = juce::String ("CDEFGAB").indexOfChar (juce::CharacterFunctions::toUpperCase (k[0]));
+        if (i < 0) return -1;
+        n = notes[i];
+        used = 1;
+    }
+    auto rest = k.substring (used);
+    if (rest.startsWithChar ('#')) { ++n; rest = rest.substring (1); }
+    else if (rest.startsWithChar ('b')) { --n; rest = rest.substring (1); }
+    rest = rest.trim();
+    return (n + 12) % 12 + ((rest.startsWith ("m") && ! rest.startsWithIgnoreCase ("maj") && ! rest.startsWithIgnoreCase ("mag")) || rest.startsWith ("-") ? 12 : 0);
+}
+
+const char* const keyNames[] = { "C", "C# / Db", "D", "D# / Eb", "E", "F", "F# / Gb", "G", "G# / Ab", "A", "A# / Bb", "B" };
+
 // The icons of the transitions (as in Playback's menu), drawn in `r` with the current colour
 void drawTransitionIcon (juce::Graphics& g, juce::Rectangle<float> r, TransitionMode mode)
 {
@@ -95,18 +132,46 @@ public:
     void update()
     {
         ids = owner.visibleIds();
-        setSize (getWidth(), ids.isEmpty() ? 90 : ids.size() * rowH + 8);
+        setSize (getWidth(), ids.isEmpty() ? 90 : rowY (ids.size()) + 8);
         repaint();
+    }
+
+    static constexpr int headH = 30;
+    bool isHead (int i) const { return i >= 0 && i < ids.size() && ids[i].startsWithChar ('#'); }
+    int rowY (int row) const
+    {
+        int y = 0;
+        for (int i = 0; i < row; ++i) y += isHead (i) ? headH : rowH;
+        return y;
     }
 
     void paint (juce::Graphics& g) override
     {
         const bool inSetlist = ! owner.showingLibrary;
+        int y = 0;
         for (int i = 0; i < ids.size(); ++i)
         {
+            const int top0 = y;
+            y += isHead (i) ? headH : rowH;
+            if (y < g.getClipBounds().getY() || top0 > g.getClipBounds().getBottom()) continue;
+            if (isHead (i)) // an author, an album, a tempo, a key
+            {
+                auto h = juce::Rectangle<int> (0, top0, getWidth(), headH).reduced (12, 0).withTrimmedTop (6);
+                const auto name = ids[i].substring (1);
+                const bool closed = owner.isClosed (name);
+                const auto c = h.removeFromLeft (14).toFloat().getCentre();
+                juce::Path t;
+                if (closed) t.addTriangle (c.x - 3.0f, c.y - 4.0f, c.x - 3.0f, c.y + 4.0f, c.x + 3.0f, c.y);
+                else t.addTriangle (c.x - 4.0f, c.y - 3.0f, c.x + 4.0f, c.y - 3.0f, c.x, c.y + 3.0f);
+                g.setColour (i == hoverRow ? ui::col::text : ui::col::textDim);
+                g.fillPath (t);
+                g.setFont (ui::heavy (13.5f));
+                g.drawText (name, h.withTrimmedLeft (4), juce::Justification::centredLeft, true);
+                continue;
+            }
             const auto* ls = owner.library.findSong (ids[i]);
             if (ls == nullptr) continue;
-            auto r = juce::Rectangle<int> (0, i * rowH, getWidth(), rowH).reduced (8, 3);
+            auto r = juce::Rectangle<int> (0, top0, getWidth(), rowH).reduced (8, 3);
             const bool current = ids[i] == owner.currentId;
             const bool queued = ids[i] == owner.queuedId;
             const bool dragged = i == dragRow && dragging;
@@ -132,6 +197,19 @@ public:
                 g.setColour (current ? ui::col::accent : ui::col::textFaint);
                 g.setFont (ui::mono (15.0f));
                 g.drawText (juce::String (i + 1), r.removeFromLeft (26), juce::Justification::centredLeft);
+            }
+
+            if (const auto image = songinfo::cover (owner.library, ls->song.cover); image.isValid())
+            {
+                const auto square = r.removeFromLeft (r.getHeight()).toFloat().reduced (4.0f);
+                r.removeFromLeft (6);
+                juce::Path p;
+                p.addRoundedRectangle (square, ui::corner (5.0f));
+                const juce::Graphics::ScopedSaveState saved (g);
+                g.reduceClipRegion (p);
+                g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                g.setOpacity (1.0f);
+                g.drawImage (image, square, juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
             }
 
             auto right = r.removeFromRight (inSetlist ? 6 : 34);
@@ -161,7 +239,7 @@ public:
 
             g.setColour (ui::col::textDim);
             g.setFont (ui::font (12.5f));
-            g.drawText (songDetails (ls->song), r.withTrimmedTop (1), juce::Justification::topLeft, true);
+            g.drawText (inSetlist ? songDetails (ls->song) : libraryDetails (ls->song), r.withTrimmedTop (1), juce::Justification::topLeft, true);
         }
 
         if (ids.isEmpty())
@@ -206,7 +284,15 @@ public:
         return { getWidth() - 40, (row + 1) * rowH - 12, 24, 24 };
     }
 
-    int rowAt (int y) const { const int r = y / rowH; return r >= 0 && r < ids.size() ? r : -1; }
+    int rowAt (int y) const
+    {
+        for (int i = 0, at = 0; i < ids.size() && y >= at; ++i)
+        {
+            at += isHead (i) ? headH : rowH;
+            if (y < at) return i;
+        }
+        return -1;
+    }
 
     void mouseMove (const juce::MouseEvent& e) override { setHover (rowAt (e.y)); }
     void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
@@ -223,6 +309,12 @@ public:
                 }
         dragRow = rowAt (e.y);
         dragging = false;
+        if (isHead (dragRow))
+        {
+            owner.fold (ids[dragRow].substring (1));
+            dragRow = -1;
+            return;
+        }
         if (dragRow < 0) return;
         if (e.mods.isPopupMenu())
         {
@@ -293,7 +385,7 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
     viewport.setScrollBarThickness (8);
 
     for (auto* c : std::initializer_list<juce::Component*> { &setlistBox, &setlistMenuButton, &setlistTab, &libraryTab,
-                                                            &importButton, &emptyButton, &search, &viewport })
+                                                            &importButton, &emptyButton, &search, &sortBox, &viewport })
         addAndMakeVisible (c);
 
     lookAndFeelChanged();
@@ -326,6 +418,15 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
     emptyButton.onClick = [this] { if (onNewEmptySong) onNewEmptySong(); };
 
     search.setIndents (8, 5);
+    sortBox.addItemList ({ "Titolo", "Autore", "Album", "BPM", "Tonalita'" }, 1);
+    sortBox.setSelectedId (1, juce::dontSendNotification);
+    sortBox.setTooltip ("Come dividere la libreria");
+    sortBox.onChange = [this]
+    {
+        viewport.setViewPosition (0, 0);
+        list->update();
+        if (onSortChanged) onSortChanged();
+    };
     search.onTextChange = [this] { list->update(); };
 
     refresh();
@@ -366,18 +467,75 @@ void SetlistPanel::setCurrent (const juce::String& songId, const juce::String& q
     list->repaint();
 }
 
+void SetlistPanel::setSort (int s)
+{
+    sortBox.setSelectedId (juce::jlimit (0, 4, s) + 1, juce::dontSendNotification);
+    list->update();
+}
+
+bool SetlistPanel::isClosed (const juce::String& group) const { return search.isEmpty() && closedGroups.contains (juce::String (sort()) + "|" + group); }
+
+void SetlistPanel::fold (const juce::String& group)
+{
+    const auto k = juce::String (sort()) + "|" + group;
+    if (closedGroups.contains (k)) closedGroups.removeString (k); else closedGroups.add (k);
+    list->update();
+}
+
+juce::String SetlistPanel::groupOf (const pbc::Song& s) const
+{
+    switch (sort())
+    {
+        case 1: return s.artist.empty() ? juce::String ("Senza autore") : juce::String (s.artist);
+        case 2: return s.album.empty() ? juce::String ("Senza album") : juce::String (s.album);
+        case 3: { const int t = (int) std::floor (s.tempo.initialBpm() / 10.0 + 1.0e-6) * 10; return juce::String (t) + " - " + juce::String (t + 9) + " BPM"; }
+        case 4: { const int k = keyNumber (juce::String (s.key)); return k < 0 ? juce::String ("Senza tonalita'") : juce::String (keyNames[k % 12]) + (k >= 12 ? " minore" : ""); }
+        default: return {};
+    }
+}
+
 juce::StringArray SetlistPanel::visibleIds() const
 {
     juce::StringArray ids;
-    if (showingLibrary)
+    if (! showingLibrary)
     {
-        const auto filter = search.getText().trim();
-        for (const auto& s : library.songs())
-            if (filter.isEmpty() || juce::String (s.song.title).containsIgnoreCase (filter))
-                ids.add (s.id);
+        if (auto* sl = const_cast<Library&> (library).findSetlist (setlistId))
+            ids = sl->songIds;
+        return ids;
     }
-    else if (auto* sl = const_cast<Library&> (library).findSetlist (setlistId))
-        ids = sl->songIds;
+    const auto filter = search.getText().trim();
+    std::vector<const LibrarySong*> found;
+    for (const auto& s : library.songs())
+        if (filter.isEmpty() || (juce::String (s.song.title) + "\n" + juce::String (s.song.artist) + "\n" + juce::String (s.song.album)).containsIgnoreCase (filter))
+            found.push_back (&s);
+
+    const int by = sort();
+    std::stable_sort (found.begin(), found.end(), [this, by] (const LibrarySong* a, const LibrarySong* b)
+    {
+        auto last = [by] (const pbc::Song& s) { return (by == 1 && s.artist.empty()) || (by == 2 && s.album.empty()) || (by == 4 && keyNumber (juce::String (s.key)) < 0); };
+        if (last (a->song) != last (b->song)) return last (b->song); // "Senza ..." at the bottom
+        int c = 0;
+        if (by == 1 || by == 2) c = groupOf (a->song).compareNatural (groupOf (b->song));
+        else if (by == 3)
+        {
+            const double x = a->song.tempo.initialBpm(), y = b->song.tempo.initialBpm();
+            c = x < y - 0.005 ? -1 : x > y + 0.005 ? 1 : 0;
+        }
+        else if (by == 4) c = keyNumber (juce::String (a->song.key)) - keyNumber (juce::String (b->song.key));
+        if (c != 0) return c < 0;
+        return juce::String (a->song.title).compareNatural (juce::String (b->song.title)) < 0;
+    });
+    juce::String group;
+    for (const auto* s : found)
+    {
+        const auto g = groupOf (s->song);
+        if (by > 0 && ! g.equalsIgnoreCase (group))
+        {
+            group = g;
+            ids.add ("#" + g);
+        }
+        if (by == 0 || ! isClosed (group)) ids.add (s->id);
+    }
     return ids;
 }
 
@@ -511,6 +669,8 @@ void SetlistPanel::showSongMenu (const juce::String& songId, bool inSetlist, int
     else
         m.addItem (5, "Aggiungi / togli dalla scaletta");
     m.addSeparator();
+    const auto* chosen = library.findSong (songId);
+    m.addItem (7, "Mostra il file del brano", chosen != nullptr && ! chosen->song.isEmpty());
     m.addItem (6, "Elimina dalla libreria (i file audio restano)");
 
     juce::Component::SafePointer<SetlistPanel> safe (this);
@@ -526,6 +686,7 @@ void SetlistPanel::showSongMenu (const juce::String& songId, bool inSetlist, int
             case 3: if (sl && row + 1 < sl->songIds.size()) { sl->songIds.move (row, row + 1); self.library.saveSetlist (*sl); } break;
             case 4: if (sl) { sl->songIds.remove (row); self.library.saveSetlist (*sl); } break;
             case 5: self.addToSetlist (songId); break;
+            case 7: if (self.onExport) self.onExport (songId); break;
             case 6:
             {
                 auto opts = juce::MessageBoxOptions().withTitle ("Elimina canzone")
@@ -571,8 +732,14 @@ void SetlistPanel::resized()
     emptyButton.setBounds (bottom.withTrimmedLeft (3));
 
     search.setVisible (showingLibrary);
+    sortBox.setVisible (showingLibrary);
     if (showingLibrary)
-        search.setBounds (r.removeFromTop (34).reduced (10, 2));
+    {
+        auto row = r.removeFromTop (34).reduced (10, 2);
+        sortBox.setBounds (row.removeFromRight (98));
+        row.removeFromRight (6);
+        search.setBounds (row);
+    }
 
     viewport.setBounds (r);
     list->setSize (r.getWidth() - (viewport.isVerticalScrollBarShown() ? 8 : 0), list->getHeight());
@@ -581,9 +748,12 @@ void SetlistPanel::resized()
 
 void SetlistPanel::lookAndFeelChanged()
 {
-    setlistBox.setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
-    setlistBox.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
-    setlistBox.setColour (juce::ComboBox::textColourId, ui::col::text);
+    for (auto* b : { &setlistBox, &sortBox })
+    {
+        b->setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);
+        b->setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+        b->setColour (juce::ComboBox::textColourId, ui::col::text);
+    }
     search.setTextToShowWhenEmpty ("Cerca...", ui::col::textFaint);
     search.setFont (ui::font (14.0f));
     search.applyFontToAllText (ui::font (14.0f));

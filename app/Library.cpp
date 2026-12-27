@@ -57,6 +57,10 @@ juce::var Library::songToVar (const pbc::Song& s)
     set (o, "format", 1);
     set (o, "title", str (s.title));
     set (o, "key", str (s.key));
+    if (! s.artist.empty()) set (o, "artist", str (s.artist));
+    if (! s.album.empty()) set (o, "album", str (s.album));
+    if (! s.cover.empty()) set (o, "cover", str (s.cover));
+    if (s.manualOutputs) set (o, "manualOutputs", true);
     set (o, "lengthSeconds", s.lengthSeconds);
     set (o, "analysed", s.analysed);
     set (o, "userEditedStructure", s.userEditedStructure);
@@ -114,6 +118,7 @@ juce::var Library::songToVar (const pbc::Song& s)
         set (v, "part", sc.part);
         set (v, "id", sc.id);
         set (v, "loopMask", (juce::int64) sc.loopMask);
+        if (sc.appClick >= 0) set (v, "appClick", sc.appClick);
         sections.add (v);
     }
     set (o, "sections", sections);
@@ -191,6 +196,10 @@ pbc::Song Library::songFromVar (const juce::var& o)
     pbc::Song s;
     s.title = std8 (o["title"]);
     s.key = std8 (o["key"]);
+    s.artist = std8 (o["artist"]);
+    s.album = std8 (o["album"]);
+    s.cover = std8 (o["cover"]);
+    s.manualOutputs = bval (o, "manualOutputs", false);
     s.lengthSeconds = num (o, "lengthSeconds", 0.0);
     s.analysed = bval (o, "analysed", false);
     s.meterChosen = bval (o, "meterChosen", false);
@@ -237,6 +246,7 @@ pbc::Song Library::songFromVar (const juce::var& o)
             sc.part = inum (v, "part", -1);
             sc.id = inum (v, "id", 0);
             sc.loopMask = (uint32_t) (juce::int64) num (v, "loopMask", 0.0);
+            sc.appClick = inum (v, "appClick", -1);
             s.sections.push_back (sc);
         }
 
@@ -403,6 +413,7 @@ bool Library::updateSong (const juce::String& id, const pbc::Song& song)
         return false;
     if (writeAtomically (songFile (id), juce::JSON::toString (songToVar (song), false)))
         savedJson[id] = json;
+    if (onSongSaved) onSongSaved (id);
     return true;
 }
 

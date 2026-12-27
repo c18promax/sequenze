@@ -19,6 +19,8 @@ struct Section
     int id = 0;                   // stable within the song (arrangements refer to it); 0 = not assigned yet
     uint32_t loopMask = 0;        // which loop lanes play in this section (bit i = lane i)
 
+    int appClick = -1;            // multitracks with a click: 1 = here the app's click plays instead, 0 = never, -1 = by part
+
     int endBar() const { return startBar + lengthBars; }
 };
 
@@ -81,7 +83,9 @@ class Song
 {
 public:
     std::string title;
-    std::string key;
+    std::string key;            // of the original multitrack
+    std::string artist, album;
+    std::string cover;          // name of the picture in the library ("" = none)
     TempoMap tempo;
     std::vector<Track> tracks;  // empty tracks => "empty song" (click + pad only)
     std::vector<PadSlot> pads;
@@ -121,6 +125,10 @@ public:
     float padCutoffHz = 20000.0f; // low-pass on the pad (20000 = open)
 
     // ---- arrangement ----
+    bool manualOutputs = false;  // outputs chosen by hand in the mixer: spreadOutputs() leaves them alone
+    // One mono output for each track of a card with `outputs` outputs. Click and guide keep theirs for
+    // themselves; more tracks than outputs: the music shares. Two outputs only: everything in stereo on 1-2.
+    void spreadOutputs (int outputs);
     void ensureSectionIds();     // gives an id to new sections (and to duplicated ones)
     void syncArrangements();     // after structure edits: drops blocks whose section no longer exists
     int sectionIndexById (int id) const;

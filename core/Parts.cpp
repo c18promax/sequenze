@@ -89,4 +89,5 @@ int guessedPartForIndex (int sectionIndex, int totalSections)
     static const int cycle[6] = { Strofa, Ritornello, Strofa, Ritornello, Bridge, Ritornello };
     return cycle[(sectionIndex - 1) % 6];
 }
+bool usesAppClick (const Section& s) { return s.appClick >= 0 ? s.appClick == 1 : (s.part == Finale || s.part == Outro); }
 } // namespace pbc

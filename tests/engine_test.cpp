@@ -1371,6 +1371,53 @@ int main()
         e.audioDeviceStopped();
     }
 
+    // ---- 23b. a live ending: the song's click drifts, the app's steady one takes over from its bar line ------
+    {
+        const auto live = dir.getChildFile ("liveclick.wav");
+        writeWav (live, 12.0, [] (double t) // 120 BPM up to 6 s (3 bars), then slower and 20 ms early
+        {
+            const double inBeat = t < 5.98 ? std::fmod (t, 0.5) : std::fmod (t - 5.98, 0.53);
+            return inBeat < 0.01 ? 0.8f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1500.0 * t) : 0.0f;
+        });
+        auto song = makeSong ({ live }, { 0 });
+        song.tracks[0].role = (int) pbc::TrackRole::Click;
+        song.sections.clear();
+        for (int k = 0; k < 2; ++k) { pbc::Section x; x.startBar = k * 3; x.lengthBars = 3; song.sections.push_back (x); }
+        song.ensureSectionIds();
+        pbc::setSectionPart (song, 0, pbc::Strofa);
+        pbc::setSectionPart (song, 1, pbc::Finale);
+        for (int round = 0; round < 3; ++round) // by itself; switched off for this part; the app's click muted
+        {
+            song.sections[1].appClick = round == 1 ? 0 : -1;
+            AudioEngine e (dm);
+            e.loadSong (song, dir);
+            e.audioDeviceAboutToStart (&device);
+            e.setClickLevels (1.0f, 0.7f, 0.0f, 0.0f);
+            e.setClickChannel (5);
+            e.setClickEnabled (round != 2);
+            for (int i = 0; i < 200 && ! e.clickMaskReady(); ++i) pump (10);
+            e.play();
+            Capture c;
+            render (e, c, 11.5);
+            auto peak = [&] (int ch, double from, double to) { double p = 0; for (size_t i = (size_t) (from * sr); i < (size_t) (to * sr); ++i) p = std::max (p, (double) std::abs (c.ch[(size_t) ch][i])); return p; };
+            CHECK (peak (0, 0.0, 5.7) > 0.3);
+            CHECK (peak (5, 0.0, 5.9) < 1.0e-6); // before: only the song's
+            if (round == 0)
+            {
+                CHECK (peak (0, 5.95, 11.4) < 1.0e-6); // from the ending on: only the app's, on the grid, no beat missing
+                for (double t = 6.0; t < 11.0; t += 0.5)
+                {
+                    CHECK (peak (5, t, t + 0.05) > 0.3);
+                    CHECK (peak (5, t + 0.2, t + 0.45) < 0.05);
+                }
+            }
+            else
+                CHECK (peak (0, 5.95, 11.4) > 0.3);
+            e.stop();
+            e.audioDeviceStopped();
+        }
+    }
+
     // ---- 24. one file missing: the song plays without it, the indexes stay in place; mutes are kept ------
     {
         const auto a = dir.getChildFile ("m-a.wav"), b = dir.getChildFile ("m-gone.wav"), c = dir.getChildFile ("m-c.wav");

@@ -1,6 +1,7 @@
 #pragma once
 #include "Song.h"
 #include <juce_core/juce_core.h>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -78,6 +79,8 @@ public:
     static juce::var songToVar (const pbc::Song& song);
     static pbc::Song songFromVar (const juce::var& v);
     static juce::String songToJson (const pbc::Song& song);
+
+    std::function<void (const juce::String& id)> onSongSaved; // something of a song has just changed
 
     juce::File rootFolder() const { return root; }
 

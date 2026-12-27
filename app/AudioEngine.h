@@ -478,6 +478,12 @@ private:
     std::mutex clickMaskLock;
     std::vector<std::shared_ptr<pbc::ClickMask>> clickMasks; // kept: the audio thread may still read one
     void analyseSongClick();
+    // parts where the app's click plays instead of the song's own (endings): device samples in the file
+    struct Takeover { std::vector<std::pair<int64_t, int64_t>> ranges; };
+    std::atomic<const Takeover*> takeoverPtr { nullptr };
+    std::vector<std::shared_ptr<Takeover>> takeovers; // kept: the audio thread may still read one
+    void publishTakeover();
+    bool appClickAudible() const { return clickOn.load() && clickAuto.load() && ! clickHeld.load(); }
     juce::ThreadPool& backgroundPool();
     // click first
     std::atomic<bool> prerollOn { false }, prerollArm { false };

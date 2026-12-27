@@ -313,11 +313,12 @@ void MixerComponent::rebuild()
         strip->onOutput = [this, i, nMono = monos.size()] (int index)
         {
             if (index < nMono)
-                engine.setStemMonoOutput (i, index);
+                { engine.setStemMonoOutput (i, index); engine.songForEditing().manualOutputs = true; }
             else
             {
                 engine.setStemMonoOutput (i, -1);
                 engine.setStemOutputPair (i, index - nMono);
+                engine.songForEditing().manualOutputs = true;
             }
         };
     }

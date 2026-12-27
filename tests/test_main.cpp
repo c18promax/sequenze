@@ -5,6 +5,7 @@
 #include "Loudness.h"
 #include "GridDetect.h"
 #include "TapGrid.h"
+#include "Tags.h"
 #include "Cues.h"
 #include "GuideCues.h"
 #include "VoiceCommands.h"
@@ -1334,6 +1335,67 @@ static void testVoiceCommands()
     CHECK (parseCueFileName ("Chorus 99999999999.wav").number == 0);
 }
 
+static void testOutputs()
+{
+    Song s;
+    for (int role : { 1, 2, 0, 0, 0, 0 }) { Track t; t.role = role; s.tracks.push_back (t); }
+    auto outs = [&s] { std::vector<int> v; for (const auto& t : s.tracks) v.push_back (t.monoOutput); return v; };
+    s.spreadOutputs (10);
+    CHECK ((outs() == std::vector<int> { 0, 1, 2, 3, 4, 5 }));
+    s.spreadOutputs (4); // the music shares, click and guide do not
+    CHECK ((outs() == std::vector<int> { 0, 1, 2, 3, 2, 3 }));
+    s.spreadOutputs (2);
+    CHECK ((outs() == std::vector<int> { -1, -1, -1, -1, -1, -1 }));
+    s.tracks[3].monoOutput = 7;
+    s.manualOutputs = true;
+    s.spreadOutputs (10);
+    CHECK (s.tracks[3].monoOutput == 7 && s.tracks[0].monoOutput == -1);
+}
+
+static void testTags()
+{
+    auto build = [] (int version, bool unsync)
+    {
+        std::vector<uint8_t> frames;
+        auto frame = [&] (const char* id, std::vector<uint8_t> body)
+        {
+            const auto n = body.size();
+            for (int i = 0; i < (version == 2 ? 3 : 4); ++i) frames.push_back ((uint8_t) id[i]);
+            if (version == 2) for (int s : { 16, 8, 0 }) frames.push_back ((uint8_t) (n >> s));
+            else if (version == 3) for (int s : { 24, 16, 8, 0 }) frames.push_back ((uint8_t) (n >> s));
+            else for (int s : { 21, 14, 7, 0 }) frames.push_back ((uint8_t) ((n >> s) & 127));
+            if (version != 2) { frames.push_back (0); frames.push_back (0); }
+            frames.insert (frames.end(), body.begin(), body.end());
+        };
+        frame (version == 2 ? "TP1" : "TPE1", { 0, 'J', 'o', 's', 0xe9 });                                   // Latin-1
+        frame (version == 2 ? "TAL" : "TALB", { 1, 0xff, 0xfe, 'C', 0, 'i', 0, 't', 0, 0xe0, 0, 0, 0 });      // UTF-16
+        std::vector<uint8_t> pic { 0, 'i', 'm', 'a', 'g', 'e', '/', 'j', 'p', 'g', 0, 3, 0, 0xff, 0xd8, 0xff, 0xe0 };
+        for (int i = 0; i < 400; ++i) pic.push_back ((uint8_t) i);
+        frame (version == 2 ? "PIC" : "APIC", pic);
+        frame (version == 2 ? "TBP" : "TBPM", { 3, '7', '8' });
+        if (unsync)
+        {
+            std::vector<uint8_t> u;
+            for (auto b : frames) { u.push_back (b); if (b == 0xff) u.push_back (0); }
+            frames = u;
+        }
+        std::vector<uint8_t> out { 'I', 'D', '3', (uint8_t) version, 0, (uint8_t) (unsync ? 0x80 : 0) };
+        const auto n = frames.size() + 20;
+        for (int s : { 21, 14, 7, 0 }) out.push_back ((uint8_t) ((n >> s) & 127));
+        out.insert (out.end(), frames.begin(), frames.end());
+        out.insert (out.end(), 20, 0);
+        return out;
+    };
+    for (auto [v, u] : { std::pair<int, bool> { 2, false }, { 3, false }, { 4, false }, { 3, true } })
+    {
+        const auto d = build (v, u);
+        const auto t = readId3 (d.data(), d.size());
+        CHECK (t.artist == "Jos\xc3\xa9" && t.album == "Cit\xc3\xa0" && t.bpm == "78");
+        CHECK (t.picture.size() == 404 && t.picture[1] == 0xd8);
+        for (size_t cut = 0; cut < d.size(); ++cut) readId3 (d.data(), cut); // a broken file: nothing bad happens
+    }
+}
+
 static void testVoiceIntent()
 {
     using A = VoiceCommand::Action;
@@ -1410,6 +1472,8 @@ int main()
     testSeamlessPad();
     testCompoundClick();
     testTapGrid();
+    testOutputs();
+    testTags();
     testVoiceIntent();
     testLoops();
     testGuideCues();

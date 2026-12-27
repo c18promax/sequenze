@@ -296,6 +296,26 @@ void Song::doubleTempo()
     }
 }
 
+void Song::spreadOutputs (int outputs)
+{
+    if (manualOutputs) return;
+    int alone = 0;
+    for (const auto& t : tracks)
+        if (t.active && (t.role == 1 || t.role == 2)) ++alone; // click, guide
+    const bool room = outputs > 2 && outputs > alone;
+    int next = 0, shared = 0;
+    for (auto& t : tracks)
+    {
+        if (! t.active) continue;
+        t.outputPair = 0;
+        t.monoOutput = -1;
+        if (room && (t.role == 1 || t.role == 2)) t.monoOutput = next++;
+    }
+    for (auto& t : tracks)
+        if (t.active && room && t.monoOutput < 0)
+            t.monoOutput = alone + shared++ % (outputs - alone);
+}
+
 void Song::regrid (const TempoMap& now)
 {
     std::vector<int> a, b;

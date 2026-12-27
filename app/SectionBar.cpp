@@ -453,6 +453,8 @@ void SectionBar::showBlockMenu (int k)
     juce::PopupMenu m;
     m.addSectionHeader (juce::String (k + 1) + ". " + blockName (k));
     m.addItem (5, "Ripeti una volta", true, engine.isBlockLooped (k));
+    if (engine.getSong().hasClickTrack() && k >= 0 && k < n)
+        m.addItem (6, "Click di Sequenze", true, pbc::usesAppClick (engine.getSong().sections[(size_t) engine.playBlocks()[(size_t) k].section]));
     m.addItem (1, "Duplica (ripeti subito dopo)");
     m.addItem (2, empty ? "Elimina" : "Togli dall'arrangiamento", n > 1);
     if (empty && k >= 0 && k < n)
@@ -481,6 +483,13 @@ void SectionBar::showBlockMenu (int k)
         auto idOf = [&] (int sectionIndex) { return sections[(size_t) sectionIndex].id; };
 
         if (r == 5) { self.engine.toggleBlockLoop (k); self.lastKey = {}; self.repaint(); return; }
+        if (r == 6)
+        {
+            auto& sc = self.engine.songForEditing().sections[(size_t) self.engine.playBlocks()[(size_t) k].section];
+            sc.appClick = pbc::usesAppClick (sc) ? 0 : 1;
+            self.structureEdited();
+            return;
+        }
         if (r >= 6000 && r < 7000)
         {
             const int sec = self.engine.playBlocks()[(size_t) k].section;

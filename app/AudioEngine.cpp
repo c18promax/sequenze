@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "Parts.h"
 #include "ResamplingSource.h"
 #include "Transposer.h"
 #include <algorithm>
@@ -359,6 +360,24 @@ void AudioEngine::rebuildBlocks()
     blocks = pbc::buildPlayBlocks (song, sampleRate);
     loopFlags.resize (blocks.size(), 0);
     rebuildAnnouncements();
+    publishTakeover();
+}
+
+void AudioEngine::publishTakeover()
+{
+    auto t = std::make_shared<Takeover>();
+    if (song.hasClickTrack())
+        for (const auto& s : song.sections)
+            if (pbc::usesAppClick (s))
+            {
+                const auto a = song.tempo.barToSample (s.startBar, sampleRate), b = song.tempo.barToSample (s.endBar(), sampleRate);
+                if (! t->ranges.empty() && t->ranges.back().second == a) t->ranges.back().second = b;
+                else t->ranges.push_back ({ a, b });
+            }
+    if (! takeovers.empty() && takeovers.back()->ranges == t->ranges) return;
+    if (takeovers.size() > 16) takeovers.erase (takeovers.begin());
+    takeovers.push_back (t);
+    takeoverPtr = t.get();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1789,6 +1808,19 @@ void AudioEngine::renderBank (int bank, juce::AudioBuffer<float>& dest, int n, i
                                                            audio->getReadPointer (juce::jmin (ch, audio->getNumChannels() - 1), srcOffset),
                                                            to - from);
                 }
+        // the song's click gives way to the app's (a little before the bar line: a live click may be early)
+        if (pos >= 0 && s->role == (int) pbc::TrackRole::Click && appClickAudible())
+            if (const auto* t = takeoverPtr.load())
+            {
+                const auto early = (int64_t) (0.06 * sampleRate);
+                for (const auto& [a, b] : t->ranges)
+                {
+                    const auto from = juce::jlimit<int64_t> (0, n, a - early - pos), to = juce::jlimit<int64_t> (0, n, b - early - pos);
+                    if (to > from)
+                        for (int ch = 0; ch < s->numChannels; ++ch)
+                            juce::FloatVectorOperations::clear (view.getWritePointer (ch, (int) from), (int) (to - from));
+                }
+            }
         mixStem (*s, view, dest, n, soloNow);
     }
 }
@@ -2269,7 +2301,7 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
         // the song's own click wins: the app's click only on the beats where it is silent
         const bool masked = clickAuto.load() && songHasClick.load();
         const auto* mask = masked ? clickMaskPtr.load() : nullptr;
-        if (clickOn.load() && ! clickHeld.load() && (! masked || mask != nullptr))
+        if (clickOn.load() && ! clickHeld.load())
         {
             pbc::ClickSettings cs;
             cs.accent = clickAccent.load();
@@ -2282,7 +2314,25 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
 
             juce::FloatVectorOperations::clear (clickScratch.data(), chunk);
             if (const auto* tm = audioTempoPtr.load())
-                pbc::ClickGenerator::render (*tm, cs, sampleRate, pos, clickScratch.data(), chunk);
+            {
+                const auto* t = masked ? takeoverPtr.load() : nullptr;
+                for (int at = 0; at < chunk;) // stretches with and without the song's click
+                {
+                    bool ours = false;
+                    int64_t end = pos + chunk;
+                    if (t != nullptr)
+                        for (const auto& [a, b] : t->ranges)
+                        {
+                            if (pos + at >= a && pos + at < b) { ours = true; end = juce::jmin (end, b); }
+                            else if (a > pos + at) end = juce::jmin (end, a);
+                        }
+                    const int n = (int) (end - (pos + at));
+                    cs.mask = ours ? nullptr : mask;
+                    if (ours || ! masked || mask != nullptr)
+                        pbc::ClickGenerator::render (*tm, cs, sampleRate, pos + at, clickScratch.data() + at, n);
+                    at += n;
+                }
+            }
             juce::FloatVectorOperations::multiply (clickScratch.data(), clickGain.load(), chunk);
             keepMax (clickPeak, peakOf (clickScratch.data(), chunk));
 

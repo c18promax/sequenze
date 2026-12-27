@@ -4,6 +4,7 @@
 #include "AudioEngine.h"
 #include "MidiClock.h"
 #include "GuideAnalyzer.h"
+#include "SongInfo.h"
 #include <optional>
 #include "RhythmScan.h"
 #include "VoiceInput.h"
@@ -51,6 +52,8 @@ struct AppSettings
     juce::String voiceMic, voicePedal;  // the input card, the MIDI pedal ("cc 64", "nota 36")
     int voiceChannel = 0;
     bool voiceSave = false;             // keep every take in a folder (to teach it, to understand mistakes)
+    bool monoPerTrack = true;           // every multitrack: one mono output per track (unless chosen by hand)
+    int monoLastOutput = 0;             // up to this output (0 = the card's last): the others stay free, e.g. for MainStage
     bool showRouting = false;           // output selectors in the mixer also with a two-output card
 };
 
@@ -90,6 +93,8 @@ public:
     std::unique_ptr<juce::VBlankAttachment> vblank;
     void wake();                       // something moves: the timer back to thirty times a second
     void reanalyse();                  // grid and parts again (asks before replacing your own structure)
+    int outputsForTracks() const;
+    void applyOutputs();               // the loaded song, on the card as it is now
     void spreadOutputs();              // one mono output per track
     void toggleGeneratedGuide();
     // files (or a folder) dropped on the window: a new song
@@ -123,7 +128,9 @@ public:
     // Adds the multitrack to the library and the current setlist, loads it and starts the analysis.
     juce::String loadSongFromFiles (const juce::Array<juce::File>& files, const juce::String& title,
                                     double bpm, double firstBarSeconds, const juce::String& key = {},
-                                    std::optional<pbc::TimeSignature> meter = {}); // no meter: from the click
+                                    std::optional<pbc::TimeSignature> meter = {}, // none: from the click
+                                    const juce::String& artist = {}, const juce::String& album = {}, const juce::Image& cover = {});
+    void openSidecar (const juce::File& f); // a ".sequenza" file: the work done on a song, from this or another computer
     void loadEmptySong (const juce::String& title, double bpm, std::optional<pbc::TimeSignature> meter = {});
     void applyLeveller();
 
@@ -260,6 +267,9 @@ private:
     void updateVoice();
     void onVoice (const VoiceInput::Answer& a);
     static juce::File voiceTakesFolder();
+    songinfo::Writer sidecars { library };
+    void offerSidecar (const juce::File& f, const juce::Array<juce::File>& files);
+    void askNewSong (const juce::Array<juce::File>& files);
     void scanRhythm();
     void giveHitsToTimeline();
     void tapOne();

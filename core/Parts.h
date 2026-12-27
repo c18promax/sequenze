@@ -4,6 +4,10 @@
 
 namespace pbc
 {
+// Endings of live recordings slow down, and their click with them: there the app's steady click takes over,
+// so it is already the one that goes on after the song. Every part can say otherwise.
+bool usesAppClick (const Section& s);
+
 // Musical parts a section can be. Section::part holds one of these (or -1 for a custom name).
 enum Part : int
 {

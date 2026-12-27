@@ -25,6 +25,10 @@ public:
     std::function<void()> onNewEmptySong;
     std::function<void (const juce::String& songId)> onSongRemovedFromLibrary;
     std::function<void()> onSetlistSwitched;
+    std::function<void (const juce::String& songId)> onExport; // the song's ".sequenza" file
+    void setSort (int s);                              // the library: 0 title, 1 author, 2 album, 3 BPM, 4 key
+    int sort() const { return sortBox.getSelectedId() - 1; }
+    std::function<void()> onSortChanged;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -36,7 +40,10 @@ private:
     void showTransitionMenu (const juce::String& songId, juce::Rectangle<int> screenArea);
     void askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);
     void addToSetlist (const juce::String& songId);
-    juce::StringArray visibleIds() const;
+    juce::StringArray visibleIds() const; // songs, and "#name" for the title of a group
+    bool isClosed (const juce::String& group) const;
+    void fold (const juce::String& group);
+    juce::String groupOf (const pbc::Song& s) const;
 
     Library& library;
     juce::String setlistId, currentId, queuedId;
@@ -49,6 +56,8 @@ private:
     ui::IconButton importButton { ui::IconButton::Icon::None, "+ Tracce" };
     ui::IconButton emptyButton { ui::IconButton::Icon::None, "+ Click e pad" };
     juce::TextEditor search;
+    juce::ComboBox sortBox;
+    juce::StringArray closedGroups; // folded, by "sort|name"
     juce::Viewport viewport;
     std::unique_ptr<List> list;
 

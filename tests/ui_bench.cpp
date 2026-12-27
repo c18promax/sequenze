@@ -312,16 +312,129 @@ int main (int argc, char** argv)
                     wr->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
                     fs.add (f);
                 }
-                {
-                    mc->lastFolder = dir;
-                    mc->askSongDetails (fs);
-                    pump (400);
-                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("nuovo.png")); modal()->exitModalState (0); }
-                    pump (200);
-                }
                 mc->loadSongFromFiles (fs, "Gratitude", 78.0, 0.0, "B", pbc::TimeSignature { 6, 8 });
                 waitFor ([&] { return ! mc->isAnalysing(); }, 60000);
                 check (mc->engine.getSong().tempo.timeSignature().denominator == 8 && std::abs (mc->engine.getSong().tempo.initialBpm() - 78.0) < 0.01, "78 in 6/8 chosen at import stays, without a click");
+                {   // author, album, cover, and the ".sequenza" file: another computer finds the work
+                    juce::Image art (juce::Image::RGB, 900, 700, true);
+                    { juce::Graphics g (art); g.setGradientFill ({ juce::Colours::orange, 0, 0, juce::Colours::purple, 900, 700, false }); g.fillAll(); }
+                    {
+                        const auto first = mc->currentSong();
+                        mc->library.removeSong (first);
+                        mc->setlistPanel.onSongRemovedFromLibrary (first);
+                    }
+                    for (const auto& f : dir.findChildFiles (juce::File::findFiles, false, "*.sequenza")) f.deleteFile();
+                    mc->loadSongFromFiles (fs, "Gratitude", 78.0, 0.0, "B", pbc::TimeSignature { 6, 8 }, "Brandon Lake", "House of Miracles", art);
+                    waitFor ([&] { return ! mc->isAnalysing(); }, 60000);
+                    const auto id = mc->currentSong();
+                    auto& song = mc->engine.songForEditing();
+                    song.sections.clear();
+                    for (int k = 0; k < 4; ++k) { pbc::Section x; x.startBar = k * 6; x.lengthBars = 6; song.sections.push_back (x); }
+                    song.ensureSectionIds();
+                    const int parts[] = { pbc::Intro, pbc::Strofa, pbc::Ritornello, pbc::Bridge };
+                    for (int k = 0; k < 4; ++k) pbc::setSectionPart (song, k, parts[k]);
+                    song.newArrangementFromCurrent ("Domenica");
+                    song.editableArrangement().blocks = { song.sections[2].id, song.sections[0].id, song.sections[2].id };
+                    song.tracks[2].gainDb = -4.5f;
+                    song.userEditedStructure = true;
+                    mc->engine.notifyStructureChanged();
+                    mc->syncCurrentSong();
+                    {   // 20 outputs: guide on 1, the others after it; by hand stays by hand
+                        const auto& t = mc->engine.getSong().tracks;
+                        check (t[0].monoOutput == 0 && t[1].monoOutput == 1 && t[2].monoOutput == 2 && mc->engine.stemMonoOutput (2) == 2, "one mono output per track, by itself");
+                        mc->mixer.stemStrips[2]->onOutput (9);
+                        mc->applyOutputs();
+                        check (mc->engine.stemMonoOutput (2) == 9, "an output chosen by hand stays");
+                        mc->spreadOutputs();
+                        check (mc->engine.stemMonoOutput (2) == 2, "and the button puts them back");
+                    }
+                    const auto file = dir.getChildFile ("Gratitude.sequenza");
+                    check (waitFor ([&] { return file.loadFileAsString().contains ("Domenica"); }, 20000), "the file of the song appears by itself in its folder");
+                    check (! file.loadFileAsString().contains (dir.getFullPathName()), "without the paths of this computer");
+
+                    const auto away = pics.getChildFile ("altro mac"), tracks = away.getChildFile ("Disco").getChildFile ("Gratitude");
+                    away.deleteRecursively();
+                    dir.copyDirectoryTo (tracks);
+                    Library other (away.getChildFile ("Sequenze"));
+                    juce::Array<juce::File> there;
+                    for (const auto& f : fs) there.add (tracks.getChildFile (f.getFileName()));
+                    const auto found = songinfo::sidecarFor (there);
+                    const auto back = songinfo::fromSidecar (other, found);
+                    check (back.has_value() && back->artist == "Brandon Lake" && back->album == "House of Miracles" && back->key == "B" && back->sections.size() == 4
+                               && back->arrangements.size() == 1 && back->arrangements[0].blocks.size() == 3 && std::abs (back->tracks[2].gainDb + 4.5f) < 0.01f
+                               && std::abs (back->tempo.initialBpm() - 78.0) < 1.0e-6 && back->tempo.timeSignature().denominator == 8, "on another computer: grid, parts, arrangement, levels, author");
+                    check (back.has_value() && juce::File (juce::String (back->tracks[0].file)).getParentDirectory() == tracks && songinfo::cover (other, back->cover).getWidth() == 500, "its own tracks, and the cover");
+
+                    // changed on that computer while this one changed it too: nobody's work is lost
+                    {
+                        auto theirs = *back;
+                        theirs.title = "Gratitude";
+                        theirs.sections[1].name = "Altrove";
+                        file.replaceWithText (songinfo::toSidecar (other, theirs, tracks, 12345));
+                    }
+                    mc->engine.songForEditing().tracks[2].gainDb = -7.0f;
+                    mc->syncCurrentSong();
+                    check (waitFor ([&] { return dir.getChildFile ("Gratitude (precedente).sequenza").existsAsFile(); }, 20000)
+                               && songinfo::fromSidecar (mc->library, file)->tracks[2].gainDb < -6.9f
+                               && dir.getChildFile ("Gratitude (precedente).sequenza").loadFileAsString().contains ("12345"), "work done elsewhere is kept beside");
+                    mc->engine.songForEditing().title = "Gratitude live";
+                    mc->syncCurrentSong();
+                    check (waitFor ([&] { return dir.getChildFile ("Gratitude live.sequenza").existsAsFile(); }, 20000) && ! file.existsAsFile(), "a new title: the file follows");
+
+                    // dropped back in: the same song of the library, not a second one
+                    const auto count = mc->library.songs().size();
+                    mc->engine.songForEditing().sections[0].lengthBars = 5;
+                    mc->openSidecar (dir.getChildFile ("Gratitude live.sequenza"));
+                    check (mc->library.songs().size() == count && mc->currentSong() == id && mc->engine.getSong().sections[0].lengthBars == 6, "opened: its place in the library is the same");
+                    mc->askSongDetails (fs);
+                    pump (400);
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("usa.png")); modal()->exitModalState (0); }
+                    pump (200);
+                    mc->lastFolder = dir;
+                    mc->askNewSong (fs);
+                    pump (400);
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("nuovo.png")); modal()->exitModalState (0); }
+                    pump (200);
+                    showSongWindow (*mc);
+                    pump (500);
+                    if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("canzone.png")); modal()->exitModalState (0); }
+                    pump (200);
+
+                    struct Extra { const char *title, *artist, *album, *key; double bpm; };
+                    juce::StringArray made;
+                    for (const auto& x : std::vector<Extra> { { "Holy Forever", "Chris Tomlin", "Always", "C", 72 }, { "Goodness of God", "Bethel Music", "Victory", "Ab", 63 },
+                                                              { "Praise You Anywhere", "Brandon Lake", "Coat of Many Colors", "Bb", 76 }, { "Center", "Bethel Music", "Moments", "F", 66 },
+                                                              { "Noel", "Chris Tomlin", "Holy Roar", "F#m", 69 }, { "Nuovo brano", "", "", "", 120 } })
+                    {
+                        pbc::Song e;
+                        e.title = x.title; e.artist = x.artist; e.album = x.album; e.key = x.key;
+                        e.tempo = pbc::TempoMap (x.bpm, { 4, 4 }, 0.0);
+                        e.lengthSeconds = 300; e.analysed = true;
+                        made.add (mc->library.addSong (e));
+                    }
+                    auto& panel = mc->setlistPanel;
+                    panel.libraryTab.onClick();
+                    for (int by = 0; by < 5; ++by)
+                    {
+                        panel.setSort (by);
+                        pump (100);
+                        shot (panel, pics.getChildFile ("libreria-" + juce::String (by) + ".png"));
+                    }
+                    panel.setSort (1);
+                    const auto ids = panel.visibleIds();
+                    check (ids[0] == "#Bethel Music" && ids.indexOf ("#Brandon Lake") > 0 && ids.indexOf ("#Senza autore") > ids.indexOf ("#Chris Tomlin"), "the library by author");
+                    const auto before = panel.visibleIds().size();
+                    panel.fold ("Bethel Music");
+                    check (panel.visibleIds().size() == before - 2, "a group folds");
+                    panel.fold ("Bethel Music");
+                    panel.setSort (4);
+                    const auto k = panel.visibleIds();
+                    check (k.indexOf ("#G# / Ab") > k.indexOf ("#C") && k.indexOf ("#F# / Gb minore") > k.indexOf ("#B"), "by original key");
+                    panel.setSort (0);
+                    panel.setlistTab.onClick();
+                    for (const auto& m : made) mc->library.removeSong (m);
+                    panel.refresh();
+                }
                 mc->loadSongFromFiles (fs, "Piu sto con te", 120.0, 0.0, "D");
                 waitFor ([&] { return ! mc->isAnalysing() && ! mc->peakBuilder->isThreadRunning(); }, 60000);
                 mc->engine.startClickFirst();
