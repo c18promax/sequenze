@@ -68,6 +68,8 @@ class MainComponent : public juce::Component,
 public:
     void setSkin (int skin);
     std::function<void()> onFullScreen, onLookChanged; // the window: whole screen on / off; another skin or zoom
+    std::function<void()> onFillScreen;    // as big as it can be, menu bar and Dock in sight; and back
+    std::function<bool()> isScreenFilled;
     bool coveringScreen = false;
     static constexpr int minWidth = 1100, minHeight = 600; // the smallest window
     MainComponent();

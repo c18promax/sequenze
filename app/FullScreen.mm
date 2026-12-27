@@ -17,6 +17,7 @@ static SequenzeGreenButton* target = nil;
 static NSWindow* covered = nil;
 static NSRect frameBefore;
 static NSWindowStyleMask maskBefore;
+static NSRect smallFrame = { { 0, 0 }, { 0, 0 } };
 
 static NSWindow* windowOf (juce::Component& c)
 {
@@ -65,6 +66,40 @@ static void fit (NSWindow* w)
 {
     NSScreen* s = [w screen] != nil ? [w screen] : [NSScreen mainScreen];
     if (s != nil) [w setFrame: [s frame] display: YES];
+}
+
+static NSRect roomFor (NSWindow* w)
+{
+    NSScreen* s = [w screen] != nil ? [w screen] : [NSScreen mainScreen];
+    return s != nil ? [s visibleFrame] : [w frame];
+}
+
+bool isFilled (juce::Component& c)
+{
+    NSWindow* w = windowOf (c);
+    if (w == nil || w == covered) return false;
+    const NSRect f = [w frame], r = roomFor (w);
+    // (a window made as big as it goes by hand, or by macOS with its small margins, counts too)
+    return NSWidth (f) >= NSWidth (r) - 24.0 && NSHeight (f) >= NSHeight (r) - 24.0;
+}
+
+void fill (juce::Component& c, bool on)
+{
+    NSWindow* w = windowOf (c);
+    if (w == nil || w == covered) return;
+    if (on)
+    {
+        if (! isFilled (c)) smallFrame = [w frame];
+        [w setFrame: roomFor (w) display: YES];
+        return;
+    }
+    NSRect r = smallFrame;
+    if (NSWidth (r) < 1.0) // never seen smaller: four fifths of the room, in the middle
+    {
+        const NSRect room = roomFor (w);
+        r = NSInsetRect (room, NSWidth (room) * 0.1, NSHeight (room) * 0.1);
+    }
+    [w setFrame: r display: YES];
 }
 
 bool cover (juce::Component& c, bool on)

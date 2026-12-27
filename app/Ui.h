@@ -194,6 +194,15 @@ inline juce::Font px (float size, int weight = 500)
                     : weight >= 600 ? (h ? fonts::hankenSemiBold() : fonts::interSemiBold()) : (h ? fonts::hankenMedium() : fonts::interMedium());
     return juce::Font (juce::FontOptions (face).withPointHeight (size));
 }
+// A text too long for its place is written smaller (never squeezed), on the same middle line; only below `least` it is cut
+inline void drawShrunk (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> r, float size, int weight, juce::Justification j, float least)
+{
+    auto f = px (size, weight);
+    if (const float w = juce::GlyphArrangement::getStringWidth (f, text); w > r.getWidth() - 1.0f && w > 0.0f)
+        f = px (juce::jmax (least, std::floor (size * (r.getWidth() - 1.0f) / w * 4.0f) / 4.0f), weight);
+    g.setFont (f);
+    g.drawText (text, r, j, true);
+}
 // Hanken Grotesk is a little smaller than Inter at the same size: one pixel more in buttons and labels, and they look the same
 inline float even (float size) { return currentSkin == Skin::Orologio ? size + 1.0f : size; }
 inline juce::Colour ink() { return currentSkin == Skin::Orologio ? juce::Colour (0xff000000) : juce::Colour (0xff0d1a14); } // on the accent
@@ -707,7 +716,8 @@ public:
             }
             g.setColour (i == selected ? col::accent : col::textDim);
             g.setFont (font (13.0f, i == selected));
-            g.drawText (items[i], r, juce::Justification::centred, true);
+            if (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), items[i]) > r.getWidth() - 6.0f) g.drawFittedText (items[i], r.reduced (3.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.75f);
+            else g.drawText (items[i], r, juce::Justification::centred, true);
         }
     }
     void mouseUp (const juce::MouseEvent& e) override
@@ -731,7 +741,8 @@ private:
     int selected = -1;
 };
 
-juce::Image appIcon (Skin, int size); // the app's icon in this skin
+juce::Image appIcon (Skin, int size, bool glassy = true); // the app's icon in this skin. glassy: with the glass edge macOS
+                                                            // gives to the icons of the files, but not to those set while running
 
 inline juce::String dbText (float db)
 {

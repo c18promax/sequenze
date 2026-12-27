@@ -192,6 +192,7 @@ int main (int argc, char** argv)
                 juce::FileOutputStream o (pics.getChildFile ("icona" + juce::String (k) + ".png"));
                 o.setPosition (0); o.truncate();
                 juce::PNGImageFormat().writeImageToStream (ui::appIcon ((ui::Skin) k, 1024), o);
+                if (k == 0) { juce::FileOutputStream f (pics.getChildFile ("icona-file.png")); juce::PNGImageFormat().writeImageToStream (ui::appIcon (ui::Skin::Sequenze, 1024, false), f); }
             }
             const auto list = juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("SKINS", "0,1,2"), ",", "");
             for (const auto& s : list)
@@ -239,6 +240,8 @@ int main (int argc, char** argv)
                 }
             }
             const auto id = mc->addToLibrary (one);
+            plain ("No One Like The Lord", "E", 72, 500);
+            { auto l = mc->library.songs().back(); juce::Image c (juce::Image::RGB, 200, 200, true); { juce::Graphics gg (c); gg.fillAll (juce::Colours::orange.darker()); } if (juce::SystemStats::getEnvironmentVariable ("COVER", "") == "1") { l.song.cover = songinfo::saveCover (mc->library, c); mc->library.updateSong (l.id, l.song); } }
             plain ("Holy Forever", "F", 72, 323);
             plain ("Gratitude", "B", 78, 545);
             plain ("Raise a Hallelujah", "Db", 82.0021, 467);
@@ -398,7 +401,7 @@ int main (int argc, char** argv)
                 {
                     showSettingsWindow (*mc, (SettingsPage) p);
                     pump (300);
-                    if (modal() != nullptr) modal()->exitModalState (0);
+                    if (modal() != nullptr) { if (k >= 3) shot (*modal(), pics.getChildFile ("impostazioni-" + juce::String (k) + "-" + juce::String (p) + ".png")); modal()->exitModalState (0); }
                     pump (200);
                 }
             }

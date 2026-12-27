@@ -284,15 +284,23 @@ public:
                     const auto tr = sl->transitionAfter (ids[i]);
                     const auto b = transitionButton (i).toFloat();
                     const bool special = tr.mode != TransitionMode::CueNext;
-                    if (! ui::board()) // (the board: the sign alone)
+                    const bool hot = i == hoverTransition;
+                    if (ui::board())
                     {
-                    g.setColour (special ? ui::col::accent.withAlpha (0.25f).overlaidWith (ui::col::panelHi) : ui::col::panelHi);
-                    g.fillEllipse (b);
-                    g.setColour (special ? ui::col::accent : ui::col::line.brighter (0.3f));
-                    g.drawEllipse (b.reduced (0.5f), 1.0f);
+                        g.setColour (hot ? ui::col::raised : ui::col::panelHi);
+                        g.fillEllipse (b);
+                        g.setColour (special ? ui::col::accent : ui::col::line);
+                        g.drawEllipse (b.reduced (1.0f), 2.0f);
                     }
-                    g.setColour (special ? ui::col::accent : ui::board() ? ui::col::textDim.withAlpha (0.7f) : ui::col::text);
-                    drawTransitionIcon (g, b.reduced (5.0f), tr.mode);
+                    else
+                    {
+                        g.setColour (special ? ui::col::accent.withAlpha (0.25f).overlaidWith (ui::col::panelHi) : ui::col::panelHi);
+                        g.fillEllipse (b);
+                        g.setColour (special ? ui::col::accent : ui::col::line.brighter (0.3f));
+                        g.drawEllipse (b.reduced (0.5f), 1.0f);
+                    }
+                    g.setColour (special ? ui::col::accent : ui::col::text);
+                    drawTransitionIcon (g, b.reduced (ui::board() ? 6.0f : 5.0f), tr.mode);
                     if (! tr.continuePad) // the pad stops here: a small mark
                     {
                         g.setColour (ui::col::warn);
@@ -301,7 +309,8 @@ public:
                 }
     }
 
-    // The board: no boxes. A dot by the song that is loaded, its number by the others; the title, and under it key
+    // The board: no boxes. On the left a dot by the song that is loaded and, between two songs, how one goes into the other
+    // (a click changes it); the title, and under it key
     // (a click changes it), tempo and length
     void paintBoardRow (juce::Graphics& g, int i, int y, const LibrarySong& ls)
     {
@@ -317,12 +326,6 @@ public:
         {
             g.setColour (ui::col::accent);
             g.fillEllipse (24.0f, (float) titleY + 9.0f, 10.0f, 10.0f);
-        }
-        else if (inSetlist)
-        {
-            g.setColour (ui::col::textFaint);
-            g.setFont (ui::px (12.0f, 600));
-            g.drawText (juce::String (i + 1), 16, titleY, 26, 28, juce::Justification::centred);
         }
         int right = getWidth() - 20;
         if (! inSetlist)
@@ -351,8 +354,7 @@ public:
             g.drawImage (image, square, juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
         }
         g.setColour (current ? ui::col::text : i == hoverRow ? ui::col::text.withAlpha (0.85f) : ui::col::textDim);
-        g.setFont (ui::px (small ? 17.0f : 20.0f, current ? 700 : 500));
-        g.drawFittedText (juce::String (ls.song.title), 46, titleY, right - 46, 27, juce::Justification::centredLeft, 1, 0.8f);
+        ui::drawShrunk (g, juce::String (ls.song.title), juce::Rectangle<int> (46, titleY, right - 46, 27).toFloat(), small ? 17.0f : 20.0f, current ? 700 : 500, juce::Justification::centredLeft, 12.0f);
 
         g.setFont (ui::px (14.0f, 500));
         const auto key = keyButton (i);
@@ -391,7 +393,12 @@ public:
 
     juce::Rectangle<int> transitionButton (int row) const
     {
-        return { getWidth() - (ui::board() ? 44 : 40), (row + 1) * rowHeight() - 12, 24, 24 };
+        if (ui::board()) // the column of the dot, clear of the dot itself
+        {
+            const int d = ui::metrics.small ? 26 : 32;
+            return { 29 - d / 2, (row + 1) * rowHeight() - (ui::metrics.small ? 16 : 14), d, d };
+        }
+        return { getWidth() - 40, (row + 1) * rowHeight() - 12, 24, 24 };
     }
 
     int rowAt (int y) const
@@ -408,10 +415,15 @@ public:
     {
         const int row = rowAt (e.y);
         const bool key = overKey (row, e.getPosition());
+        int over = -1;
+        if (ui::board() && ! owner.showingLibrary)
+            for (int i = 0; i + 1 < ids.size(); ++i)
+                if (transitionButton (i).expanded (3).contains (e.getPosition())) over = i;
+        if (over != hoverTransition) { hoverTransition = over; repaint(); }
         if (key != hoverKey) { hoverKey = key; repaint(); }
         setHover (row);
     }
-    void mouseExit (const juce::MouseEvent&) override { hoverKey = false; setHover (-1); }
+    void mouseExit (const juce::MouseEvent&) override { hoverKey = false; if (hoverTransition >= 0) { hoverTransition = -1; repaint(); } setHover (-1); }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -494,6 +506,7 @@ private:
     void setHover (int r) { if (r != hoverRow) { hoverRow = r; repaint(); } }
     SetlistPanel& owner;
     bool hoverKey = false;
+    int hoverTransition = -1;
     int hoverRow = -1, dragRow = -1, dropRow = -1;
     bool dragging = false;
 };

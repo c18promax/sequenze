@@ -294,8 +294,7 @@ void SectionBar::paintBoard (juce::Graphics& g)
             g.setFont (ui::px (11.0f * tk, 600));
             g.drawText (juce::String (i + 1) + "   " + juce::String (s.lengthBars) + " bt", juce::Rectangle<float> (tx, mid + 8.0f * tk, tw, 15.0f * tk), juce::Justification::centredLeft, false);
             g.setColour (now ? ui::ink() : ui::col::text);
-            g.setFont (ui::px (16.0f * tk, 700));
-            g.drawText (juce::String (s.name), juce::Rectangle<float> (tx, mid + 28.0f * tk, tw, 22.0f * tk), juce::Justification::centredLeft, true);
+            ui::drawShrunk (g, juce::String (s.name), juce::Rectangle<float> (tx, mid + 28.0f * tk, tw, 22.0f * tk), 16.0f * tk, 700, juce::Justification::centredLeft, 11.0f * tk);
             if (! now)
             {
                 g.setColour (ui::tint (juce::Colour (s.colour)));
@@ -326,11 +325,9 @@ void SectionBar::paintBoard (juce::Graphics& g)
     g.setFont (ui::px (12.0f * z, 600));
     g.drawText (cardTitle(), juce::Rectangle<float> (0.0f, y, 104.0f, 16.0f * z), juce::Justification::centredLeft, true);
     g.setColour (next ? ui::col::accent : ui::col::text);
-    g.setFont (ui::px (18.0f * juce::jmin (k, 1.15f), 700));
-    g.drawFittedText (cardMain(), juce::Rectangle<float> (0.0f, y + 18.0f * z, 102.0f, 24.0f * z).toNearestInt(), juce::Justification::centredLeft, 1, 0.6f);
+    ui::drawShrunk (g, cardMain(), juce::Rectangle<float> (0.0f, y + 18.0f * z, 102.0f, 24.0f * z), 18.0f * juce::jmin (k, 1.15f), 700, juce::Justification::centredLeft, 11.0f);
     g.setColour (ui::col::textDim);
-    g.setFont (ui::px (11.0f, 500));
-    g.drawFittedText (cardSub(), juce::Rectangle<float> (0.0f, y + 43.0f * z, 102.0f, 14.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+    ui::drawShrunk (g, cardSub(), juce::Rectangle<float> (0.0f, y + 43.0f * z, 102.0f, 14.0f), 11.0f, 500, juce::Justification::centredLeft, 9.0f);
 }
 
 void SectionBar::paint (juce::Graphics& g)

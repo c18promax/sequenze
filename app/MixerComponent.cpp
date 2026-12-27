@@ -113,8 +113,7 @@ void MixerStrip::paintBoard (juce::Graphics& g)
     if (g.getClipBounds().getBottom() < getHeight() - nameRowsH) return;
     const int y = getHeight() - nameRowsH;
     g.setColour (ui::col::text);
-    g.setFont (ui::px (11.0f, 700));
-    g.drawText (cfg.name, juce::Rectangle<int> (2, y, getWidth() - 4, 15), juce::Justification::centred, true);
+    ui::drawShrunk (g, cfg.name, juce::Rectangle<int> (3, y, getWidth() - 6, 15).toFloat(), 11.0f, 700, juce::Justification::centred, 8.5f);
     if (cfg.sub.trim().isNotEmpty())
     {
         g.setColour (subColour);
