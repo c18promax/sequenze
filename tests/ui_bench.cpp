@@ -187,6 +187,12 @@ int main (int argc, char** argv)
 
         if (argc > 3 && juce::String (argv[3]) == "tavole") // pictures of every skin: SKINS=0,1,2
         {
+            for (int k = 0; k < ui::skinCount; ++k)
+            {
+                juce::FileOutputStream o (pics.getChildFile ("icona" + juce::String (k) + ".png"));
+                o.setPosition (0); o.truncate();
+                juce::PNGImageFormat().writeImageToStream (ui::appIcon ((ui::Skin) k, 1024), o);
+            }
             const auto list = juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("SKINS", "0,1,2"), ",", "");
             for (const auto& s : list)
             {

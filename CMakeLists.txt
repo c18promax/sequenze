@@ -180,6 +180,7 @@ if(PBC_BUILD_APP)
         app/MixerComponent.cpp
         app/Transposer.cpp
         app/Ui.cpp
+        app/AppIcon.cpp
         app/Library.cpp
         app/SongInfo.cpp
         app/SetlistPanel.cpp
@@ -233,7 +234,8 @@ endif()
 option(PBC_BUILD_ENGINE_TEST "Build the audio engine test" OFF)
 option(PBC_BUILD_BENCH "Build the benchmark" OFF)
 set(PBC_APP_SOURCES app/AudioEngine.cpp app/Peaks.cpp app/TimelineComponent.cpp app/SectionBar.cpp app/MixerComponent.cpp
-    app/Transposer.cpp app/Ui.cpp app/Library.cpp app/SongInfo.cpp app/SetlistPanel.cpp app/MidiClock.cpp app/GuideAnalyzer.cpp
+    app/Transposer.cpp app/Ui.cpp
+        app/AppIcon.cpp app/Library.cpp app/SongInfo.cpp app/SetlistPanel.cpp app/MidiClock.cpp app/GuideAnalyzer.cpp
     app/VoiceRecognizer.cpp app/VoiceInput.cpp)
 function(pbc_dev_target name) # the same flags for both, so the compiler cache builds JUCE once
     juce_add_console_app(${name} PRODUCT_NAME "${name}")
@@ -271,7 +273,8 @@ endif()
 option(PBC_BUILD_LISTEN "Build Sequenze Ascolto" OFF)
 option(PBC_APPLE_SPEECH "Sequenze Ascolto: also the Mac's own speech recognition" ON)
 if(PBC_BUILD_APP AND PBC_BUILD_LISTEN AND PBC_WITH_WHISPER)
-    set(PBC_LISTEN_SOURCES app/ascolto/Ascolto.cpp app/VoiceRecognizer.cpp app/Ui.cpp app/Library.cpp app/GuideAnalyzer.cpp)
+    set(PBC_LISTEN_SOURCES app/ascolto/Ascolto.cpp app/VoiceRecognizer.cpp app/Ui.cpp
+        app/AppIcon.cpp app/Library.cpp app/GuideAnalyzer.cpp)
     if(APPLE AND PBC_APPLE_SPEECH)
         enable_language(OBJCXX)
         list(APPEND PBC_LISTEN_SOURCES app/ascolto/AppleSpeech.mm)

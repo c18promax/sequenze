@@ -731,6 +731,8 @@ private:
     int selected = -1;
 };
 
+juce::Image appIcon (Skin, int size); // the app's icon in this skin
+
 inline juce::String dbText (float db)
 {
     if (db <= -59.5f)
