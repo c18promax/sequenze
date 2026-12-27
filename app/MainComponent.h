@@ -66,6 +66,7 @@ class MainComponent : public juce::Component,
                       private juce::ChangeListener
 {
 public:
+    void setSkin (int skin);
     std::function<void()> onFullScreen, onLookChanged; // the window: whole screen on / off; another skin or zoom
     bool coveringScreen = false;
     static constexpr int minWidth = 1100, minHeight = 600; // the smallest window
@@ -210,7 +211,6 @@ private:
     void offerRelink (const juce::String& songId, int missing);
     void chooseRelinkFolder();
     void relinkFromFolder (const juce::File& folder);
-    void setSkin (int skin);
     static const juce::Array<int>& zoomSteps();
     static bool zoomFits (int percent);   // the smallest window still fits the screen
     void setZoom (int percent);           // the window keeps its size, what is inside grows or shrinks

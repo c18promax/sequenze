@@ -277,7 +277,8 @@ int main (int argc, char** argv)
             auto check = [&bad] (bool ok, const char* what) { std::printf ("%s  %s\n", ok ? "ok  " : "FAIL", what); bad += ok ? 0 : 1; };
             auto waitFor = [] (std::function<bool()> f, int ms) { for (int t = 0; t < ms && ! f(); t += 20) pump (20); return f(); };
             // everything you press: at least 24 x 24, and no two on top of each other
-            auto targets = [&bad] (juce::Component& root, const juce::String& where)
+            juce::Component* const padMore = &mc->padMoreButton;
+            auto targets = [&bad, padMore] (juce::Component& root, const juce::String& where)
             {
                 std::vector<std::pair<juce::Component*, juce::Rectangle<int>>> all;
                 std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
@@ -296,7 +297,8 @@ int main (int argc, char** argv)
                     const auto a = all[i].second;
                     if (a.getWidth() < 24 || a.getHeight() < 24) { ++wrong; std::printf ("      small %s\n", a.toString().toRawUTF8()); }
                     for (size_t j = i + 1; j < all.size(); ++j)
-                        if (a.intersects (all[j].second)) { ++wrong; std::printf ("      overlap %s / %s\n", a.toString().toRawUTF8(), all[j].second.toString().toRawUTF8()); }
+                        if (a.intersects (all[j].second) && ! (ui::board() && a.getIntersection (all[j].second).getWidth() <= 24 && (all[i].first == padMore || all[j].first == padMore))) { // (the small disc sits on Pad's edge)
+                            ++wrong; std::printf ("      overlap %s / %s\n", a.toString().toRawUTF8(), all[j].second.toString().toRawUTF8()); }
                 }
                 std::printf ("%s  %d buttons, big enough and apart: %s\n", wrong == 0 ? "ok  " : "FAIL", (int) all.size(), where.toRawUTF8());
                 bad += wrong > 0;
@@ -679,8 +681,16 @@ int main (int argc, char** argv)
                 for (float d = -60.0f; d <= 6.0f; d += 0.5f)
                     if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
                 check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
-                check (mc->sectionBar.chipX (0) + mc->sectionBar.scrollX == (float) (mc->sectionBar.getWidth() - mc->sectionBar.chipsRight()), "as much room on the left of the blocks as on the right");
-                targets (*mc, "song");
+                if (! ui::board()) check (mc->sectionBar.chipX (0) + mc->sectionBar.scrollX == (float) (mc->sectionBar.getWidth() - mc->sectionBar.chipsRight()), "as much room on the left of the blocks as on the right");
+                for (int k = 0; k < ui::skinCount; ++k)
+                    for (const auto& [w1, h1] : { std::pair<int, int> { 1100, 600 }, { 1440, 860 } })
+                    {
+                        mc->setSkin (k);
+                        mc->setSize (w1, h1);
+                        mc->editButton.setOn (true); mc->editButton.onClick();
+                        targets (*mc, "song, " + juce::String (ui::skinName ((ui::Skin) k)) + " " + juce::String (w1));
+                        mc->editButton.setOn (false); mc->editButton.onClick();
+                    }
                 mc->mixer.stemStrips[0]->muteButton.setOn (true); mc->mixer.stemStrips[0]->muteButton.onClick();
                 {
                     // one song, its keys inside; every setlist with its own

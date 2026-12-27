@@ -325,12 +325,8 @@ void MainComponent::resizedBoard()
     boardHeader = { x0, 0, W - x0, headH };
 
     const int by = H - (small ? 34 : 48), d = small ? 52 : 60;
-    int x = W - 62;
-    for (auto* b : { &menuButton, &editButton, &padButton, &keyButton })
-    {
-        b->setBounds (x - d / 2, by - d / 2, d, d);
-        x -= 65;
-    }
+    for (const auto& [b, x] : { std::pair<ui::IconButton*, int> { &menuButton, 62 }, { &editButton, 127 }, { &padButton, 193 }, { &keyButton, 258 } })
+        b->setBounds (W - x - d / 2, by - d / 2, d, d);
     if (welcome != nullptr) padButton.setBounds (editButton.getBounds()); // no song: Edit and the key are away
     padMoreButton.setBounds (padButton.getBounds().getCentreX() + (small ? 13 : 12), padButton.getY() - 4, 24, 24);
     padMoreButton.toFront (false);

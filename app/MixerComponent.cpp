@@ -98,7 +98,7 @@ void MixerStrip::layoutBoard()
     fader.setMain (cfg.master);
     fader.setBounds (c - 42, top, 55, juce::jmax (40, bottom - top));
     meter.setBounds (ui::Fader::travel (fader.getBounds()).withX (c + 18).withWidth (10));
-    if (moreButton != nullptr) moreButton->setBounds (c + 16, h - nameRowsH - 4, 30, 24);
+    if (moreButton != nullptr) moreButton->setBounds (c + 16, h - nameRowsH - 2, 30, 24);
 }
 
 void MixerStrip::paintBoard (juce::Graphics& g)
