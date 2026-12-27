@@ -201,8 +201,8 @@ void TimelineComponent::zoomBy (double factor, double anchorX)
 
 void TimelineComponent::resized()
 {
-    addPartButton.setBounds (headerW - 62, rulerH + 5, 56, sectionH - 10);
-    tapButton.setBounds (8, rulerH + 5, 44, sectionH - 10);
+    addPartButton.setBounds (headerW - 62, rulerH + 4, 56, sectionH - 8);
+    tapButton.setBounds (8, rulerH + 4, 44, sectionH - 8);
     updateLoopButton();
     clampView();
 }
@@ -287,7 +287,7 @@ void TimelineComponent::updateLoopButton()
         const int laneH = juce::jmax (0, laneHeight());
         const int y = juce::jmin (getHeight() - 34, lanesTop() + laneH * engine.numLoopLanes() + 8);
         if (getHeight() < lanesTop() + 42) // folded: no room below, so next to "+ Parte" (an empty song has no Tap there)
-            addLoopButton.setBounds (4, rulerH + 5, 50, sectionH - 10);
+            addLoopButton.setBounds (4, rulerH + 4, 50, sectionH - 8);
         else
             addLoopButton.setBounds (10, y, headerW - 20, 26);
     }
@@ -761,7 +761,7 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
     g.setColour (ui::col::panel);
     g.fillRect (0, rulerH, headerW, sectionH);
     g.setColour (ui::col::textDim);
-    g.setFont (ui::font (10.0f, true));
+    g.setFont (ui::font (11.0f, true));
     // (the corner holds the owner's TIMELINE toggle)
     if (arranged) // the file's own order needs no label
         g.drawText ("Arrangiamento", 10, rulerH, headerW - 14, sectionH, juce::Justification::centredLeft, true);
@@ -786,7 +786,7 @@ void TimelineComponent::paintLaneHeaders (juce::Graphics& g)
             if (laneH >= 30)
             {
                 g.setColour (ui::col::textFaint);
-                g.setFont (ui::font (9.5f));
+                g.setFont (ui::font (10.5f));
                 g.drawText (engine.loopLaneInfo (i), 10, y + laneH / 2 + 1, headerW - 14, laneH / 2 - 3, juce::Justification::topLeft, true);
             }
         }

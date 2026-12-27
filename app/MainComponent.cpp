@@ -368,7 +368,7 @@ void MainComponent::resized()
         timeline.setBounds (r);
     }
     // the toggle in the ruler's corner, the same open or folded
-    timelineButton.setBounds (timeline.getX() + gutter, timeline.getY() + 2, TimelineComponent::headerW - 2 * gutter, TimelineComponent::rulerH - 4);
+    timelineButton.setBounds (timeline.getX() + gutter, timeline.getY(), TimelineComponent::headerW - 2 * gutter, TimelineComponent::rulerH);
     timelineButton.toFront (false);
     if (welcome != nullptr)
         welcome->setBounds (setlistPanel.getRight(), headerH, getWidth() - setlistPanel.getRight(), getHeight() - headerH - footerH);

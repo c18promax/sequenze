@@ -191,6 +191,31 @@ int main (int argc, char** argv)
             int bad = 0;
             auto check = [&bad] (bool ok, const char* what) { std::printf ("%s  %s\n", ok ? "ok  " : "FAIL", what); bad += ok ? 0 : 1; };
             auto waitFor = [] (std::function<bool()> f, int ms) { for (int t = 0; t < ms && ! f(); t += 20) pump (20); return f(); };
+            // everything you press: at least 24 x 24, and no two on top of each other
+            auto targets = [&bad] (juce::Component& root, const juce::String& where)
+            {
+                std::vector<std::pair<juce::Component*, juce::Rectangle<int>>> all;
+                std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+                {
+                    for (auto* k : c.getChildren())
+                        if (k->isVisible())
+                        {
+                            if (dynamic_cast<ui::IconButton*> (k) != nullptr || dynamic_cast<juce::ComboBox*> (k) != nullptr) all.push_back ({ k, root.getLocalArea (k, k->getLocalBounds()) });
+                            else walk (*k);
+                        }
+                };
+                walk (root);
+                int wrong = 0;
+                for (size_t i = 0; i < all.size(); ++i)
+                {
+                    const auto a = all[i].second;
+                    if (a.getWidth() < 24 || a.getHeight() < 24) { ++wrong; std::printf ("      small %s\n", a.toString().toRawUTF8()); }
+                    for (size_t j = i + 1; j < all.size(); ++j)
+                        if (a.intersects (all[j].second)) { ++wrong; std::printf ("      overlap %s / %s\n", a.toString().toRawUTF8(), all[j].second.toString().toRawUTF8()); }
+                }
+                std::printf ("%s  %d buttons, big enough and apart: %s\n", wrong == 0 ? "ok  " : "FAIL", (int) all.size(), where.toRawUTF8());
+                bad += wrong > 0;
+            };
             auto modal = [] { return juce::Component::getCurrentlyModalComponent(); };
 
             check (mc->welcome != nullptr && mc->welcome->isVisible() && ! mc->mixer.isVisible(), "nothing loaded: the welcome page");
@@ -410,6 +435,7 @@ int main (int argc, char** argv)
                             auto& t = mc->timeline;
                             check (t.addLoopButton.isVisible() && t.addPartButton.isVisible() && ! t.addLoopButton.getBounds().intersects (t.addPartButton.getBounds()), "+ Loop and + Parte apart");
                             if (folded) shot (t, pics.getChildFile ("piegata.png"));
+                            targets (*mc, folded ? "empty song, folded" : "empty song");
                         }
                         mc->timeline.setEditMode (false);
                         mc->setTimelineHidden (hid);
@@ -567,6 +593,8 @@ int main (int argc, char** argv)
                     if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
                 check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
                 check (mc->sectionBar.chipX (0) + mc->sectionBar.scrollX == (float) (mc->sectionBar.getWidth() - mc->sectionBar.chipsRight()), "as much room on the left of the blocks as on the right");
+                targets (*mc, "song");
+                mc->mixer.stemStrips[0]->muteButton.setOn (true); mc->mixer.stemStrips[0]->muteButton.onClick();
                 mc->mixer.stemStrips[2]->fader.setDb (-6.8f, true);
                 mc->setlistPanel.libraryTab.onClick();
                 pump (200);

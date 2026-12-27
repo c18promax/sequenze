@@ -51,6 +51,8 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
         addAndMakeVisible (muteButton);
         muteButton.setToggleable (true);
         muteButton.setOnColour (ui::col::mute);
+        muteButton.setSolidOn (true);
+        soloButton.setSolidOn (true);
         muteButton.onClick = [this] { if (onMute) onMute (muteButton.isOn()); };
     }
     if (cfg.hasSolo)
@@ -106,8 +108,8 @@ void MixerStrip::paint (juce::Graphics& g)
     if (cfg.sub.trim().isNotEmpty())
     {
         g.setColour (subColour);
-        g.setFont (ui::font (9.5f));
-        g.drawText (cfg.sub, nameArea.translated (0, 14), juce::Justification::centred, true);
+        g.setFont (ui::font (10.5f));
+        g.drawText (cfg.sub, nameArea.translated (0, 15), juce::Justification::centred, true);
     }
 }
 
@@ -149,11 +151,11 @@ void MixerStrip::resized()
     // the same rows in every strip: value, fader + meter, mute/solo, output, name
     auto r = getLocalBounds().reduced (4, 0);
     if (moreButton != nullptr)
-        moreButton->setBounds (getWidth() / 2 - 11, getHeight() - nameRowsH + 18, 22, 14); // under the name, centred
+        moreButton->setBounds (getWidth() / 2 - 20, getHeight() - nameRowsH + 17, 40, 24); // under the name, centred
     r.removeFromTop (26);
     r.removeFromBottom (nameRowsH);
 
-    auto outRow = r.removeFromBottom (22);
+    auto outRow = r.removeFromBottom (24);
     if (cfg.master)
     {
         // master: no output, the fader runs down to the mute, which sits right above the name

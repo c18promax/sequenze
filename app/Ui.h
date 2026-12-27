@@ -15,8 +15,8 @@ inline juce::Colour panelHi   { 0xff202328 };
 inline juce::Colour raised    { 0xff2a2e34 };
 inline juce::Colour line      { 0xff2a2d33 };
 inline juce::Colour text      { 0xffe8eaed };
-inline juce::Colour textDim   { 0xff8a9099 };
-inline juce::Colour textFaint { 0xff5b616a };
+inline juce::Colour textDim   { 0xffa3a9b2 };
+inline juce::Colour textFaint { 0xff868d97 };
 inline juce::Colour accent    { 0xff45d07b };
 inline juce::Colour warn      { 0xffe6b93f };
 inline juce::Colour hot       { 0xffe5484d };
@@ -49,8 +49,8 @@ inline void applySkin (Skin s)
         col::raised = juce::Colour (0x24ffffff);
         col::line = juce::Colour (0x1cffffff);
         col::text = juce::Colour (0xffeef1f6);
-        col::textDim = juce::Colour (0xff9aa3b2);
-        col::textFaint = juce::Colour (0xff6b7383);
+        col::textDim = juce::Colour (0xffa8b0be);
+        col::textFaint = juce::Colour (0xff8a93a3);
         col::accent = juce::Colour (0xff7ee2b8);
         col::warn = juce::Colour (0xffe8b25a);
         col::hot = juce::Colour (0xffee5a5f);
@@ -67,8 +67,8 @@ inline void applySkin (Skin s)
         col::raised = juce::Colour (0xff464646);
         col::line = juce::Colour (0xff121212);
         col::text = juce::Colour (0xffdcdcdc);
-        col::textDim = juce::Colour (0xff9b9b9b);
-        col::textFaint = juce::Colour (0xff6a6a6a);
+        col::textDim = juce::Colour (0xffb6b6b6);
+        col::textFaint = juce::Colour (0xff9e9e9e);
         col::accent = juce::Colour (0xffffa53a);
         col::warn = juce::Colour (0xffffe14d);
         col::hot = juce::Colour (0xffff5a3c);
@@ -84,8 +84,8 @@ inline void applySkin (Skin s)
         col::raised = juce::Colour (0xff2a2e34);
         col::line = juce::Colour (0xff2a2d33);
         col::text = juce::Colour (0xffe8eaed);
-        col::textDim = juce::Colour (0xff8a9099);
-        col::textFaint = juce::Colour (0xff5b616a);
+        col::textDim = juce::Colour (0xffa3a9b2);
+        col::textFaint = juce::Colour (0xff868d97);
         col::accent = juce::Colour (0xff45d07b);
         col::warn = juce::Colour (0xffe6b93f);
         col::hot = juce::Colour (0xffe5484d);
@@ -186,6 +186,7 @@ public:
     void setFontSize (float s) { if (fontSize != s) { fontSize = s; repaint(); } }
 
     void setBare (bool b) { bare = b; repaint(); } // text only, no box (tabs, small tools)
+    void setSolidOn (bool b) { solidOn = b; repaint(); } // on = full colour, to be seen from a distance (mute, solo)
     void setAlignLeft (bool b) { alignLeft = b; repaint(); } // text on the left (lists)
     void enablementChanged() override { repaint(); }
 
@@ -200,14 +201,14 @@ public:
         const float dim = isEnabled() ? 1.0f : 0.35f;
         auto fill = down ? col::raised.brighter (0.15f) : (hover ? col::raised : (bare ? juce::Colours::transparentBlack : col::panelHi));
         if (on)
-            fill = onColour.withAlpha (bare ? 0.10f : hover ? 0.28f : 0.20f);
+            fill = solidOn ? (hover ? onColour.brighter (0.15f) : onColour) : onColour.withAlpha (bare ? 0.10f : hover ? 0.28f : 0.20f);
         if (! fill.isTransparent())
         {
             g.setColour (fill.withMultipliedAlpha (dim));
             g.fillRoundedRectangle (r, ui::corner (7.0f));
         }
 
-        const auto ink = (on ? onColour : (bare ? col::textDim : col::text)).withMultipliedAlpha (dim);
+        const auto ink = (on ? (solidOn ? solid (col::bg) : onColour) : (bare ? col::textDim : col::text)).withMultipliedAlpha (dim);
         g.setColour (ink);
 
         if (icon == Icon::None)
@@ -312,7 +313,7 @@ private:
     Icon icon;
     juce::String text;
     bool toggleable = false, on = false, down = false, hover = false, bare = false, alignLeft = false;
-    bool onPress = false;
+    bool onPress = false, solidOn = false;
     juce::Colour onColour = col::accent;
     bool followAccent = true;
     float fontSize = 12.0f;
@@ -471,13 +472,13 @@ public:
         // the scale on the left: 0 dB stands out, a number where there is room, a short tick every 3 dB in between
         const float edge = cx - capW * 0.5f - 3.0f;
         float lastNumber = -100.0f;
-        g.setFont (font (8.5f, true));
+        g.setFont (font (9.5f, true));
         for (int d : { 6, 0, -6, -12, -18, -24, -40, -60 })
         {
             const float ty = yFor ((float) d);
             g.setColour (d == 0 ? col::text.withAlpha (0.85f) : col::textFaint);
             g.fillRect (edge - (d == 0 ? 7.0f : 5.0f), ty - 0.5f, d == 0 ? 7.0f : 5.0f, 1.0f);
-            if (ty - lastNumber < 11.0f) continue;
+            if (ty - lastNumber < 12.0f) continue;
             lastNumber = ty;
             g.setColour (d == 0 ? col::text.withAlpha (0.85f) : col::textDim.withAlpha (0.8f));
             g.drawText (d > 0 ? "+" + juce::String (d) : juce::String (std::abs (d)),

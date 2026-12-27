@@ -54,7 +54,7 @@ public:
     void resized() override;
 
     static constexpr int stripWidth = 78;
-    static constexpr int nameRowsH = 34; // name + second line, same in every strip
+    static constexpr int nameRowsH = 42; // name + second line, same in every strip
     bool nameDown = false, nameDragging = false;
 
 private:
@@ -93,7 +93,7 @@ public:
     void resized() override;
     void paint (juce::Graphics&) override;
 
-    static constexpr int preferredHeight = 250;
+    static constexpr int preferredHeight = 262;
 
 private:
     class Container : public juce::Component {};

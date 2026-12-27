@@ -227,7 +227,7 @@ private:
     juce::Rectangle<int> footerBounds() const { return { 0, getHeight() - footerH, getWidth(), footerH }; }
 
     static constexpr int headerH = 80;
-    static constexpr int footerH = 26;
+    static constexpr int footerH = 30;
 
     AudioEngine::BlockClock blockClock;     // first callback on the device: numbers the blocks (song transitions)
     juce::AudioDeviceManager deviceManager; // declared first: outlives the engine

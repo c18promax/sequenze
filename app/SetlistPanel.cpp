@@ -700,10 +700,15 @@ void SetlistPanel::showSetlistMenu()
         }
         else if (r == 4 && sl != nullptr)
         {
-            self.library.removeSetlist (self.setlistId);
-            self.setlistId.clear();
-            self.refresh();
-            if (self.onSetlistSwitched) self.onSetlistSwitched();
+            // it can't be undone: its name and how much is in it, unless there is nothing to lose
+            if (sl->songIds.isEmpty()) { self.removeSetlists ({ sl->id }); return; }
+            auto opts = juce::MessageBoxOptions().withTitle ("Elimina \"" + sl->name + "\"")
+                            .withMessage (juce::String (sl->songIds.size()) + (sl->songIds.size() == 1 ? " canzone. Resta" : " canzoni. Restano") + " nella libreria.")
+                            .withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (&self);
+            juce::AlertWindow::showAsync (opts, [safe, id = sl->id] (int b)
+            {
+                if (safe != nullptr && b == 1) safe->removeSetlists ({ id });
+            });
         }
     });
 }
