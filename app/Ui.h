@@ -731,7 +731,8 @@ private:
     int selected = -1;
 };
 
-juce::Image appIcon (Skin, int size); // the app's icon in this skin
+juce::Image appIcon (Skin, int size, bool glassy = true); // the app's icon in this skin. glassy: with the glass edge macOS
+                                                            // gives to the icons of the files, but not to those set while running
 
 inline juce::String dbText (float db)
 {

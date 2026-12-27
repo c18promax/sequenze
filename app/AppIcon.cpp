@@ -20,7 +20,7 @@ juce::Point<float> along (float s) // the middle line of the S, on 1024 x 1024; 
 }
 }
 
-juce::Image appIcon (Skin skin, int size)
+juce::Image appIcon (Skin skin, int size, bool glassy)
 {
     juce::Image image (juce::Image::ARGB, size, size, true);
     juce::Graphics g (image);
@@ -64,7 +64,8 @@ juce::Image appIcon (Skin skin, int size)
     {
         const juce::Graphics::ScopedSaveState saved (g);
         g.reduceClipRegion (shape);
-        g.setGradientFill (juce::ColourGradient (top, 0.0f, 100.0f, bottom, 0.0f, 924.0f, false));
+        const float see = glassy ? 0.86f : 1.0f; // a little of the Dock shows through
+        g.setGradientFill (juce::ColourGradient (top.withAlpha (see), 0.0f, 100.0f, bottom.withAlpha (see), 0.0f, 924.0f, false));
         g.fillAll();
         if (lights)
         {
@@ -75,8 +76,30 @@ juce::Image appIcon (Skin skin, int size)
             g.fillAll();
         }
     }
-    g.setColour (rim);
-    g.strokePath (shape, juce::PathStrokeType (6.0f));
+    if (glassy)
+    {
+        const juce::Graphics::ScopedSaveState saved (g);
+        g.reduceClipRegion (shape);
+        // light from above through black glass: a faint veil on the upper half, a glow just inside the edge, a bright rim
+        const auto w = juce::Colours::white;
+        g.setGradientFill (juce::ColourGradient (w.withAlpha (0.13f), 0.0f, 100.0f, w.withAlpha (0.0f), 0.0f, 560.0f, false));
+        g.fillAll();
+        for (const auto& [width, a] : { std::pair<float, float> { 64.0f, 0.030f }, { 40.0f, 0.040f }, { 22.0f, 0.055f } })
+        {
+            g.setColour (w.withAlpha (a));
+            g.strokePath (shape, juce::PathStrokeType (width));
+        }
+        juce::ColourGradient edge (w.withAlpha (0.75f), 260.0f, 100.0f, w.withAlpha (0.55f), 764.0f, 924.0f, false);
+        edge.addColour (0.32, w.withAlpha (0.22f));
+        edge.addColour (0.68, w.withAlpha (0.16f));
+        g.setGradientFill (edge);
+        g.strokePath (shape, juce::PathStrokeType (15.0f)); // half of it is outside the clip
+    }
+    else
+    {
+        g.setColour (rim);
+        g.strokePath (shape, juce::PathStrokeType (6.0f));
+    }
 
     // five blocks, the same gap everywhere; turned upside down it is the same S
     const float gap = square ? 26.0f : 126.0f, cap = square ? 50.0f : 0.0f; // (round ends reach 50 past the line)
@@ -91,7 +114,9 @@ juce::Image appIcon (Skin skin, int size)
         p.startNewSubPath (at (from));
         for (float s = from + 4.0f; s < to; s += 4.0f) p.lineTo (at (s));
         p.lineTo (at (to));
-        g.setColour (blocks[i]);
+        const auto box = p.getBounds();
+        if (glassy) g.setGradientFill (juce::ColourGradient (blocks[i].brighter (0.10f), 0.0f, box.getY() - 50.0f, blocks[i].darker (0.10f), 0.0f, box.getBottom() + 50.0f, false));
+        else g.setColour (blocks[i]);
         g.strokePath (p, juce::PathStrokeType (100.0f, juce::PathStrokeType::mitered, square ? juce::PathStrokeType::butt : juce::PathStrokeType::rounded));
     }
     return image;

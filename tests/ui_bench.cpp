@@ -192,6 +192,7 @@ int main (int argc, char** argv)
                 juce::FileOutputStream o (pics.getChildFile ("icona" + juce::String (k) + ".png"));
                 o.setPosition (0); o.truncate();
                 juce::PNGImageFormat().writeImageToStream (ui::appIcon ((ui::Skin) k, 1024), o);
+                if (k == 0) { juce::FileOutputStream f (pics.getChildFile ("icona-file.png")); juce::PNGImageFormat().writeImageToStream (ui::appIcon (ui::Skin::Sequenze, 1024, false), f); }
             }
             const auto list = juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("SKINS", "0,1,2"), ",", "");
             for (const auto& s : list)
