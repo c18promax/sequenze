@@ -31,6 +31,7 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
     {
         moreButton = std::make_unique<ui::IconButton> (ui::IconButton::Icon::None, juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2")));
         moreButton->setFontSize (9.0f);
+        moreButton->setBare (ui::board());
         moreButton->onClick = [this] { if (onMore) onMore (*moreButton); };
         addAndMakeVisible (*moreButton);
     }
@@ -51,6 +52,7 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
         addAndMakeVisible (muteButton);
         muteButton.setToggleable (true);
         muteButton.setOnColour (ui::col::mute);
+        if (ui::board()) { muteButton.setFontSize (11.0f); soloButton.setFontSize (11.0f); }
         muteButton.setSolidOn (true);
         soloButton.setSolidOn (true);
         muteButton.onClick = [this] { if (onMute) onMute (muteButton.isOn()); };
@@ -77,8 +79,53 @@ MixerStrip::MixerStrip (const Config& c) : cfg (c)
     }
 }
 
+// The board: value, fader, meter, M and S as two discs, name. Everything on the axis of the slot.
+void MixerStrip::layoutBoard()
+{
+    const int c = getWidth() / 2, h = getHeight();
+    const int d = ui::metrics.small ? 26 : 28;
+    int y = h - nameRowsH - 6;            // M and S end here
+    if (cfg.hasOutput && ! cfg.master)
+    {
+        outputBox.setBounds (c - 30, h - nameRowsH - 26, 64, 24);
+        y -= 24;
+    }
+    else if (cfg.outputRow) y -= 24;
+    const bool both = cfg.hasMute && cfg.hasSolo;
+    muteButton.setBounds (both ? c - 1 - d : c - d / 2 + 2, y - d, d, d);
+    soloButton.setBounds (c + 5, y - d, d, d);
+    const int top = ui::metrics.small ? 16 : 22, bottom = y - d + (ui::metrics.small ? 6 : -2); // (half a cap is empty at both ends)
+    fader.setMain (cfg.master);
+    fader.setBounds (c - 42, top, 55, juce::jmax (40, bottom - top));
+    meter.setBounds (ui::Fader::travel (fader.getBounds()).withX (c + 18).withWidth (10));
+    if (moreButton != nullptr) moreButton->setBounds (c + 16, h - nameRowsH - 4, 30, 24);
+}
+
+void MixerStrip::paintBoard (juce::Graphics& g)
+{
+    if (! ui::glass) g.fillAll (ui::col::bg);
+    if (g.getClipBounds().getY() < 26)
+    {
+        g.setFont (ui::px (12.0f, 600));
+        g.setColour (std::abs (fader.getDb()) < 0.05f ? ui::col::textDim : ui::col::accent);
+        g.drawText (dbString, 0, ui::metrics.small ? 2 : 6, getWidth(), 16, juce::Justification::centred, false);
+    }
+    if (g.getClipBounds().getBottom() < getHeight() - nameRowsH) return;
+    const int y = getHeight() - nameRowsH;
+    g.setColour (ui::col::text);
+    g.setFont (ui::px (11.0f, 700));
+    g.drawText (cfg.name, juce::Rectangle<int> (2, y, getWidth() - 4, 15), juce::Justification::centred, true);
+    if (cfg.sub.trim().isNotEmpty())
+    {
+        g.setColour (subColour);
+        g.setFont (ui::px (10.0f, 500));
+        g.drawText (cfg.sub, juce::Rectangle<int> (2, y + (ui::metrics.small ? 14 : 15), getWidth() - 4, 14), juce::Justification::centred, true);
+    }
+}
+
 void MixerStrip::paint (juce::Graphics& g)
 {
+    if (ui::board()) { paintBoard (g); return; }
     auto r = getLocalBounds();
     if (! ui::glass) // glass: the strips sit on the mixer's own pane
     {
@@ -148,6 +195,7 @@ void MixerStrip::mouseUp (const juce::MouseEvent& e)
 
 void MixerStrip::resized()
 {
+    if (ui::board()) { layoutBoard(); return; }
     // the same rows in every strip: value, fader + meter, mute/solo, output, name
     auto r = getLocalBounds().reduced (4, 0);
     if (moreButton != nullptr)
@@ -208,6 +256,7 @@ MixerComponent::MixerComponent (AudioEngine& e) : engine (e)
 
 void MixerComponent::paint (juce::Graphics& g)
 {
+    if (ui::board()) { if (! ui::glass) g.fillAll (ui::col::bg); return; } // glass: the card is drawn behind
     g.fillAll (ui::col::panel);
 }
 
@@ -262,7 +311,7 @@ void MixerComponent::rebuild()
         strip->onNameDragged = [this, i] (int x)
         {
             const int to = dropIndexFor (x);
-            dropMarker.setBounds (to * MixerStrip::stripWidth - 2, 0, 4, container.getHeight());
+            dropMarker.setBounds (to * pitch() - 2, 0, 4, container.getHeight());
             dropMarker.setVisible (true);
             dropMarker.toFront (false);
             stemStrips[i]->setAlpha (0.45f);
@@ -411,6 +460,7 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Master";
         c.hasSolo = c.hasOutput = false;
+        c.outputRow = routing;
         c.master = true;
         c.initialDb = masterDb; // kept from song to song
         masterStrip = std::make_unique<MixerStrip> (c);
@@ -427,12 +477,34 @@ void MixerComponent::rebuild()
 
 int MixerComponent::dropIndexFor (int x) const
 {
-    return juce::jlimit (0, stemStrips.size(), (int) std::lround ((double) x / MixerStrip::stripWidth));
+    return juce::jlimit (0, stemStrips.size(), (int) std::lround ((double) x / pitch()));
 }
 
 void MixerComponent::resized()
 {
     auto r = getLocalBounds();
+    if (ui::board())
+    {
+        // the app's own strips on the right, 100 px each; the tracks share the rest: 96 px, down to 72 before scrolling
+        const int n = stemStrips.size() + loopStrips.size();
+        int fixedN = 0;
+        for (auto* s : { clickStrip.get(), guideStrip.get(), padStrip.get(), masterStrip.get() }) fixedN += s != nullptr;
+        const int each = r.getWidth() < 900 ? 84 : 100;
+        const int room = r.getWidth() - fixedN * each - 10;
+        pitchNow = juce::jlimit (72, MixerStrip::stripWidth, n > 0 ? room / n : 96);
+        const bool scroll = n * pitchNow > room;
+        const int bar = scroll ? viewport.getScrollBarThickness() : 0;
+        auto own = r;
+        for (auto* s : { masterStrip.get(), padStrip.get(), guideStrip.get(), clickStrip.get() })
+            if (s != nullptr) s->setBounds (own.removeFromRight (each).withTrimmedBottom (bar));
+        viewport.setBounds (r.withWidth (room));
+        viewport.setScrollBarsShown (false, scroll);
+        container.setSize (juce::jmax (room, n * pitchNow), r.getHeight() - bar);
+        for (int i = 0; i < stemStrips.size(); ++i) stemStrips[i]->setBounds (i * pitchNow, 0, pitchNow, container.getHeight());
+        for (int i = 0; i < loopStrips.size(); ++i) loopStrips[i]->setBounds ((stemStrips.size() + i) * pitchNow, 0, pitchNow, container.getHeight());
+        return;
+    }
+    pitchNow = 0;
     const int w = MixerStrip::stripWidth;
 
     // the tracks scroll if they don't fit: every strip leaves the same room at the bottom, so all rows line up

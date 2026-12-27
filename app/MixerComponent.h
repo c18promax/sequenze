@@ -18,6 +18,7 @@ public:
         bool master = false;
         float initialDb = 0.0f;
         bool hasMoreButton = false;       // "..." under the name (options menu)
+        bool outputRow = false;           // board: leaves the row of the outputs empty (Master), so that M lines up
         bool lineBefore = false;          // a line on the left: the app's own strips start here
     };
 
@@ -52,9 +53,11 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void paintBoard (juce::Graphics&);
+    void layoutBoard();
 
-    static constexpr int stripWidth = 78;
-    static constexpr int nameRowsH = 42; // name + second line, same in every strip
+    static inline int& stripWidth = ui::metrics.stripW;
+    static inline int& nameRowsH = ui::metrics.nameRowsH; // name + second line, same in every strip
     bool nameDown = false, nameDragging = false;
 
 private:
@@ -104,6 +107,8 @@ private:
     Container container;
     Marker dropMarker;                    // where a dragged track would go
     int dropIndexFor (int x) const;
+    int pitch() const { return pitchNow > 0 ? pitchNow : MixerStrip::stripWidth; } // board: as many tracks as fit
+    int pitchNow = 0;
     juce::OwnedArray<MixerStrip> stemStrips, loopStrips;
     std::unique_ptr<MixerStrip> clickStrip, guideStrip, padStrip, masterStrip;
     int shownOutputs = 0;

@@ -132,7 +132,7 @@ class SetlistPanel::List : public juce::Component
 public:
     explicit List (SetlistPanel& p) : owner (p) {}
 
-    static constexpr int rowH = 58;
+    static int rowHeight() { return ui::board() ? (ui::metrics.small ? 60 : 76) : 58; }
 
     void update()
     {
@@ -146,7 +146,7 @@ public:
     int rowY (int row) const
     {
         int y = 0;
-        for (int i = 0; i < row; ++i) y += isHead (i) ? headH : rowH;
+        for (int i = 0; i < row; ++i) y += isHead (i) ? headH : rowHeight();
         return y;
     }
 
@@ -157,7 +157,7 @@ public:
         for (int i = 0; i < ids.size(); ++i)
         {
             const int top0 = y;
-            y += isHead (i) ? headH : rowH;
+            y += isHead (i) ? headH : rowHeight();
             if (y < g.getClipBounds().getY() || top0 > g.getClipBounds().getBottom()) continue;
             if (isHead (i)) // an author, an album, a tempo, a key
             {
@@ -176,7 +176,8 @@ public:
             }
             const auto* ls = owner.library.findSong (ids[i]);
             if (ls == nullptr) continue;
-            auto r = juce::Rectangle<int> (0, top0, getWidth(), rowH).reduced (8, 3);
+            if (ui::board()) { paintBoardRow (g, i, top0, *ls); continue; }
+            auto r = juce::Rectangle<int> (0, top0, getWidth(), rowHeight()).reduced (8, 3);
             const bool current = ids[i] == owner.currentId;
             const bool queued = ids[i] == owner.queuedId;
             const bool dragged = i == dragRow && dragging;
@@ -272,7 +273,7 @@ public:
         if (dragging && dropRow >= 0)
         {
             g.setColour (ui::col::accent);
-            g.fillRect (10, dropRow * rowH - 1, getWidth() - 20, 2);
+            g.fillRect (10, dropRow * rowHeight() - 1, getWidth() - 20, 2);
         }
 
         // between two songs of the setlist: what happens when the first one ends
@@ -283,11 +284,14 @@ public:
                     const auto tr = sl->transitionAfter (ids[i]);
                     const auto b = transitionButton (i).toFloat();
                     const bool special = tr.mode != TransitionMode::CueNext;
+                    if (! ui::board()) // (the board: the sign alone)
+                    {
                     g.setColour (special ? ui::col::accent.withAlpha (0.25f).overlaidWith (ui::col::panelHi) : ui::col::panelHi);
                     g.fillEllipse (b);
                     g.setColour (special ? ui::col::accent : ui::col::line.brighter (0.3f));
                     g.drawEllipse (b.reduced (0.5f), 1.0f);
-                    g.setColour (special ? ui::col::accent : ui::col::text);
+                    }
+                    g.setColour (special ? ui::col::accent : ui::board() ? ui::col::textDim.withAlpha (0.7f) : ui::col::text);
                     drawTransitionIcon (g, b.reduced (5.0f), tr.mode);
                     if (! tr.continuePad) // the pad stops here: a small mark
                     {
@@ -297,10 +301,86 @@ public:
                 }
     }
 
+    // The board: no boxes. A dot by the song that is loaded, its number by the others; the title, and under it key
+    // (a click changes it), tempo and length
+    void paintBoardRow (juce::Graphics& g, int i, int y, const LibrarySong& ls)
+    {
+        const bool inSetlist = ! owner.showingLibrary, current = ids[i] == owner.currentId, queued = ids[i] == owner.queuedId;
+        const bool small = ui::metrics.small;
+        const int h = rowHeight(), titleY = y + (small ? 8 : 16), subY = titleY + (small ? 25 : 29);
+        if (i == hoverRow || (i == dragRow && dragging))
+        {
+            g.setColour (ui::col::text.withAlpha (i == dragRow && dragging ? 0.12f : 0.05f));
+            g.fillRoundedRectangle (juce::Rectangle<int> (12, y + 4, getWidth() - 24, h - 8).toFloat(), 14.0f);
+        }
+        if (current)
+        {
+            g.setColour (ui::col::accent);
+            g.fillEllipse (24.0f, (float) titleY + 9.0f, 10.0f, 10.0f);
+        }
+        else if (inSetlist)
+        {
+            g.setColour (ui::col::textFaint);
+            g.setFont (ui::px (12.0f, 600));
+            g.drawText (juce::String (i + 1), 16, titleY, 26, 28, juce::Justification::centred);
+        }
+        int right = getWidth() - 20;
+        if (! inSetlist)
+        {
+            const auto* sl = owner.library.findSetlist (owner.setlistId);
+            const bool inList = sl != nullptr && sl->songIds.contains (ids[i]);
+            const auto c = juce::Rectangle<float> ((float) getWidth() - 46.0f, (float) y, 30.0f, (float) h).getCentre();
+            juce::Path p;
+            if (inList) { p.startNewSubPath (c.x - 6.0f, c.y); p.lineTo (c.x - 2.0f, c.y + 4.5f); p.lineTo (c.x + 6.0f, c.y - 5.0f); }
+            else { p.startNewSubPath (c.x - 6.0f, c.y); p.lineTo (c.x + 6.0f, c.y); p.startNewSubPath (c.x, c.y - 6.0f); p.lineTo (c.x, c.y + 6.0f); }
+            g.setColour (inList ? ui::col::accent : ui::col::textDim);
+            g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            right = getWidth() - 50;
+        }
+        if (const auto image = songinfo::cover (owner.library, ls.song.cover); image.isValid())
+        {
+            const float side = small ? 38.0f : 44.0f;
+            const auto square = juce::Rectangle<float> ((float) right - side, (float) y + ((float) h - side) * 0.5f, side, side);
+            right -= (int) side + 8;
+            juce::Path p;
+            p.addRoundedRectangle (square, 8.0f);
+            const juce::Graphics::ScopedSaveState saved (g);
+            g.reduceClipRegion (p);
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.setOpacity (1.0f);
+            g.drawImage (image, square, juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
+        }
+        g.setColour (current ? ui::col::text : i == hoverRow ? ui::col::text.withAlpha (0.85f) : ui::col::textDim);
+        g.setFont (ui::px (small ? 17.0f : 20.0f, current ? 700 : 500));
+        g.drawFittedText (juce::String (ls.song.title), 46, titleY, right - 46, 27, juce::Justification::centredLeft, 1, 0.8f);
+
+        g.setFont (ui::px (14.0f, 500));
+        const auto key = keyButton (i);
+        int x = 46;
+        if (! ls.song.isEmpty() || ! ls.song.key.empty())
+        {
+            const auto k = owner.keyShown (ids[i], ls.song);
+            g.setColour (! k.ready ? ui::col::warn : ! k.original ? ui::col::accent : i == hoverRow && hoverKey ? ui::col::text : ui::col::textDim);
+            g.drawText (k.text, x, subY, key.getWidth(), 19, juce::Justification::centredLeft, false);
+            if (i == hoverRow && hoverKey)
+                g.fillRect ((float) x, (float) subY + 19.0f, juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), k.text), 1.0f);
+            x += juce::roundToInt (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), k.text)) + 12;
+        }
+        g.setColour (queued ? ui::col::warn : ui::col::textDim);
+        juce::String rest = bpmText (ls.song.tempo.initialBpm());
+        if (ls.song.isEmpty()) rest << "    " << (ls.song.generatedGuide && ! ls.song.sections.empty() ? "click + guida" : "click + pad");
+        else if (ls.song.lengthSeconds > 0.0) rest << "    " << lengthText (ls.song.lengthSeconds);
+        if (queued) rest << "    Prossima";
+        else if (inSetlist && ls.song.activeArrangement >= 0 && (size_t) ls.song.activeArrangement < ls.song.arrangements.size())
+            rest << "    " << juce::String (ls.song.arrangements[(size_t) ls.song.activeArrangement].name);
+        g.drawText (rest, x, subY, juce::jmin (right, getWidth() - 46) - x, 19, juce::Justification::centredLeft, true);
+    }
+
     juce::Rectangle<int> keyButton (int row) const
     {
+        if (ui::board()) return { 42, rowY (row) + (ui::metrics.small ? 30 : 41), 40, 26 };
         const int right = getWidth() - 8 - (owner.showingLibrary ? 36 : 8);
-        return { right - 42, rowY (row) + (rowH - 28) / 2, 42, 28 };
+        return { right - 42, rowY (row) + (rowHeight() - 28) / 2, 42, 28 };
     }
     bool overKey (int row, juce::Point<int> p) const
     {
@@ -311,14 +391,14 @@ public:
 
     juce::Rectangle<int> transitionButton (int row) const
     {
-        return { getWidth() - 40, (row + 1) * rowH - 12, 24, 24 };
+        return { getWidth() - (ui::board() ? 44 : 40), (row + 1) * rowHeight() - 12, 24, 24 };
     }
 
     int rowAt (int y) const
     {
         for (int i = 0, at = 0; i < ids.size() && y >= at; ++i)
         {
-            at += isHead (i) ? headH : rowH;
+            at += isHead (i) ? headH : rowHeight();
             if (y < at) return i;
         }
         return -1;
@@ -371,7 +451,7 @@ public:
         if (! dragging && e.getDistanceFromDragStart() > 6) dragging = true;
         if (dragging)
         {
-            dropRow = juce::jlimit (0, ids.size(), (e.y + rowH / 2) / rowH);
+            dropRow = juce::jlimit (0, ids.size(), (e.y + rowHeight() / 2) / rowHeight());
             repaint();
         }
     }
@@ -430,6 +510,9 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
     for (auto* c : std::initializer_list<juce::Component*> { &setlistBox, &setlistMenuButton, &setlistTab, &libraryTab,
                                                             &importButton, &emptyButton, &search, &sortBox, &viewport })
         addAndMakeVisible (c);
+    addChildComponent (switchButton);
+    switchButton.setOutlined (true);
+    switchButton.onClick = [this] { (showingLibrary ? setlistTab : libraryTab).onClick(); };
 
     lookAndFeelChanged();
     setlistBox.onChange = [this]
@@ -856,13 +939,49 @@ void SetlistPanel::showSongMenu (const juce::String& songId, bool inSetlist, int
 
 void SetlistPanel::paint (juce::Graphics& g)
 {
+    if (ui::board()) return; // the card, or the black, is behind
     g.fillAll (ui::col::panel);
     g.setColour (ui::col::line);
     g.fillRect (getWidth() - 1, 0, 1, getHeight());
 }
 
+void SetlistPanel::resizedBoard()
+{
+    const bool small = ui::metrics.small;
+    auto r = getLocalBounds();
+    setlistBox.setBounds (24, 14, 172, 36);
+    setlistMenuButton.setBounds (200, 14, 64, 36);
+    switchButton.setText (showingLibrary ? "Scaletta" : "+ Libreria");
+    switchButton.setBounds (16, r.getHeight() - (small ? 52 : 60), r.getWidth() - 32, small ? 40 : 44);
+    r.setBottom (switchButton.getY() - 8);
+    r.removeFromTop (small ? 54 : 80);
+    for (auto* c : std::initializer_list<juce::Component*> { &importButton, &emptyButton, &search, &sortBox }) c->setVisible (showingLibrary);
+    if (showingLibrary)
+    {
+        if (! small) r.setTop (60);
+        auto row = r.removeFromTop (34).reduced (16, 0);
+        sortBox.setBounds (row.removeFromRight (100));
+        row.removeFromRight (8);
+        search.setBounds (row);
+        r.removeFromTop (8);
+        auto bottom = r.removeFromBottom (small ? 36 : 40).reduced (16, 0);
+        emptyButton.setBounds (bottom.removeFromRight (bottom.getWidth() / 2 - 4));
+        importButton.setBounds (bottom.withTrimmedRight (8));
+        r.removeFromBottom (8);
+    }
+    viewport.setBounds (r);
+    list->setSize (r.getWidth() - (viewport.isVerticalScrollBarShown() ? 8 : 0), list->getHeight());
+    list->update();
+}
+
 void SetlistPanel::resized()
 {
+    switchButton.setVisible (ui::board());
+    setlistTab.setVisible (! ui::board());
+    libraryTab.setVisible (! ui::board());
+    if (ui::board()) { resizedBoard(); return; }
+    importButton.setVisible (true);
+    emptyButton.setVisible (true);
     auto r = getLocalBounds().withTrimmedRight (1);
     auto top = r.removeFromTop (52).reduced (10, 10);
     setlistMenuButton.setBounds (top.removeFromRight (36));
@@ -895,6 +1014,17 @@ void SetlistPanel::resized()
 
 void SetlistPanel::lookAndFeelChanged()
 {
+    const bool b = ui::board();
+    if (b) setlistBox.getProperties().set ("titolo", true);
+    setlistMenuButton.setIcon (b ? ui::IconButton::Icon::None : ui::IconButton::Icon::Menu);
+    setlistMenuButton.setText (b ? "Menu" : "");
+    setlistMenuButton.setBare (b);
+    setlistMenuButton.setFontSize (b ? ui::even (13.0f) : 12.0f);
+    switchButton.setFontSize (14.0f);
+    importButton.setFontSize (b ? ui::even (12.0f) : 12.0f);
+    emptyButton.setFontSize (b ? ui::even (12.0f) : 12.0f);
+    search.setIndents (b ? 14 : 9, 0);
+    resized();
     for (auto* b : { &setlistBox, &sortBox })
     {
         b->setColour (juce::ComboBox::backgroundColourId, ui::col::panelHi);

@@ -36,13 +36,14 @@ private:
     int cardW = 210;
     int chipW = 128;
     float k = 1.0f;
-    static constexpr int gap = 6;
+    int gap = 6;
     int arrW = 150; // the arrangement on the right; the part on the left takes the same room
 
     int chipIndexAt (int x) const;      // -1 none, numBlocks = the "+" chip
     float chipX (int i) const { return (float) (cardW + 12) + (float) i * (float) (chipW + gap) - scrollX; }
     int chipsRight() const { return getWidth() - arrW - 8; }
     void clampScroll();
+    void paintBoard (juce::Graphics&);
     juce::String cardTitle() const, cardMain() const, cardSub() const;
     juce::String blockName (int blockIndex) const;
     juce::Rectangle<float> loopIconBounds (int blockIndex) const;

@@ -1,3 +1,4 @@
+#include "FullScreen.h"
 #include "MainComponent.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -51,9 +52,79 @@ private:
             }
             centreWithSize (w, h);
             setVisible (true);
+
+            auto* mc = dynamic_cast<MainComponent*> (getContentComponent());
+            mc->onFullScreen = [this] { coverScreen (! covering); };
+            mc->onLookChanged = [this] { if (covering) { fullscreen::refit (*this); updateNotch(); } };
+            fullscreen::attach (*this, mc->onFullScreen);
+           #if PBC_SELFTEST
+            selfTest();
+           #endif
         }
 
+        void coverScreen (bool on)
+        {
+            covering = fullscreen::cover (*this, on);
+            setBackgroundColour (covering ? juce::Colours::black : juce::Colour (0xff1c1e21));
+            updateNotch();
+            if (auto* mc = dynamic_cast<MainComponent*> (getContentComponent()))
+            {
+                mc->coveringScreen = covering;
+                mc->grabKeyboardFocus();
+            }
+        }
+
+        // The skins with the title on the left have nothing in the middle at the top: they go up to the edge.
+        // The others have the transport there: they start below the notch.
+        void updateNotch()
+        {
+            const float scale = juce::Desktop::getInstance().getGlobalScaleFactor();
+            const float notch = testNotch >= 0.0f ? testNotch : fullscreen::notchHeight (*this);
+            const int now = covering && ! ui::board() ? (int) std::ceil (notch / scale) : 0;
+            if (now == notchInset) return;
+            notchInset = now;
+            resized();
+        }
+        juce::BorderSize<int> getContentComponentBorder() const override
+        {
+            auto b = DocumentWindow::getContentComponentBorder();
+            b.setTop (b.getTop() + notchInset);
+            return b;
+        }
+
+       #if PBC_SELFTEST
+        void selfTest()
+        {
+            auto say = [this] (const juce::String& what)
+            {
+                const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds());
+                auto* c = getContentComponent();
+                std::printf ("PROVA %s | finestra %s | schermo %s | contenuto %s\n", what.toRawUTF8(), getScreenBounds().toString().toRawUTF8(),
+                             d != nullptr ? d->totalArea.toString().toRawUTF8() : "?", c->getScreenBounds().toString().toRawUTF8());
+                std::fflush (stdout);
+                juce::ChildProcess p;
+                p.start ("screencapture -x " + juce::File::getCurrentWorkingDirectory().getChildFile (what + ".png").getFullPathName());
+                p.waitForProcessToFinish (5000);
+            };
+            auto skin = [this] (int s) { auto* mc = dynamic_cast<MainComponent*> (getContentComponent()); mc->setSkin (s); };
+            const std::vector<std::pair<int, std::function<void()>>> steps {
+                { 3000, [=] { skin (3); } }, { 4000, [=] { say ("1-finestra"); } },
+                { 5000, [=, this] { coverScreen (true); } }, { 7000, [=] { say ("2-tutto-schermo"); } },
+                { 8000, [=, this] { testNotch = 38.0f; skin (2); } }, { 9500, [=] { say ("3-skin-vecchia-notch"); } },
+                { 10000, [=] { skin (4); } }, { 11500, [=] { say ("4-orologio"); } },
+                { 12000, [=, this] { coverScreen (false); } }, { 14000, [=] { say ("5-tornata"); } },
+                { 15000, [=, this] { coverScreen (true); } }, { 17000, [=] { say ("6-di-nuovo"); } },
+                { 18000, [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); } } };
+            for (const auto& [ms, f] : steps) juce::Timer::callAfterDelay (ms, f);
+        }
+       #endif
+
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+
+    private:
+        bool covering = false;
+        int notchInset = 0;
+        float testNotch = -1.0f;
     };
 
     ui::LookAndFeel lookAndFeel;

@@ -202,7 +202,7 @@ void TimelineComponent::zoomBy (double factor, double anchorX)
 void TimelineComponent::resized()
 {
     addPartButton.setBounds (headerW - 62, rulerH + 4, 56, sectionH - 8);
-    tapButton.setBounds (8, rulerH + 4, 44, sectionH - 8);
+    tapButton.setBounds (ui::board() ? 0 : 8, rulerH + 4, ui::board() ? 42 : 44, sectionH - 8);
     updateLoopButton();
     clampView();
 }
@@ -287,9 +287,9 @@ void TimelineComponent::updateLoopButton()
         const int laneH = juce::jmax (0, laneHeight());
         const int y = juce::jmin (getHeight() - 34, lanesTop() + laneH * engine.numLoopLanes() + 8);
         if (getHeight() < lanesTop() + 42) // folded: no room below, so next to "+ Parte" (an empty song has no Tap there)
-            addLoopButton.setBounds (4, rulerH + 4, 50, sectionH - 8);
+            addLoopButton.setBounds (ui::board() ? -2 : 4, rulerH + 4, ui::board() ? 46 : 50, sectionH - 8);
         else
-            addLoopButton.setBounds (10, y, headerW - 20, 26);
+            addLoopButton.setBounds (ui::board() ? 0 : 10, y, headerW - 20, 26);
     }
 }
 
@@ -298,8 +298,8 @@ int TimelineComponent::laneHeight() const
     const int n = numLanes();
     if (n <= 0)
         return 0;
-    const int maxH = song().isEmpty() ? 44 : 64;
-    return juce::jlimit (12, maxH, (getHeight() - lanesTop() - (song().isEmpty() ? 44 : 0)) / n);
+    const int maxH = song().isEmpty() ? 44 : ui::board() ? 52 : 64;
+    return juce::jlimit (ui::board() && ui::metrics.small ? 10 : 12, maxH, (getHeight() - lanesTop() - (song().isEmpty() ? 44 : 0)) / n);
 }
 
 juce::uint32 TimelineComponent::audibleMask() const
@@ -341,8 +341,9 @@ bool TimelineComponent::tick()
     const int x = (int) std::lround (barToX (playBar));
     if (x != lastPlayheadX)
     {
-        repaint (lastPlayheadX - 7, 0, 14, getHeight());
-        repaint (x - 7, 0, 14, getHeight());
+        const int reach = ui::board() ? 9 : 7;
+        repaint (lastPlayheadX - reach, 0, 2 * reach, getHeight());
+        repaint (x - reach, 0, 2 * reach, getHeight());
         lastPlayheadX = x;
         drawn = true;
     }
@@ -411,6 +412,7 @@ void TimelineComponent::paint (juce::Graphics& g)
 {
     const auto clip = g.getClipBounds();
     refreshItems();
+    if (ui::board()) { paintBoard (g, clip); return; }
     g.fillAll (ui::glass ? ui::col::panel : ui::col::bg); // glass: the light behind shows through
     if (clip.getRight() > headerW)
     {
@@ -446,8 +448,12 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
     if (x1 <= x0 || areaH <= 0)
         return;
 
-    g.setColour (ui::col::panel);
-    g.fillRect (headerW, top, getWidth() - headerW, areaH);
+    const bool drawn = ui::board(); // no fill and no tints on the board: the parts are the lines above
+    if (! drawn)
+    {
+        g.setColour (ui::col::panel);
+        g.fillRect (headerW, top, getWidth() - headerW, areaH);
+    }
 
     // section tint behind everything: shows where each part lives, the current one slightly brighter
     const int current = currentItem();
@@ -458,12 +464,15 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
         const float b = (float) barToX (items[i].start + items[i].bars);
         if (b < (float) x0 || a > (float) x1)
             continue;
-        g.setColour (juce::Colour (sections[(size_t) items[i].section].colour).withAlpha ((int) i == current ? 0.16f : 0.07f));
-        g.fillRect (a, (float) top, b - a, (float) areaH);
+        if (! drawn)
+        {
+            g.setColour (juce::Colour (sections[(size_t) items[i].section].colour).withAlpha ((int) i == current ? 0.16f : 0.07f));
+            g.fillRect (a, (float) top, b - a, (float) areaH);
+        }
         if (arranged && i > 0) // where the arrangement jumps in the file: a seam
         {
-            g.setColour (juce::Colours::black.withAlpha (0.55f));
-            g.fillRect (a - 1.0f, (float) top, 2.0f, (float) areaH);
+            g.setColour (drawn ? ui::col::textDim.withAlpha (0.35f) : juce::Colours::black.withAlpha (0.55f));
+            g.fillRect (a - (drawn ? 0.5f : 1.0f), (float) top, drawn ? 1.0f : 2.0f, (float) areaH);
         }
     }
 
@@ -476,7 +485,7 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
     }
 
     // bar grid
-    if (pxPerBar >= 5.0)
+    if (pxPerBar >= 5.0 && (! drawn || editMode || song().isEmpty())) // board: only where it is needed to work
     {
         const int beats = juce::jmax (1, song().tempo.timeSignature().counts());
         const bool showBeats = pxPerBar / beats >= 16.0;
@@ -568,7 +577,8 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
             const float half = (float) laneH * 0.5f - 3.0f;
             const juce::int64 count = (juce::int64) p->minimum.size();
             const bool audible = engine.isStemAudible (lane);
-            g.setColour (audible ? juce::Colour (0xffb9c2cd).withAlpha (0.78f) : juce::Colour (0xff4a5058).withAlpha (0.7f));
+            if (ui::board()) g.setColour ((ui::glass ? juce::Colour (0xffaab2c0) : juce::Colour (0xff8f8f86)).withAlpha (audible ? 0.72f : 0.25f));
+            else g.setColour (audible ? juce::Colour (0xffb9c2cd).withAlpha (0.78f) : juce::Colour (0xff4a5058).withAlpha (0.7f));
 
             for (int x = x0; x < x1; ++x)
             {
@@ -709,6 +719,11 @@ void TimelineComponent::paintRuler (juce::Graphics& g, juce::Rectangle<int> clip
         g.fillRect (x1 - 0.5f, 0.0f, 1.5f, (float) rulerH);
     }
 
+    paintGridBox (g);
+}
+
+void TimelineComponent::paintGridBox (juce::Graphics& g)
+{
     if (editMode && ! song().isEmpty())
     {
         auto box = gridBox();
@@ -743,6 +758,7 @@ juce::String TimelineComponent::gridText() const
 juce::Rectangle<int> TimelineComponent::gridBox() const
 {
     const int w = juce::jmin (getWidth() - headerW - 20, juce::GlyphArrangement::getStringWidthInt (ui::font (10.5f, true), gridText()) + 30);
+    if (ui::board()) return { getWidth() - w, 0, w, 18 };
     return { getWidth() - w - 8, 3, w, rulerH - 8 };
 }
 
@@ -816,6 +832,135 @@ void TimelineComponent::paintPlayhead (juce::Graphics& g)
     juce::Path head;
     head.addTriangle ((float) x - 6.0f, 0.0f, (float) x + 6.0f, 0.0f, (float) x, 9.0f);
     g.fillPath (head);
+}
+
+// ---------------------------------------------------------------------------------------
+// The board: numbers over the ticks, the parts as coloured lines with their name below, the waves alone, a hand
+// in the accent colour
+// ---------------------------------------------------------------------------------------
+void TimelineComponent::paintBoard (juce::Graphics& g, juce::Rectangle<int> clip)
+{
+    if (! ui::glass) g.fillAll (ui::col::bg);
+    const auto& sections = song().sections;
+    const bool small = ui::metrics.small;
+    {
+        const juce::Graphics::ScopedSaveState saved (g);
+        g.reduceClipRegion (headerW - 1, 0, getWidth() - headerW + 1, getHeight());
+        paintLanes (g, clip);
+
+        // ruler
+        int step = 1;
+        for (int c : { 1, 2, 4, 8, 16, 32, 64, 128 }) { step = c; if (c * pxPerBar >= 46.0) break; }
+        const int beats = juce::jmax (1, song().tempo.timeSignature().counts());
+        const int parts = step >= 4 ? 4 : step == 2 ? 2 : beats;
+        const float base = (float) rulerH - 4.0f;
+        const int first = (int) std::floor (xToBar (clip.getX() - 60) / step) * step;
+        g.setFont (ui::px (10.0f, 600));
+        const auto minorTick = ui::col::textDim.withAlpha (0.45f);
+        for (int bar = first; barToX (bar) < clip.getRight() + 60; bar += step)
+        {
+            const float x = (float) barToX (bar);
+            for (int i = 1; i < parts; ++i)
+            {
+                const float mx = (float) barToX (bar + (double) step * i / parts);
+                if (mx < (float) headerW) continue;
+                g.setColour (minorTick);
+                g.fillRect (mx, base - 7.0f, 1.0f, 7.0f);
+            }
+            if (x < (float) headerW - 0.5f) continue;
+            g.setColour (ui::col::text);
+            g.fillRect (x, base - 12.0f, 2.0f, 12.0f);
+            g.setColour (ui::col::textDim);
+            g.drawText (juce::String (bar + 1), juce::Rectangle<float> (x + 1.0f, small ? 0.0f : 3.0f, 40.0f, 14.0f), juce::Justification::centredLeft, false);
+        }
+        if (editMode) // where bar 1 is
+        {
+            const float x1 = (float) barToX (0.0);
+            if (x1 >= (float) headerW)
+            {
+                juce::Path flag;
+                flag.addTriangle (x1, base - 12.0f, x1 + 9.0f, base - 12.0f, x1, base - 3.0f);
+                g.setColour (ui::col::accent);
+                g.fillPath (flag);
+            }
+        }
+
+        // parts
+        const int current = currentItem(), pending = pendingItem();
+        const float ly = (float) rulerH + (small ? 2.0f : 4.0f);
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            const auto& s = sections[(size_t) items[i].section];
+            const float a = juce::jmax ((float) headerW, (float) barToX (items[i].start)), b = (float) barToX (items[i].start + items[i].bars);
+            if (b < (float) clip.getX() || a > (float) clip.getRight() || b < (float) headerW) continue;
+            const float w = juce::jmax (3.0f, b - a - 4.0f);
+            const bool now = (int) i == current, chosen = (int) i == selected && editMode;
+            const auto c = ui::tint (juce::Colour (s.colour));
+            g.setColour (now || chosen ? c.brighter (0.25f) : c);
+            g.fillRoundedRectangle (a, chosen ? ly - 1.5f : ly, w, chosen ? 7.0f : 4.0f, 2.0f);
+            if ((int) i == pending)
+            {
+                g.setColour (ui::col::text);
+                g.drawRoundedRectangle (a, ly - 2.0f, w, 24.0f, 5.0f, 1.5f);
+            }
+            const auto f = ui::px (11.0f, now ? 700 : 600);
+            const juce::String full (s.name), brief (s.shortName);
+            const auto& name = juce::GlyphArrangement::getStringWidth (f, full) + 4.0f < w ? full : brief;
+            if (juce::GlyphArrangement::getStringWidth (f, name) <= w + 3.0f)
+            {
+                g.setFont (f);
+                g.setColour (now ? ui::col::accent : ui::col::text);
+                g.drawText (name, juce::Rectangle<float> (a + ((int) i == pending ? 4.0f : 0.0f), ly + 7.0f, w + 4.0f, 15.0f), juce::Justification::centredLeft, false);
+            }
+            if (editMode && i + 1 < items.size())
+            {
+                juce::Path handle;
+                handle.addTriangle (b - 7.0f, ly - 7.0f, b + 3.0f, ly - 7.0f, b - 2.0f, ly + 1.0f); // above the line: the names stay readable
+                g.setColour (ui::col::text.withAlpha (0.9f));
+                g.fillPath (handle);
+            }
+        }
+        paintGridBox (g);
+    }
+
+    if (clip.getX() < headerW)
+    {
+        if (arranged)
+        {
+            g.setFont (ui::px (11.0f, 600));
+            g.setColour (ui::col::textDim);
+            g.drawText ("Arrangiamento", 0, rulerH, headerW - 6, sectionH - 4, juce::Justification::centredLeft, true);
+        }
+        const int top = lanesTop(), laneH = laneHeight();
+        const bool loops = song().isEmpty();
+        for (int i = 0; i < numLanes(); ++i)
+        {
+            const auto row = juce::Rectangle<int> (0, top + i * laneH, headerW - 6, laneH);
+            const bool audible = loops ? ! engine.isLoopMuted (i) : engine.isStemAudible (i);
+            g.setColour (! loops && engine.isStemMissing (i) ? ui::col::hot : ui::col::textDim.withMultipliedAlpha (audible ? 1.0f : 0.5f));
+            g.setFont (ui::px (laneH >= 14 ? 11.0f : 9.5f, 600));
+            g.drawText (loops ? engine.loopLaneName (i) : engine.stemName (i), loops && laneH >= 30 ? row.withTrimmedBottom (laneH / 2 - 2) : row, loops && laneH >= 30 ? juce::Justification::bottomLeft : juce::Justification::centredLeft, true);
+            if (loops && laneH >= 30)
+            {
+                g.setFont (ui::px (10.0f, 500));
+                g.drawText (engine.loopLaneInfo (i), row.withTrimmedTop (laneH / 2 + 2), juce::Justification::topLeft, true);
+            }
+        }
+    }
+
+    const int x = (int) std::lround (barToX (playViewBar()));
+    if (x >= headerW - 1 && x <= getWidth() + 4)
+    {
+        const float y = (float) rulerH - (small ? 14.0f : 22.0f);
+        g.setColour (ui::col::accent);
+        g.fillRect ((float) x - 1.5f, y + 6.0f, 3.0f, (float) getHeight() - y - 6.0f);
+        g.fillEllipse ((float) x - 6.5f, y, 13.0f, 13.0f);
+    }
+    if (dragIndex >= 0)
+    {
+        g.setColour (ui::col::text);
+        g.fillRect ((int) barToX (previewBar) - 1, rulerH, 2, getHeight() - rulerH);
+    }
 }
 
 // ---------------------------------------------------------------------------------------

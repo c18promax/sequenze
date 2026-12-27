@@ -300,10 +300,96 @@ MainComponent::~MainComponent()
 // Layout and painting
 // ---------------------------------------------------------------------------------------------
 
+// Equilibrio V2 and Orologio, measured on the drawing (1440 x 900): the same places in both. On a low window everything
+// is a little tighter, so that the waves keep some room.
+void MainComponent::resizedBoard()
+{
+    const int W = getWidth(), H = getHeight();
+    const bool small = H < 760;
+    ui::metrics.small = small;
+    ui::metrics.rulerH = small ? 30 : 36;
+    ui::metrics.sectionH = small ? 26 : 32;
+    ui::metrics.nameRowsH = small ? 31 : 37;
+    const int headH = small ? 104 : 140, bottomH = small ? 68 : 96, space = small ? 10 : 16, top = small ? 10 : 16;
+    const int leftW = 288, x0 = 16 + leftW + 16, w = W - 16 - x0;
+
+    const int cy = small ? 52 : 68;
+    clickFirstButton.setBounds (W - 306, cy - 28, 56, 56);
+    rewindButton.setBounds (W - 242, cy - 28, 56, 56);
+    playButton.setBounds (W - 178, cy - 38, 76, 76);
+    fadeButton.setBounds (W - 88, cy - 28, 56, 56);
+    const int clockW = small ? 176 : 222;
+    boardClock = { W - 332 - clockW, cy - 38, clockW, 94 };
+    infoArea = { x0 + 16, cy - 38, juce::jmax (100, boardClock.getX() - 16 - x0 - 16), 70 };
+    boardSub = { x0 + 18, cy + (small ? 24 : 32), infoArea.getWidth(), 22 };
+    boardHeader = { x0, 0, W - x0, headH };
+
+    const int by = H - (small ? 34 : 48), d = small ? 52 : 60;
+    int x = W - 62;
+    for (auto* b : { &menuButton, &editButton, &padButton, &keyButton })
+    {
+        b->setBounds (x - d / 2, by - d / 2, d, d);
+        x -= 65;
+    }
+    if (welcome != nullptr) padButton.setBounds (editButton.getBounds()); // no song: Edit and the key are away
+    padMoreButton.setBounds (padButton.getBounds().getCentreX() + (small ? 13 : 12), padButton.getY() - 4, 24, 24);
+    padMoreButton.toFront (false);
+    const bool hidden = settings.timelineHidden || welcome != nullptr;
+    followButton.setBounds (32, by - 18, 92, 36);
+    zoomOutButton.setBounds (132, by - 18, 36, 36);
+    zoomInButton.setBounds (176, by - 18, 36, 36);
+    fitButton.setBounds (220, by - 18, 68, 36);
+    for (auto* b : { &fitButton, &zoomInButton, &zoomOutButton, &followButton }) b->setVisible (! hidden);
+    timelineButton.setIcon (hidden ? ui::IconButton::Icon::TriRight : ui::IconButton::Icon::TriDown);
+    boardFooter = { 0, H - bottomH, W, bottomH };
+    boardStatus = { x0 + 16, by - 10, keyButton.getX() - 16 - x0 - 16, 20 };
+
+    const juce::Rectangle<int> left (16, top, leftW, H - bottomH - top);
+    setlistPanel.setBounds (left);
+    timeline.setVisible (welcome == nullptr);
+    boardCards = { left };
+    juce::Rectangle<int> area (x0, headH, w, H - bottomH - headH);
+    if (welcome != nullptr)
+    {
+        boardCards.push_back (area);
+        welcome->setBounds (area.reduced (2));
+    }
+    else
+    {
+        juce::Rectangle<int> parts, mix;
+        if (hidden)
+        {
+            const int bar = juce::jlimit (78, 150, area.getHeight() / 4);
+            parts = area.removeFromTop (bar + 4 + TimelineComponent::lanesTopFixed() + 2);
+            area.removeFromTop (space);
+            mix = area;
+            auto in = parts.withTrimmedLeft (16).withTrimmedRight (16).withTrimmedTop (2);
+            sectionBar.setBounds (in.removeFromTop (bar));
+            timeline.setBounds (in.withTrimmedRight (8).withHeight (TimelineComponent::lanesTopFixed()));
+        }
+        else
+        {
+            mix = area.removeFromBottom (small ? 212 : 248);
+            area.removeFromBottom (space);
+            parts = area;
+            auto in = parts.withTrimmedLeft (16).withTrimmedRight (16).withTrimmedTop (2);
+            sectionBar.setBounds (in.removeFromTop (small ? 70 : 78));
+            timeline.setBounds (in.withTrimmedRight (8).withTrimmedBottom (6));
+        }
+        mixer.setBounds (mix.withTrimmedLeft (10).withTrimmedRight (16).withTrimmedBottom (2));
+        boardCards.push_back (parts);
+        boardCards.push_back (mix);
+    }
+    timelineButton.setBounds (timeline.getX(), timeline.getY() + (small ? 2 : 6), TimelineComponent::headerW - 8, 26);
+    timelineButton.toFront (false);
+    glowImage = {};
+}
+
 void MainComponent::resized()
 {
     auto r = getLocalBounds();
     voiceBadge.setBounds (getLocalBounds().withSizeKeepingCentre (440, 84));
+    if (ui::board()) { resizedBoard(); return; }
 
     // header buttons, right aligned
     const int bh = 44, by = (headerH - bh) / 2;
@@ -360,7 +446,7 @@ void MainComponent::resized()
         // folded: big blocks to tap, the timeline down to its ruler and arrangement row (where you are in
         // the whole song), and the rest to the mixer (taller faders)
         sectionBar.setBounds (r.removeFromTop (juce::jlimit (SectionBar::preferredHeight, 150, r.getHeight() / 4)).reduced (gutter, 0));
-        timeline.setBounds (r.removeFromTop (TimelineComponent::lanesTopFixed));
+        timeline.setBounds (r.removeFromTop (TimelineComponent::lanesTopFixed()));
         mixer.setBounds (r);
     }
     else
@@ -398,6 +484,29 @@ void MainComponent::paint (juce::Graphics& g)
             juce::Graphics gi (glowImage);
             gi.fillAll (ui::col::bg);
             const float w = (float) pw, h = (float) ph;
+            if (ui::board())
+            {
+                // two soft ellipses, as in the drawing, then the cards
+                auto light = [&] (juce::Colour c, float a, float cx, float cy, float rx, float ry)
+                {
+                    const juce::Graphics::ScopedSaveState saved (gi);
+                    gi.addTransform (juce::AffineTransform::scale (rx, ry).translated (cx, cy));
+                    gi.setGradientFill (juce::ColourGradient (c.withAlpha (a), 0.0f, 0.0f, c.withAlpha (0.0f), 1.0f, 0.0f, true));
+                    gi.fillEllipse (-1.0f, -1.0f, 2.0f, 2.0f);
+                };
+                light (ui::glowWarm, 0.34f, w * 0.639f, h * 0.067f, w * 0.278f, h * 0.289f);
+                light (ui::glowCool, 0.32f, w * 0.083f, h * 0.867f, w * 0.264f, h * 0.333f);
+                for (const auto& card : boardCards)
+                {
+                    const auto c = card.toFloat() * scale;
+                    gi.setColour (juce::Colours::white.withAlpha (0.05f));
+                    gi.fillRoundedRectangle (c, 22.0f * scale);
+                    gi.setColour (juce::Colours::white.withAlpha (0.09f));
+                    gi.drawRoundedRectangle (c.reduced (0.5f * scale), 21.5f * scale, scale);
+                }
+            }
+            else
+            {
             juce::ColourGradient warm (ui::glowWarm.withAlpha (0.20f), w * 0.62f, -h * 0.12f,
                                        ui::glowWarm.withAlpha (0.0f), w * 0.62f + w * 0.42f, -h * 0.12f, true);
             gi.setGradientFill (warm);
@@ -406,6 +515,7 @@ void MainComponent::paint (juce::Graphics& g)
                                        ui::glowCool.withAlpha (0.0f), w * 0.05f + w * 0.38f, h * 0.95f, true);
             gi.setGradientFill (cool);
             gi.fillAll();
+            }
         }
         g.drawImageTransformed (glowImage, juce::AffineTransform::scale (1.0f / scale));
     }
@@ -419,8 +529,88 @@ void MainComponent::paint (juce::Graphics& g)
         paintFooter (g);
 }
 
+juce::String MainComponent::keyNote() const
+{
+    const auto& song = engine.getSong();
+    if (song.activeVersion < 0) return {};
+    const auto& v = song.versions[(size_t) song.activeVersion];
+    return v.generated ? juce::String (" (trasposta ") + (v.semitones > 0 ? "+" : "") + juce::String (v.semitones) + ")" : juce::String (" (versione)");
+}
+
+void MainComponent::paintBoardHeader (juce::Graphics& g, juce::Rectangle<int> clip)
+{
+    if (currentSongId.isEmpty()) return;
+    const auto& song = engine.getSong();
+    const bool small = ui::metrics.small;
+    const float big = small ? 40.0f : 52.0f;
+    if (clip.intersects (boardClock))
+    {
+        // every figure in a cell of the same width: nothing moves while it runs
+        const auto f = ui::px (big, 500);
+        const auto text = formatClock (engine.positionSeconds());
+        const float cell = juce::GlyphArrangement::getStringWidth (f, "0"), dot = juce::GlyphArrangement::getStringWidth (f, ":") + 1.0f;
+        float total = 0.0f;
+        for (auto c : text) total += juce::CharacterFunctions::isDigit (c) ? cell : dot;
+        float x = (float) boardClock.getRight() - total;
+        g.setColour (ui::col::text);
+        g.setFont (f);
+        for (auto c : text)
+        {
+            const float w = juce::CharacterFunctions::isDigit (c) ? cell : dot;
+            g.drawText (juce::String::charToString (c), juce::Rectangle<float> (x - 4.0f, (float) boardClock.getY(), w + 8.0f, 70.0f), juce::Justification::centred, false);
+            x += w;
+        }
+        const double bar = song.tempo.secondsToBar (engine.positionSeconds());
+        const int barInt = (int) std::floor (bar);
+        const int beat = (int) std::floor ((bar - barInt) * song.tempo.timeSignature().counts() + 1e-6) + 1;
+        g.setColour (ui::col::textDim);
+        g.setFont (ui::px (small ? 14.0f : 16.0f, 500));
+        g.drawText (juce::String (barInt + 1) + "." + juce::String (beat) + (song.sections.empty() ? juce::String() : "    -" + formatShort (engine.remainingSeconds())),
+                    boardClock.withY (boardSub.getY()).withHeight (22), juce::Justification::centredRight, false);
+    }
+    // under the title: key, tempo and metre (a click opens their menu, an empty song is dragged), tracks
+    const auto f = ui::px (small ? 14.0f : 16.0f, 500);
+    const auto width = [&f] (const juce::String& t) { return juce::roundToInt (std::ceil (juce::GlyphArrangement::getStringWidth (f, t))) + 2; };
+    const auto bpm = song.tempo.initialBpm();
+    const auto key = juce::String (song.currentKey()) + (song.currentKey().empty() ? juce::String() : keyNote());
+    const auto tempo = (std::abs (bpm - std::round (bpm)) < 0.05 ? juce::String ((int) std::lround (bpm)) : juce::String (bpm, 1)) + " BPM    "
+                     + juce::String (song.tempo.timeSignature().numerator) + "/" + juce::String (song.tempo.timeSignature().denominator);
+    const auto tracks = song.isEmpty() ? juce::String ("Click e pad") : juce::String (engine.numStems()) + " tracce";
+    auto row = boardSub;
+    const auto keyR = key.isEmpty() ? juce::Rectangle<int>() : row.removeFromLeft (width (key));
+    if (key.isNotEmpty()) row.removeFromLeft (17);
+    const auto tempoR = row.removeFromLeft (width (tempo));
+    boardBpm = tempoR.expanded (6, 3);
+    row.removeFromLeft (17);
+    if (clip.intersects (boardSub.expanded (8, 4)))
+    {
+        if (draggingBpm)
+        {
+            g.setColour (ui::col::panelHi);
+            g.fillRoundedRectangle (boardBpm.toFloat(), 8.0f);
+        }
+        g.setFont (f);
+        g.setColour (song.activeVersion >= 0 ? ui::col::accent : ui::col::textDim);
+        g.drawText (key, keyR, juce::Justification::centredLeft, true);
+        g.setColour (bpmEditable() ? ui::col::text : ui::col::textDim);
+        g.drawText (tempo, tempoR, juce::Justification::centredLeft, true);
+        g.setColour (ui::col::textDim);
+        g.drawText (tracks, row, juce::Justification::centredLeft, true);
+    }
+    if (clip.intersects (infoArea))
+    {
+        g.setColour (ui::col::text);
+        const juce::String title (song.title);
+        float size = big; // a long title is written smaller, then cut
+        while (size > big * 0.55f && juce::GlyphArrangement::getStringWidth (ui::px (size, 700), title) > (float) infoArea.getWidth()) size -= 1.0f;
+        g.setFont (ui::px (size, 700));
+        g.drawText (title, infoArea, juce::Justification::centredLeft, true);
+    }
+}
+
 void MainComponent::paintHeader (juce::Graphics& g, juce::Rectangle<int> clip)
 {
+    if (ui::board()) { paintBoardHeader (g, clip); return; }
     const auto& song = engine.getSong();
     g.setColour (ui::col::panel);
     g.fillRect (headerBounds());
@@ -502,8 +692,11 @@ void MainComponent::paintFooter (juce::Graphics& g)
 {
     // footer
     const auto fb = footerBounds();
-    g.setColour (ui::col::panel);
-    g.fillRect (fb);
+    if (! ui::board())
+    {
+        g.setColour (ui::col::panel);
+        g.fillRect (fb);
+    }
     g.setColour (ui::col::textFaint);
     g.setFont (ui::font (11.0f));
     auto status = engine.statusMessage();
@@ -522,6 +715,22 @@ void MainComponent::paintFooter (juce::Graphics& g)
     // messages first and readable; the card's name is only a reminder
     const auto device = engine.deviceDescription();
     auto area = fb.withTrimmedLeft (18).withTrimmedRight (settings.timelineHidden ? 20 : 250);
+    if (ui::board())
+    {
+        auto line = boardStatus;
+        if (status.isNotEmpty())
+        {
+            const auto f = ui::px (12.0f, 600);
+            g.setFont (f);
+            g.setColour (ui::col::text);
+            const int w = juce::jmin (line.getWidth(), juce::GlyphArrangement::getStringWidthInt (f, status) + 24);
+            g.drawText (status, line.removeFromLeft (w), juce::Justification::centredLeft, true);
+        }
+        g.setFont (ui::px (11.0f, 500));
+        g.setColour (ui::col::textDim);
+        g.drawText (device, line, juce::Justification::centredLeft, true);
+        return;
+    }
     if (status.isNotEmpty())
     {
         const auto f = ui::font (12.0f, true);
@@ -896,6 +1105,13 @@ void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
 
 bool MainComponent::keyPressed (const juce::KeyPress& k)
 {
+    if (onFullScreen != nullptr
+        && (k.getKeyCode() == juce::KeyPress::F11Key || (coveringScreen && k == juce::KeyPress::escapeKey)
+            || ((k.getKeyCode() == 'F' || k.getKeyCode() == 'f') && k.getModifiers().isCommandDown() && k.getModifiers().isCtrlDown())))
+    {
+        onFullScreen();
+        return true;
+    }
     if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'Z' || k.getKeyCode() == 'z'))
     {
         if (k.getModifiers().isShiftDown()) redo(); else undo();
@@ -1246,6 +1462,12 @@ void MainComponent::showMenu()
     m.addItem (item (3, "Questa canzone...", hasSong));
     if (hasSong && countMissingFiles (engine.getSong()) > 0)
         m.addItem (item (51, "Ricollega i file mancanti...", true));
+   #if JUCE_MAC
+    const juce::KeyPress full ('f', cmd | juce::ModifierKeys::ctrlModifier, 0);
+   #else
+    const juce::KeyPress full (juce::KeyPress::F11Key);
+   #endif
+    m.addItem (item (52, coveringScreen ? "Esci da tutto schermo" : "Tutto schermo", onFullScreen != nullptr, keys (full)));
     m.addItem (item (4, "Impostazioni...", true, keys (juce::KeyPress (',', cmd, 0))));
 
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -1262,6 +1484,7 @@ void MainComponent::showMenu()
             case 30: self.undo(); break;
             case 31: self.redo(); break;
             case 51: self.chooseRelinkFolder(); break;
+            case 52: if (self.onFullScreen) self.onFullScreen(); break;
             default: break;
         }
     });
@@ -2013,6 +2236,8 @@ void MainComponent::updateKeyButton()
     }
     else
         text = song.currentKey().empty() ? juce::String ("Tono") : "Tono " + juce::String (song.currentKey());
+    if (ui::board() && ! (transposer != nullptr && transposeSongId == currentSongId))
+        text = song.currentKey().empty() ? juce::String ("-") : juce::String (song.currentKey()); // the key alone
     keyButton.setText (text);
     keyButton.setOn (song.activeVersion >= 0);
     keyButton.setEnabled (! song.isEmpty() && currentSongId.isNotEmpty());
@@ -3778,7 +4003,7 @@ void MainComponent::setZoom (int percent)
     const auto old = window != nullptr ? window->getBounds() : juce::Rectangle<int>();
     desktop.setGlobalScaleFactor (after);
     glowImage = {};
-    if (window != nullptr && ! window->isFullScreen())
+    if (window != nullptr && ! window->isFullScreen() && ! coveringScreen)
     {
         auto b = (old.toFloat() * (before / after)).toNearestInt();
         b.setSize (juce::jmax (minWidth, b.getWidth()), juce::jmax (minHeight, b.getHeight()));
@@ -3786,6 +4011,7 @@ void MainComponent::setZoom (int percent)
             b = b.constrainedWithin (d->userArea);
         window->setBounds (b);
     }
+    if (onLookChanged) onLookChanged();
     repaint();
 }
 
@@ -3799,6 +4025,20 @@ void MainComponent::setSkin (int skin)
 {
     ui::applySkin ((ui::Skin) skin);
     glowImage = {};
+    {
+        const bool b = ui::board();
+        for (auto* x : { &menuButton, &editButton, &padButton, &keyButton }) x->setFontSize (b ? ui::even (14.0f) : 12.0f);
+        menuButton.setIcon (b ? ui::IconButton::Icon::None : ui::IconButton::Icon::Menu);
+        menuButton.setText (b ? "Menu" : "");
+        playButton.setMain (true);
+        followButton.setFontSize (b ? ui::even (13.0f) : 10.0f);
+        fitButton.setFontSize (b ? ui::even (13.0f) : 10.0f);
+        zoomOutButton.setFontSize (b ? ui::even (13.0f) : 14.0f);
+        zoomInButton.setFontSize (b ? ui::even (13.0f) : 14.0f);
+        timelineButton.setFontSize (b ? 12.0f : 11.0f);
+        timelineButton.setAlignLeft (b);
+        updateKeyButton();
+    }
     for (juce::Component* c : { (juce::Component*) &timeline, (juce::Component*) &sectionBar, (juce::Component*) &mixer })
         c->setOpaque (! ui::glass); // glass: what is behind shows through
     if (auto* lf = dynamic_cast<ui::LookAndFeel*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
@@ -3806,6 +4046,7 @@ void MainComponent::setSkin (int skin)
     if (auto* top = getTopLevelComponent())
         top->sendLookAndFeelChange();
     mixer.rebuild();
+    if (onLookChanged) onLookChanged();
     resized();
     repaint();
 }

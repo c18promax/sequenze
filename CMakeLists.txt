@@ -99,7 +99,10 @@ if(PBC_BUILD_APP)
         app/fonts/IBMPlexMono-SemiBold.ttf
         app/fonts/Inter-Medium.ttf
         app/fonts/Inter-SemiBold.ttf
-        app/fonts/Inter-Bold.ttf)
+        app/fonts/Inter-Bold.ttf
+        app/fonts/HankenGrotesk-Medium.ttf
+        app/fonts/HankenGrotesk-SemiBold.ttf
+        app/fonts/HankenGrotesk-Bold.ttf)
 
     juce_add_binary_data(pbc_guidekit NAMESPACE GuideKitData HEADER_NAME GuideKitData.h SOURCES
         app/guidekit/1.flac
@@ -159,8 +162,15 @@ if(PBC_BUILD_APP)
         # macOS must never "nap" the app behind MainStage: its timers plan the arrangement's jumps
         PLIST_TO_MERGE "<plist><dict><key>NSAppSleepDisabled</key><true/><key>LSAppNapIsDisabled</key><true/></dict></plist>")
 
+    if(APPLE)
+        enable_language(OBJCXX)
+        set(PBC_FULLSCREEN app/FullScreen.mm)
+    else()
+        set(PBC_FULLSCREEN app/FullScreen_other.cpp)
+    endif()
     target_sources(PlaybackCustom PRIVATE
         app/Main.cpp
+        ${PBC_FULLSCREEN}
         app/MainComponent.cpp
         app/SettingsView.cpp
         app/AudioEngine.cpp
@@ -189,6 +199,11 @@ if(PBC_BUILD_APP)
         JUCE_USE_MP3AUDIOFORMAT=1
         JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:PlaybackCustom,JUCE_PRODUCT_NAME>"
         JUCE_APPLICATION_VERSION_STRING="${PBC_VERSION}")
+
+    option(PBC_SELFTEST "The app covers the screen by itself, writes what it did and quits (for GitHub's Macs)" OFF)
+    if(PBC_SELFTEST)
+        target_compile_definitions(PlaybackCustom PRIVATE PBC_SELFTEST=1)
+    endif()
 
     # Windows: ASIO needs the Steinberg SDK (check its licence). Pass -DPBC_ASIO_SDK_DIR=<path>
     set(PBC_ASIO_SDK_DIR "" CACHE PATH "Path to the Steinberg ASIO SDK (optional, Windows)")

@@ -185,6 +185,91 @@ int main (int argc, char** argv)
         pump (1500);
         measure ("empty app", 5000, w);
 
+        if (argc > 3 && juce::String (argv[3]) == "tavole") // pictures of every skin: SKINS=0,1,2
+        {
+            const auto list = juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("SKINS", "0,1,2"), ",", "");
+            for (const auto& s : list)
+            {
+                mc->settings.skin = s.getIntValue();
+                mc->setSkin (s.getIntValue());
+                mc->setSize (1440, 900);
+                pump (300);
+                shot (*mc, pics.getChildFile ("skin" + s + "-benvenuto.png"));
+            }
+            const auto work = pics.getChildFile ("Spirito Santo");
+            work.createDirectory();
+            const auto many = juce::SystemStats::getEnvironmentVariable ("TRACKS", "7").getIntValue();
+            auto wavs = stems.findChildFiles (juce::File::findFiles, false, "*.wav");
+            wavs.sort();
+            juce::Array<juce::File> fs;
+            for (int i = 0; i < juce::jmin (many, wavs.size()); ++i)
+            {
+                const auto to = work.getChildFile (wavs[i].getFileName().fromFirstOccurrenceOf (" ", false, false));
+                wavs[i].copyFileTo (to);
+                fs.add (to);
+            }
+            auto plain = [&] (const char* title, const char* key, double bpm, double seconds)
+            {
+                pbc::Song e;
+                e.title = title; e.key = key; e.analysed = true; e.lengthSeconds = seconds;
+                e.tempo = pbc::TempoMap (bpm, { 4, 4 }, 0.0);
+                pbc::Track t; t.name = "x"; t.file = "/x.wav"; e.tracks.push_back (t);
+                mc->addToLibrary (e);
+            };
+            mc->setlistPanel.setlistId = mc->library.addSetlist ("Domenica 0612");
+            mc->setlistPanel.refresh();
+            plain ("Center", "F", 66, 469);
+            auto one = mc->songFromFiles (fs, "Spirito Santo", 128, 0.0, "Bb", pbc::TimeSignature { 4, 4 }, "Autore", "Album", {});
+            one.analysed = true;
+            {
+                one.sections.clear();
+                const std::pair<int, int> parts[] = { { pbc::CountIn, 2 }, { pbc::Intro, 6 }, { pbc::Strofa, 16 }, { pbc::Strofa, 14 }, { pbc::Ritornello, 8 }, { pbc::Ritornello, 8 }, { pbc::Instrumental, 4 }, { pbc::Ritornello, 12 } };
+                int bar = 0;
+                for (const auto& [part, len] : parts)
+                {
+                    pbc::Section sc; sc.startBar = bar; sc.lengthBars = len; bar += len;
+                    one.sections.push_back (sc);
+                    pbc::setSectionPart (one, (int) one.sections.size() - 1, part);
+                }
+            }
+            const auto id = mc->addToLibrary (one);
+            plain ("Holy Forever", "F", 72, 323);
+            plain ("Gratitude", "B", 78, 545);
+            plain ("Raise a Hallelujah", "Db", 82.0021, 467);
+            mc->loadSongById (id);
+            for (int t = 0; t < 600 && mc->peakBuilder->isThreadRunning(); ++t) pump (100);
+            mc->setlistPanel.setlistTab.onClick();
+            mc->engine.setPadGainDb (-3.0f);
+            for (const auto& s : list)
+            {
+                mc->settings.skin = s.getIntValue();
+                mc->setSkin (s.getIntValue());
+                for (const auto& [w1, h1] : { std::pair<int, int> { 1440, 900 }, { 1100, 600 }, { 1710, 1112 } })
+                {
+                    const auto name = "skin" + s + "-" + juce::String (w1) + "-";
+                    mc->setSize (w1, h1);
+                    mc->timeline.zoomToFit();
+                    pump (300);
+                    shot (*mc, pics.getChildFile (name + "scaletta.png"));
+                    mc->setlistPanel.libraryTab.onClick();
+                    pump (150);
+                    shot (*mc, pics.getChildFile (name + "libreria.png"));
+                    mc->setlistPanel.setlistTab.onClick();
+                    mc->editButton.setOn (true); mc->editButton.onClick();
+                    mc->mixer.setAlwaysRouting (true); mc->mixer.rebuild();
+                    pump (500);
+                    shot (*mc, pics.getChildFile (name + "edit.png"));
+                    mc->editButton.setOn (false); mc->editButton.onClick();
+                    mc->mixer.setAlwaysRouting (false); mc->mixer.rebuild();
+                    mc->setTimelineHidden (true);
+                    pump (200);
+                    shot (*mc, pics.getChildFile (name + "chiusa.png"));
+                    mc->setTimelineHidden (false);
+                }
+            }
+            mc->setSkin (0);
+            return 0;
+        }
        #if __has_include("SettingsView.h")
         if (argc > 3 && juce::String (argv[3]) == "check") // the app used as a person would
         {

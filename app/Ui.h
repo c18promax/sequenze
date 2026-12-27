@@ -25,21 +25,69 @@ inline juce::Colour mute      { 0xffe5484d };
 } // namespace col
 
 // Skins (like REAPER's themes): colours, corners and type.
-enum class Skin { Sequenze = 0, Ableton = 1, Equilibrio = 2 };
-constexpr int skinCount = 3;
+enum class Skin { Sequenze = 0, Ableton = 1, Equilibrio = 2, EquilibrioV2 = 3, Orologio = 4 }; // saved by number: new ones at the end
+constexpr int skinCount = 5;
 inline Skin currentSkin = Skin::Sequenze;
+// The two skins with the other layout ("la tavola"): the setlist in a column of its own, a big title, the clock and the
+// transport on the right, the round buttons at the bottom right. The older skins never go through this code.
+inline bool board() { return currentSkin == Skin::EquilibrioV2 || currentSkin == Skin::Orologio; }
+struct Metrics // the measures that change with the layout
+{
+    int headerW = 118, rulerH = 24, sectionH = 32; // timeline
+    int stripW = 78, nameRowsH = 42;               // mixer
+    bool small = false;                            // board, low window: tighter
+};
+inline Metrics metrics;
 inline float cornerScale = 1.0f;
 inline float corner (float r) { return r * cornerScale; }
 inline bool glass = false;               // Equilibrio: see-through panels over a soft coloured light
 inline juce::Colour glowWarm { 0xffd98a3f }, glowCool { 0xff4c5bd4 };
-inline const char* skinName (Skin s) { return s == Skin::Ableton ? "Ableton" : s == Skin::Equilibrio ? "Equilibrio" : "Sequenze"; }
+inline const char* skinName (Skin s) { return s == Skin::EquilibrioV2 ? "Equilibrio V2" : s == Skin::Orologio ? "Orologio" : s == Skin::Ableton ? "Ableton" : s == Skin::Equilibrio ? "Equilibrio" : "Sequenze"; }
 // a colour of the skin made opaque (for menus and dialogs, which are windows of their own)
 inline juce::Colour solid (juce::Colour c) { return c.isOpaque() ? c : col::bg.overlaidWith (c); }
 inline void applySkin (Skin s)
 {
     currentSkin = s;
-    glass = s == Skin::Equilibrio;
-    if (s == Skin::Equilibrio)
+    glass = s == Skin::Equilibrio || s == Skin::EquilibrioV2;
+    metrics = {};
+    if (board()) { metrics.headerW = 108; metrics.rulerH = 36; metrics.sectionH = 32; metrics.stripW = 96; metrics.nameRowsH = 37; }
+    if (s == Skin::EquilibrioV2)
+    {
+        // Equilibrio with the layout of the board: glass cards over the two lights, mint for what is on
+        col::bg = juce::Colour (0xff111317);
+        col::panel = juce::Colour (0x0dffffff);
+        col::panelHi = juce::Colour (0xff23262c);
+        col::raised = juce::Colour (0xff2e323a);
+        col::line = juce::Colour (0xff30343c);
+        col::text = juce::Colour (0xffeef1f6);
+        col::textDim = juce::Colour (0xff9aa3b2);
+        col::textFaint = juce::Colour (0xff8a93a3);
+        col::accent = juce::Colour (0xff7ee2b8);
+        col::warn = juce::Colour (0xffe8b25a);
+        col::hot = juce::Colour (0xffee5a5f);
+        col::solo = juce::Colour (0xffe8b25a);
+        col::mute = juce::Colour (0xffee5a5f);
+        cornerScale = 1.7f;
+    }
+    else if (s == Skin::Orologio)
+    {
+        // a Braun clock: black, white figures, one yellow hand. Flat
+        col::bg = juce::Colour (0xff000000);
+        col::panel = juce::Colour (0xff000000);
+        col::panelHi = juce::Colour (0xff141413);
+        col::raised = juce::Colour (0xff242422);
+        col::line = juce::Colour (0xff2e2e2c);
+        col::text = juce::Colour (0xfff4f3ef);
+        col::textDim = juce::Colour (0xff8d8d88);
+        col::textFaint = juce::Colour (0xff85857f);
+        col::accent = juce::Colour (0xfff2cc3a);
+        col::warn = juce::Colour (0xffe8873a);
+        col::hot = juce::Colour (0xffe5484d);
+        col::solo = juce::Colour (0xfff2cc3a);
+        col::mute = juce::Colour (0xffe5484d);
+        cornerScale = 1.7f;
+    }
+    else if (s == Skin::Equilibrio)
     {
         // the concept "Equilibrio": the same layout, graphite with see-through glass panels, soft corners,
         // mint for what is on, a warm light from above and a cool one from below
@@ -106,6 +154,9 @@ juce::Typeface::Ptr mono();
 juce::Typeface::Ptr interMedium();
 juce::Typeface::Ptr interSemiBold();
 juce::Typeface::Ptr interBold();
+juce::Typeface::Ptr hankenMedium();
+juce::Typeface::Ptr hankenSemiBold();
+juce::Typeface::Ptr hankenBold();
 } // namespace fonts
 
 // Barlow is narrower than the system font: sizes are scaled up a little so the old values still fit.
@@ -118,6 +169,8 @@ inline juce::Font font (float size, bool bold = false)
 {
     if (boldText)
         return heavy (size);
+    if (currentSkin == Skin::Orologio)
+        return juce::Font (juce::FontOptions (bold ? fonts::hankenSemiBold() : fonts::hankenMedium()).withHeight (size * 1.16f));
     if (interSkin())
         return juce::Font (juce::FontOptions (bold ? fonts::interSemiBold() : fonts::interMedium()).withHeight (size * 1.02f));
     return juce::Font (juce::FontOptions (bold ? fonts::semiBold() : fonts::medium()).withHeight (size * 1.18f));
@@ -125,10 +178,26 @@ inline juce::Font font (float size, bool bold = false)
 
 inline juce::Font heavy (float size)
 {
+    if (currentSkin == Skin::Orologio)
+        return juce::Font (juce::FontOptions (fonts::hankenBold()).withHeight (size * 1.18f));
     if (interSkin())
         return juce::Font (juce::FontOptions (fonts::interBold()).withHeight (size * 1.04f));
     return juce::Font (juce::FontOptions (fonts::bold()).withHeight (size * 1.18f));
 }
+
+// The board: sizes in pixels as in the drawing (the size of the letters, not of the line), weight 500, 600 or 700
+inline juce::Font px (float size, int weight = 500)
+{
+    if (boldText) weight = 700;
+    const bool h = currentSkin == Skin::Orologio;
+    const auto face = weight >= 700 ? (h ? fonts::hankenBold() : fonts::interBold())
+                    : weight >= 600 ? (h ? fonts::hankenSemiBold() : fonts::interSemiBold()) : (h ? fonts::hankenMedium() : fonts::interMedium());
+    return juce::Font (juce::FontOptions (face).withPointHeight (size));
+}
+// Hanken Grotesk is a little smaller than Inter at the same size: one pixel more in buttons and labels, and they look the same
+inline float even (float size) { return currentSkin == Skin::Orologio ? size + 1.0f : size; }
+inline juce::Colour ink() { return currentSkin == Skin::Orologio ? juce::Colour (0xff000000) : juce::Colour (0xff0d1a14); } // on the accent
+inline juce::Colour tint (juce::Colour part) { return part.withMultipliedSaturation (0.86f).withBrightness (juce::jmax (0.84f, part.getBrightness())); } // a part's colour, as a thin line on dark
 
 inline juce::Font mono (float size)
 {
@@ -154,14 +223,15 @@ public:
     void fillTextEditorBackground (juce::Graphics&, int w, int h, juce::TextEditor&) override;
     void drawTextEditorOutline (juce::Graphics&, int w, int h, juce::TextEditor&) override;
     juce::Font getPopupMenuFont() override { return font (15.0f); }
-    juce::Font getComboBoxFont (juce::ComboBox& b) override { return font (juce::jmin (15.0f, (float) b.getHeight() * 0.6f)); }
+    juce::Font getComboBoxFont (juce::ComboBox& b) override { if (board()) return isTitle (b) ? px (even (15.0f), 700) : px (juce::jmin (13.0f, (float) b.getHeight() * 0.5f), 600); return font (juce::jmin (15.0f, (float) b.getHeight() * 0.6f)); }
     juce::AlertWindow* createAlertWindow (const juce::String& title, const juce::String& message, const juce::String& button1, const juce::String& button2,
                                           const juce::String& button3, juce::MessageBoxIconType, int numButtons, juce::Component* associated) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
     juce::Font getAlertWindowMessageFont() override { return font (15.0f); }
     juce::Font getAlertWindowTitleFont() override { return heavy (18.0f); }
     juce::Font getTextButtonFont (juce::TextButton&, int h) override { return font (juce::jmin (15.0f, (float) h * 0.6f), true); }
-    juce::Font getLabelFont (juce::Label& l) override { return font (l.getFont().getHeight() / 1.18f); }
+    static bool isTitle (juce::Component& c) { return c.getProperties().contains ("titolo"); } // board: a word with its triangle, no box
+    juce::Font getLabelFont (juce::Label& l) override { return board() ? l.getFont() : font (l.getFont().getHeight() / 1.18f); }
 };
 
 // Every question of the app: a round card in the middle of the window, few words, the thing to do on the right
@@ -212,6 +282,9 @@ public:
 
     void setBare (bool b) { bare = b; repaint(); } // text only, no box (tabs, small tools)
     void setSolidOn (bool b) { solidOn = b; repaint(); } // on = full colour, to be seen from a distance (mute, solo)
+    void setMain (bool b) { if (mainOne != b) { mainOne = b; repaint(); } }         // board: always in the accent colour (Play)
+    void setOutlined (bool b) { if (outlined != b) { outlined = b; repaint(); } }  // board: the ring only
+    void setTriAfter (bool b) { if (triAfter != b) { triAfter = b; repaint(); } }  // board: the triangle after the word
     void setAlignLeft (bool b) { alignLeft = b; repaint(); } // text on the left (lists)
     void enablementChanged() override { repaint(); }
 
@@ -221,6 +294,7 @@ public:
     {
         if (followAccent)
             onColour = col::accent;
+        if (board()) { paintBoard (g); return; }
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         // no outline: a quiet fill at rest (none at all for `bare` buttons), a tint of its colour when on
         const float dim = isEnabled() ? 1.0f : 0.35f;
@@ -316,6 +390,8 @@ public:
         }
     }
 
+    void paintBoard (juce::Graphics&);
+
     void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
     void mouseExit (const juce::MouseEvent&) override { hover = false; down = false; repaint(); }
     void setActsOnPress (bool b) { onPress = b; } // at once, not on release (tapping the tempo)
@@ -338,11 +414,13 @@ private:
     Icon icon;
     juce::String text;
     bool toggleable = false, on = false, down = false, hover = false, bare = false, alignLeft = false;
-    bool onPress = false, solidOn = false;
+    bool onPress = false, solidOn = false, mainOne = false, outlined = false, triAfter = false;
     juce::Colour onColour = col::accent;
     bool followAccent = true;
     float fontSize = 12.0f;
 };
+
+void drawRepeat (juce::Graphics&, juce::Rectangle<float> box); // the repeat sign of the board
 
 // Straight lines between points { dB, position }: the scales of faders and meters
 template <size_t N>
@@ -402,11 +480,12 @@ public:
         // a wide bar, no numbers: easy to read from a distance
         auto bar = getLocalBounds().toFloat();
         const float top = bar.getY(), h = bar.getHeight(), bottom = top + h;
+        const bool onBoard = board();
         auto yFor = [&] (float db) { return top + h * (1.0f - scalePos (db)); };
 
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        g.fillRoundedRectangle (bar, ui::corner (2.0f));
-        const auto inner = bar.reduced (1.0f, 1.0f);
+        g.setColour (onBoard ? col::panelHi : juce::Colours::black.withAlpha (0.35f));
+        g.fillRoundedRectangle (bar, onBoard ? 3.0f : ui::corner (2.0f));
+        const auto inner = onBoard ? bar : bar.reduced (1.0f, 1.0f);
         const float yTop = juce::jmax (inner.getY(), yFor (shown));
         if (shown > -60.0f && yTop < inner.getBottom())
         {
@@ -475,15 +554,45 @@ public:
     }
 
     static constexpr float capH = 28.0f, capW = 18.0f;
+    static float capHeight() { return board() ? (metrics.small ? 30.0f : 36.0f) : capH; }
+    void setMain (bool b) { mainOne = b; repaint(); } // board: the master's cap in the accent colour
 
     // the vertical range the cap's centre travels (meters use it to line up with the fader)
     static juce::Rectangle<int> travel (juce::Rectangle<int> faderBounds)
     {
-        return faderBounds.withTrimmedTop ((int) (capH * 0.5f)).withTrimmedBottom ((int) (capH * 0.5f));
+        return faderBounds.withTrimmedTop ((int) (capHeight() * 0.5f)).withTrimmedBottom ((int) (capHeight() * 0.5f));
+    }
+
+    void paintBoard (juce::Graphics& g)
+    {
+        // the slot 13 px from the right edge, the numbers on its left, a tall cap with a black line
+        const float ch = capHeight(), cw = 26.0f;
+        const float cx = (float) getWidth() - cw * 0.5f, trackTop = ch * 0.5f, trackH = (float) getHeight() - ch;
+        auto yFor = [&] (float d) { return trackTop + trackH * (1.0f - dbToPos (d)); };
+        g.setColour (col::line);
+        g.fillRoundedRectangle (cx - 2.5f, trackTop, 5.0f, trackH, 2.5f);
+        g.setFont (px (9.5f, 600));
+        std::vector<float> taken;
+        for (int d : { 0, 6, -6, -12, -24, -60, -18, -40 }) // the ones that matter first, the others where there is room
+        {
+            const float ty = yFor ((float) d);
+            bool room = true;
+            for (float t : taken) room &= std::abs (t - ty) >= 12.5f;
+            if (! room) continue;
+            taken.push_back (ty);
+            g.setColour (d == 0 ? col::text : col::textDim);
+            g.drawText (d > 0 ? "+" + juce::String (d) : juce::String (std::abs (d)), juce::Rectangle<float> (0.0f, ty - 6.0f, cx - 20.0f, 12.0f), juce::Justification::centredRight, false);
+        }
+        const auto cap = juce::Rectangle<float> (cx - cw * 0.5f, yFor (db) - ch * 0.5f, cw, ch);
+        g.setColour (db <= -59.5f ? col::textDim : mainOne ? col::accent : col::text);
+        g.fillRoundedRectangle (cap, 8.0f);
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle (cap.withSizeKeepingCentre (18.0f, 3.0f), 1.0f);
     }
 
     void paint (juce::Graphics& g) override
     {
+        if (board()) { paintBoard (g); return; }
         auto area = getLocalBounds().toFloat();
         const float trackTop = area.getY() + capH * 0.5f;
         const float trackH = area.getHeight() - capH;
@@ -528,7 +637,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        const float trackH = (float) getHeight() - capH;
+        const float trackH = (float) getHeight() - capHeight();
         const float scale = e.mods.isShiftDown() ? 0.2f : 1.0f;
         const float p = startPos - (float) e.getDistanceFromDragStartY() / trackH * scale;
         setDb (snapUnity (posToDb (p)), true);
@@ -544,6 +653,7 @@ public:
 private:
     static float snapUnity (float d) { return std::abs (d) < 0.35f ? 0.0f : d; }
 
+    bool mainOne = false;
     float db = 0.0f, startPos = 0.0f;
     juce::Colour accent = col::accent;
 };

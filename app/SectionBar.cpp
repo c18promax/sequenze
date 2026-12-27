@@ -16,10 +16,25 @@ SectionBar::SectionBar (AudioEngine& e) : engine (e)
 
 void SectionBar::resized()
 {
+    if (ui::board())
+    {
+        k = juce::jlimit (1.0f, 1.9f, (float) (getHeight() - 16) / 62.0f);
+        chipW = juce::roundToInt (118.0f * juce::jmin (k, 1.35f));
+        gap = 10;
+        cardW = 96;
+        arrW = getWidth() < 900 ? 100 : 130;
+        arrangementButton.setFontSize (13.0f);
+        arrangementButton.setTriAfter (true);
+        arrangementButton.setBounds (getWidth() - 96, getHeight() / 2 - 17, 96, 34);
+        clampScroll();
+        return;
+    }
+    gap = 6;
     k = juce::jlimit (1.0f, 1.9f, (float) getHeight() / (float) preferredHeight);
     chipW = juce::roundToInt (128.0f * juce::jmin (k, 1.3f)); // taller blocks, only a bit wider: more fit in a row
     arrW = juce::roundToInt (150.0f * juce::jmin (k, 1.3f));
     cardW = arrW - 4; // + 12 up to the first block = the 8 after the last one
+    arrangementButton.setTriAfter (false);
     arrangementButton.setFontSize (11.0f * juce::jmin (k, 1.4f));
     arrangementButton.setBounds (getWidth() - arrW, 8, arrW, getHeight() - 16);
     clampScroll();
@@ -49,6 +64,7 @@ bool SectionBar::blinkOn()
 
 juce::Rectangle<float> SectionBar::loopIconBounds (int k) const
 {
+    if (ui::board()) return juce::Rectangle<float> (chipX (k) + (float) chipW - 30.0f * juce::jmin (this->k, 1.4f), 16.0f, 18.0f, 18.0f).withSize (18.0f * juce::jmin (this->k, 1.4f), 18.0f * juce::jmin (this->k, 1.4f));
     return { chipX (k) + (float) chipW - 38.0f * this->k, 8.0f + 4.0f * this->k, 30.0f * this->k, 19.0f * this->k };
 }
 
@@ -215,8 +231,111 @@ int SectionBar::chipIndexAt (int x) const
     return (i >= 0 && i <= (int) engine.playBlocks().size()) ? i : -1;
 }
 
+// The board: dark blocks with a line in the part's colour, the one that plays full of the accent colour
+void SectionBar::paintBoard (juce::Graphics& g)
+{
+    if (! ui::glass) g.fillAll (ui::col::bg);
+    const auto& sections = engine.getSong().sections;
+    const auto& blocks = engine.playBlocks();
+    const int current = engine.currentBlock(), pending = engine.pendingJumpBlock();
+    const auto clip = g.getClipBounds();
+    const float h = (float) getHeight(), rad = 14.0f, tk = juce::jmin (k, 1.7f);
+    {
+        const juce::Graphics::ScopedSaveState saved (g);
+        g.reduceClipRegion (cardW + 12, 0, chipsRight() - cardW - 12, getHeight());
+        for (int i = 0; i <= (int) blocks.size(); ++i)
+        {
+            const float x = chipX (i);
+            if (x > (float) clip.getRight() + 8.0f || x + (float) chipW < (float) clip.getX() - 8.0f) continue;
+            const auto r = juce::Rectangle<float> (x, 8.0f, (float) chipW, h - 16.0f);
+            if (i == (int) blocks.size())
+            {
+                if (sections.empty() && ! engine.getSong().isEmpty()) break;
+                const auto plus = r.withWidth (44.0f * juce::jmin (k, 1.3f));
+                g.setColour (i == hoverChip ? ui::col::raised : ui::col::panelHi);
+                g.fillRoundedRectangle (plus, rad);
+                g.setColour (ui::col::textDim);
+                g.setFont (ui::px (20.0f * tk, 500));
+                g.drawText ("+", plus, juce::Justification::centred);
+                continue;
+            }
+            const int sec = blocks[(size_t) i].section;
+            if (sec < 0 || (size_t) sec >= sections.size()) continue;
+            const auto& s = sections[(size_t) sec];
+            const bool now = i == current, looped = engine.isBlockLooped (i), flash = looped && blinkOn();
+            g.setColour (now ? (flash ? ui::col::accent.brighter (0.5f) : ui::col::accent) : i == hoverChip || flash ? ui::col::raised : ui::col::panelHi);
+            g.fillRoundedRectangle (r, rad);
+            if (now)
+                if (const auto p = blockProgress (i); p >= 0.0f) // where we are inside the block: what is played, a touch darker, up to a line
+                {
+                    const float px = r.getX() + 3.0f + p * (r.getWidth() - 6.0f);
+                    const juce::Graphics::ScopedSaveState inner (g);
+                    juce::Path shape;
+                    shape.addRoundedRectangle (r, rad);
+                    g.reduceClipRegion (shape);
+                    g.setColour (juce::Colours::black.withAlpha (0.13f));
+                    g.fillRect (r.withRight (px));
+                    g.setColour (ui::ink());
+                    g.fillRect (px - 1.0f, r.getY(), 2.0f, r.getHeight());
+                }
+            if (i == pending || (looped && ! now))
+            {
+                g.setColour (i == pending ? ui::col::text : ui::col::accent.withAlpha (flash ? 1.0f : 0.5f));
+                g.drawRoundedRectangle (r.reduced (1.0f), rad - 1.0f, 2.0f);
+            }
+            if (i > 0 && blocks[(size_t) i - 1].end != blocks[(size_t) i].start) // a jump before this block
+            {
+                g.setColour (ui::col::warn);
+                g.fillEllipse (r.getX() - (float) gap * 0.5f - 3.0f, r.getCentreY() - 3.0f, 6.0f, 6.0f);
+            }
+            const float tx = r.getX() + 14.0f, tw = r.getRight() - tx - 6.0f;
+            const float mid = r.getCentreY() - 31.0f * tk; // the text as in a block of 62, bigger with it
+            g.setColour (now ? ui::ink().withAlpha (0.78f) : ui::col::textDim);
+            g.setFont (ui::px (11.0f * tk, 600));
+            g.drawText (juce::String (i + 1) + "   " + juce::String (s.lengthBars) + " bt", juce::Rectangle<float> (tx, mid + 8.0f * tk, tw, 15.0f * tk), juce::Justification::centredLeft, false);
+            g.setColour (now ? ui::ink() : ui::col::text);
+            g.setFont (ui::px (16.0f * tk, 700));
+            g.drawText (juce::String (s.name), juce::Rectangle<float> (tx, mid + 28.0f * tk, tw, 22.0f * tk), juce::Justification::centredLeft, true);
+            if (! now)
+            {
+                g.setColour (ui::tint (juce::Colour (s.colour)));
+                g.fillRoundedRectangle (tx, r.getBottom() - 9.0f, r.getWidth() - 28.0f, 3.0f, 1.5f);
+            }
+            if (looped || now || i == hoverChip)
+            {
+                g.setColour ((now ? ui::ink() : ui::col::text).withAlpha (looped ? 1.0f : 0.75f));
+                ui::drawRepeat (g, loopIconBounds (i));
+            }
+            if (dragging && i == dragFrom)
+            {
+                g.setColour (ui::col::bg.withAlpha (0.55f));
+                g.fillRoundedRectangle (r, rad);
+            }
+        }
+        if (dragging && dropAt >= 0)
+        {
+            g.setColour (ui::col::accent);
+            g.fillRect (chipX (dropAt) - (float) gap * 0.5f - 1.5f, 4.0f, 3.0f, h - 8.0f);
+        }
+    }
+    if (clip.getX() > cardW + 8) return;
+    // what plays, what comes next
+    const bool next = pending >= 0;
+    const float y = h * 0.5f - 27.0f * juce::jmin (k, 1.4f), z = juce::jmin (k, 1.4f);
+    g.setColour (next ? ui::col::accent : ui::col::textDim);
+    g.setFont (ui::px (12.0f * z, 600));
+    g.drawText (cardTitle(), juce::Rectangle<float> (0.0f, y, 104.0f, 16.0f * z), juce::Justification::centredLeft, true);
+    g.setColour (next ? ui::col::accent : ui::col::text);
+    g.setFont (ui::px (18.0f * juce::jmin (k, 1.15f), 700));
+    g.drawFittedText (cardMain(), juce::Rectangle<float> (0.0f, y + 18.0f * z, 102.0f, 24.0f * z).toNearestInt(), juce::Justification::centredLeft, 1, 0.6f);
+    g.setColour (ui::col::textDim);
+    g.setFont (ui::px (11.0f, 500));
+    g.drawFittedText (cardSub(), juce::Rectangle<float> (0.0f, y + 43.0f * z, 102.0f, 14.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+}
+
 void SectionBar::paint (juce::Graphics& g)
 {
+    if (ui::board()) { paintBoard (g); return; }
     if (! ui::glass)
         g.fillAll (ui::col::bg);
 

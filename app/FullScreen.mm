@@ -1,0 +1,106 @@
+#import <Cocoa/Cocoa.h>
+#include "FullScreen.h"
+
+@interface SequenzeGreenButton : NSObject
+{
+@public
+    std::function<void()> action;
+}
+- (void) pressed: (id) sender;
+- (void) screensChanged: (NSNotification*) n;
+@end
+
+namespace fullscreen
+{
+static SequenzeGreenButton* target = nil;
+static NSWindow* covered = nil;
+static NSRect frameBefore;
+static NSWindowStyleMask maskBefore;
+
+static NSWindow* windowOf (juce::Component& c)
+{
+    auto* peer = c.getPeer();
+    return peer != nullptr ? [(NSView*) peer->getNativeHandle() window] : nil;
+}
+
+static void hookGreenButton (NSWindow* w)
+{
+    // not the system's full screen, neither from the button nor from the Window menu
+    [w setCollectionBehavior: NSWindowCollectionBehaviorFullScreenNone | NSWindowCollectionBehaviorManaged];
+    if (NSButton* b = [w standardWindowButton: NSWindowZoomButton])
+    {
+        [b setTarget: target];
+        [b setAction: @selector (pressed:)];
+        [b setEnabled: YES];
+    }
+}
+
+void attach (juce::Component& c, std::function<void()> onGreenButton)
+{
+    if (target == nil)
+    {
+        target = [[SequenzeGreenButton alloc] init];
+        [[NSNotificationCenter defaultCenter] addObserver: target selector: @selector (screensChanged:)
+                                                     name: NSApplicationDidChangeScreenParametersNotification object: nil];
+    }
+    target->action = std::move (onGreenButton);
+    if (NSWindow* w = windowOf (c)) hookGreenButton (w);
+}
+
+static void fit (NSWindow* w)
+{
+    NSScreen* s = [w screen] != nil ? [w screen] : [NSScreen mainScreen];
+    if (s != nil) [w setFrame: [s frame] display: YES];
+}
+
+bool cover (juce::Component& c, bool on)
+{
+    NSWindow* w = windowOf (c);
+    if (w == nil || on == (covered != nil)) return covered != nil;
+    NSResponder* first = [w firstResponder];
+    if (on)
+    {
+        if ([w isMiniaturized]) [w deminiaturize: nil];
+        frameBefore = [w frame];
+        maskBefore = [w styleMask];
+        covered = w;
+        [NSApp setPresentationOptions: NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideDock];
+        [w setStyleMask: NSWindowStyleMaskBorderless];
+        [w setHasShadow: NO];
+        fit (w);
+    }
+    else
+    {
+        covered = nil;
+        [NSApp setPresentationOptions: NSApplicationPresentationDefault];
+        [w setStyleMask: maskBefore];
+        [w setHasShadow: YES];
+        [w setTitle: @"Sequenze"];
+        [w setFrame: frameBefore display: YES];
+        hookGreenButton (w); // the style made new buttons
+    }
+    [w makeKeyAndOrderFront: nil];
+    if (first != nil) [w makeFirstResponder: first];
+    return covered != nil;
+}
+
+void refit (juce::Component& c)
+{
+    if (NSWindow* w = windowOf (c); w != nil && w == covered) fit (w);
+}
+
+float notchHeight (juce::Component& c)
+{
+    if (@available (macOS 12.0, *))
+        if (NSWindow* w = windowOf (c))
+            if (NSScreen* s = [w screen]) return (float) [s safeAreaInsets].top;
+    return 0.0f;
+}
+
+static void screensChanged() { if (covered != nil) fit (covered); }
+}
+
+@implementation SequenzeGreenButton
+- (void) pressed: (id) sender { juce::ignoreUnused (sender); if (action) action(); }
+- (void) screensChanged: (NSNotification*) n { juce::ignoreUnused (n); fullscreen::screensChanged(); }
+@end

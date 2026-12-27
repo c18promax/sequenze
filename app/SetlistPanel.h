@@ -61,6 +61,8 @@ private:
 
     juce::ComboBox setlistBox;
     ui::IconButton setlistMenuButton { ui::IconButton::Icon::Menu };
+    ui::IconButton switchButton; // board: "+ Libreria", and back
+    void resizedBoard();
     ui::IconButton setlistTab { ui::IconButton::Icon::None, "Scaletta" };
     ui::IconButton libraryTab { ui::IconButton::Icon::None, "Libreria" };
     ui::IconButton importButton { ui::IconButton::Icon::None, "+ Tracce" };

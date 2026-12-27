@@ -15,8 +15,89 @@ juce::Typeface::Ptr bold()     { static auto t = load (BinaryData::BarlowSemiCon
 juce::Typeface::Ptr interMedium()   { static auto t = load (BinaryData::InterMedium_ttf, BinaryData::InterMedium_ttfSize); return t; }
 juce::Typeface::Ptr interSemiBold() { static auto t = load (BinaryData::InterSemiBold_ttf, BinaryData::InterSemiBold_ttfSize); return t; }
 juce::Typeface::Ptr interBold()     { static auto t = load (BinaryData::InterBold_ttf, BinaryData::InterBold_ttfSize); return t; }
+juce::Typeface::Ptr hankenMedium()   { static auto t = load (BinaryData::HankenGroteskMedium_ttf, BinaryData::HankenGroteskMedium_ttfSize); return t; }
+juce::Typeface::Ptr hankenSemiBold() { static auto t = load (BinaryData::HankenGroteskSemiBold_ttf, BinaryData::HankenGroteskSemiBold_ttfSize); return t; }
+juce::Typeface::Ptr hankenBold()     { static auto t = load (BinaryData::HankenGroteskBold_ttf, BinaryData::HankenGroteskBold_ttfSize); return t; }
 juce::Typeface::Ptr mono()     { static auto t = load (BinaryData::IBMPlexMonoSemiBold_ttf, BinaryData::IBMPlexMonoSemiBold_ttfSize); return t; }
 } // namespace fonts
+
+// ---------------------------------------------------------------------------------------------
+// The board's buttons: a dark pill or disc with a ring; what is on (and Play) full of the accent colour. Flat.
+// ---------------------------------------------------------------------------------------------
+static void drawShape (juce::Graphics& g, const char* svg, juce::Rectangle<float> box, float stroke) // drawn on 24 x 24
+{
+    auto p = juce::Drawable::parseSVGPath (svg);
+    const auto t = juce::AffineTransform::scale (box.getWidth() / 24.0f).translated (box.getX(), box.getY());
+    if (stroke > 0.0f) g.strokePath (p, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), t);
+    else g.fillPath (p, t);
+}
+
+void drawRepeat (juce::Graphics& g, juce::Rectangle<float> box)
+{
+    drawShape (g, "M17 3l4 4-4 4M3 11V9a2 2 0 0 1 2-2h16M7 21l-4-4 4-4M21 13v2a2 2 0 0 1-2 2H3", box, 2.0f);
+}
+
+void IconButton::paintBoard (juce::Graphics& g)
+{
+    const float dim = isEnabled() ? 1.0f : 0.35f;
+    const auto r = getLocalBounds().toFloat();
+    const float rad = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f;
+    const bool muted = ! followAccent && onColour == col::mute, lit = (mainOne || on) && ! bare;
+    juce::Colour inkNow = bare ? (on ? col::accent : hover ? col::text : col::textDim) : col::text;
+    if (lit)
+    {
+        auto fill = muted ? col::hot : onColour == col::accent.brighter (0.6f) ? onColour : col::accent; // (brighter: the beat of the click alone)
+        if (down) fill = fill.darker (0.12f); else if (hover) fill = fill.brighter (0.15f);
+        g.setColour (fill.withMultipliedAlpha (dim));
+        g.fillRoundedRectangle (r, rad);
+        inkNow = ink();
+    }
+    else if (! bare)
+    {
+        if (! outlined || hover || down)
+        {
+            g.setColour ((down ? col::raised.brighter (0.1f) : hover ? col::raised : col::panelHi).withMultipliedAlpha (dim));
+            g.fillRoundedRectangle (r, rad);
+        }
+        g.setColour (col::line.withMultipliedAlpha (dim));
+        g.drawRoundedRectangle (r.reduced (1.0f), rad - 1.0f, 2.0f);
+    }
+    g.setColour (inkNow.withMultipliedAlpha (dim));
+
+    const auto c = r.getCentre();
+    auto box = [&] (float size) { return juce::Rectangle<float> (size, size).withCentre (c); };
+    const float k = juce::jmin (r.getWidth(), r.getHeight()) / 56.0f;
+    switch (icon)
+    {
+        case Icon::Metronome: drawShape (g, "M9 3h6l3 18H6zM12 15l6-9M7 17h10", box (22.0f * k), 2.0f * k); return;
+        case Icon::Rewind:    drawShape (g, "M6 5h2v14H6zM20 5v14L9 12z", box (22.0f * k), 0.0f); return;
+        case Icon::Play:      drawShape (g, "M8 5v14l11-7z", box (22.0f * k), 0.0f); return;
+        case Icon::Pause:     drawShape (g, "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z", box (22.0f * k), 0.0f); return;
+        case Icon::Stop:      drawShape (g, "M6 6h12v12H6z", box (22.0f * k), 0.0f); return;
+        case Icon::Fade:      drawShape (g, "M3 6c7 0 9 12 18 12", box (24.0f * k), 2.0f * k); return;
+        case Icon::Menu:      drawShape (g, "M4 7h16M4 12h16M4 17h16", box (22.0f * k), 2.0f * k); return;
+        case Icon::None: case Icon::TriDown: case Icon::TriRight: break;
+    }
+    const auto f = px (fontSize, bare ? 600 : 700);
+    g.setFont (f);
+    if (icon == Icon::None)
+    {
+        if (alignLeft) g.drawText (text, r.reduced (bare ? 0.0f : 12.0f, 0.0f), juce::Justification::centredLeft, true);
+        else g.drawFittedText (text, getLocalBounds().reduced (3, 0), juce::Justification::centred, 1, 0.75f);
+        return;
+    }
+    const float t = text.isEmpty() ? juce::jmax (3.5f, rad * 0.32f) : 4.0f, gapW = 5.0f;
+    const float textW = text.isEmpty() ? 0.0f : juce::jmin (juce::GlyphArrangement::getStringWidth (f, text) + 1.0f, r.getWidth() - 2.0f * t - gapW);
+    const float group = 2.0f * t + (text.isEmpty() ? 0.0f : gapW + textW);
+    const float left = alignLeft ? 0.0f : c.x - group * 0.5f;
+    const float tx = triAfter && text.isNotEmpty() ? left + textW + gapW + t : left + t;
+    juce::Path tri;
+    if (icon == Icon::TriDown) tri.addTriangle (tx - t, c.y - t * 0.6f, tx + t, c.y - t * 0.6f, tx, c.y + t * 0.8f);
+    else                       tri.addTriangle (tx - t * 0.6f, c.y - t, tx - t * 0.6f, c.y + t, tx + t * 0.8f, c.y);
+    g.fillPath (tri);
+    if (text.isNotEmpty())
+        g.drawText (text, juce::Rectangle<float> (triAfter ? left : left + 2.0f * t + gapW, 0.0f, textW, r.getHeight()), juce::Justification::centredLeft, true);
+}
 
 LookAndFeel::LookAndFeel()
 {
@@ -47,6 +128,16 @@ void LookAndFeel::refreshColours()
 
 void LookAndFeel::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box)
 {
+    if (board() && isTitle (box))
+    {
+        const float tw = juce::jmin ((float) w - 14.0f, juce::GlyphArrangement::getStringWidth (getComboBoxFont (box), box.getText().isEmpty() ? box.getTextWhenNothingSelected() : box.getText()));
+        const float x = tw + 9.0f, y = (float) h * 0.5f, t = 4.0f;
+        juce::Path p;
+        p.addTriangle (x - t, y - t * 0.6f, x + t, y - t * 0.6f, x, y + t * 0.8f);
+        g.setColour (col::text.withMultipliedAlpha (box.isEnabled() ? 1.0f : 0.4f));
+        g.fillPath (p);
+        return;
+    }
     // flat, with a small triangle like the other buttons that open a list
     const float a = box.isEnabled() ? 1.0f : 0.4f;
     const auto fill = box.findColour (juce::ComboBox::backgroundColourId);
@@ -64,6 +155,14 @@ void LookAndFeel::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int,
 
 void LookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
 {
+    if (board() && isTitle (box))
+    {
+        label.setBorderSize ({ 0, 0, 0, 0 });
+        label.setBounds (0, 0, box.getWidth() - 14, box.getHeight());
+        label.setFont (getComboBoxFont (box));
+        return;
+    }
+    label.setBorderSize ({ 1, 5, 1, 5 });
     label.setBounds (4, 1, box.getWidth() - (box.getWidth() < 90 ? 18 : 28), box.getHeight() - 2);
     label.setFont (getComboBoxFont (box));
 }
@@ -317,6 +416,8 @@ juce::Typeface::Ptr LookAndFeel::getTypefaceForFont (const juce::Font& f)
     const auto name = f.getTypefaceName();
     if (name == juce::Font::getDefaultMonospacedFontName())
         return fonts::mono();
+    if (currentSkin == Skin::Orologio && (name == juce::Font::getDefaultSansSerifFontName() || name == juce::Font::getDefaultSerifFontName()))
+        return f.isBold() ? fonts::hankenSemiBold() : fonts::hankenMedium();
     if (interSkin() && (name == juce::Font::getDefaultSansSerifFontName() || name == juce::Font::getDefaultSerifFontName()))
         return f.isBold() ? fonts::interSemiBold() : fonts::interMedium();
     if (name == juce::Font::getDefaultSansSerifFontName() || name == juce::Font::getDefaultSerifFontName())

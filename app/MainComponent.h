@@ -66,6 +66,8 @@ class MainComponent : public juce::Component,
                       private juce::ChangeListener
 {
 public:
+    std::function<void()> onFullScreen, onLookChanged; // the window: whole screen on / off; another skin or zoom
+    bool coveringScreen = false;
     static constexpr int minWidth = 1100, minHeight = 600; // the smallest window
     MainComponent();
     ~MainComponent() override;
@@ -158,7 +160,12 @@ public:
     static juce::File transposeCacheFolder();
 
 private:
-    static juce::Rectangle<int> bpmArea() { return { 12, 10, 80, 60 }; }
+    juce::Rectangle<int> bpmArea() const { return ui::board() ? boardBpm : juce::Rectangle<int> (12, 10, 80, 60); }
+    juce::Rectangle<int> boardBpm, boardClock, boardHeader, boardFooter, boardSub, boardStatus;
+    std::vector<juce::Rectangle<int>> boardCards; // Equilibrio V2: the glass cards, drawn with the background
+    void resizedBoard();
+    void paintBoardHeader (juce::Graphics&, juce::Rectangle<int> clip);
+    juce::String keyNote() const; // " (trasposta +5)"
     static constexpr int gutter = 8; // the same margin left and right of every row
     bool bpmEditable() const { return engine.getSong().isEmpty() && engine.getSong().sections.size() > 0; }
     bool draggingBpm = false;
@@ -175,7 +182,7 @@ private:
     bool wasWelcome = false;
     juce::uint32 lastBusyMs = 0;
     bool slowTimer = false;
-    static juce::Rectangle<int> clockArea() { return { 104, 10, 158, 60 }; }
+    juce::Rectangle<int> clockArea() const { return ui::board() ? boardClock : juce::Rectangle<int> (104, 10, 158, 60); }
     void paintHeader (juce::Graphics&, juce::Rectangle<int> clip);
     void paintFooter (juce::Graphics&);
     juce::Rectangle<int> infoArea;           // title: a click opens the song's window
@@ -225,8 +232,8 @@ private:
     void afterSongLoaded (const juce::String& message, bool ok, bool emptySong);
     void timerCallback() override;
 
-    juce::Rectangle<int> headerBounds() const { return { 0, 0, getWidth(), headerH }; }
-    juce::Rectangle<int> footerBounds() const { return { 0, getHeight() - footerH, getWidth(), footerH }; }
+    juce::Rectangle<int> headerBounds() const { return ui::board() ? boardHeader : juce::Rectangle<int> (0, 0, getWidth(), headerH); }
+    juce::Rectangle<int> footerBounds() const { return ui::board() ? boardFooter : juce::Rectangle<int> (0, getHeight() - footerH, getWidth(), footerH); }
 
     static constexpr int headerH = 80;
     static constexpr int footerH = 30;

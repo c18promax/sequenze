@@ -16,9 +16,9 @@
 class TimelineComponent : public juce::Component
 {
 public:
-    static constexpr int headerW = 118;
-    static constexpr int rulerH = 24;
-    static constexpr int lanesTopFixed = 24 + 32; // ruler + arrangement row: the folded timeline
+    static inline int& headerW = ui::metrics.headerW;
+    static inline int& rulerH = ui::metrics.rulerH;
+    static int lanesTopFixed() { return ui::metrics.rulerH + ui::metrics.sectionH; } // ruler + arrangement row: the folded timeline
     explicit TimelineComponent (AudioEngine& e);
 
     void setStemPeaks (StemPeaks p);
@@ -68,7 +68,7 @@ private:
     ui::IconButton addLoopButton { ui::IconButton::Icon::None, "+ Loop" };
     int numLanes() const; // stems, or loop lanes in an empty song
     void updateLoopButton();
-    static constexpr int sectionH = 32;
+    static inline int& sectionH = ui::metrics.sectionH;
 
     const pbc::Song& song() const { return engine.getSong(); }
     double sr() const { return engine.getSampleRate(); }
@@ -108,6 +108,8 @@ private:
     void paintRuler (juce::Graphics&, juce::Rectangle<int> clip);
     void paintLaneHeaders (juce::Graphics&);
     void paintPlayhead (juce::Graphics&);
+    void paintBoard (juce::Graphics&, juce::Rectangle<int> clip); // the two skins with the other layout
+    void paintGridBox (juce::Graphics&);
 
     AudioEngine& engine;
     StemPeaks peaks;
