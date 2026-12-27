@@ -179,7 +179,7 @@ void MixerStrip::resized()
     }
 
     // fader and meter as one centred group, the meter close to the cap
-    const int faderW = 44, gap = 1, meterW = 13;
+    const int faderW = 48, gap = 1, meterW = 13;
     r = r.withSizeKeepingCentre (faderW + gap + meterW, r.getHeight()).translated (3, 0);
     auto meterCol = r.removeFromRight (meterW);
     r.removeFromRight (gap);

@@ -36,6 +36,9 @@ public:
 private:
     class List;
     void showSetlistMenu();
+    void askNewSetlist (const juce::String& firstSong); // asks its name; the song goes into it
+    juce::StringArray emptySetlists() const;
+    void removeSetlists (const juce::StringArray& ids);
     void showSongMenu (const juce::String& songId, bool inSetlist, int row);
     void showTransitionMenu (const juce::String& songId, juce::Rectangle<int> screenArea);
     void askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done);

@@ -431,6 +431,41 @@ int main (int argc, char** argv)
                     const auto k = panel.visibleIds();
                     check (k.indexOf ("#G# / Ab") > k.indexOf ("#C") && k.indexOf ("#F# / Gb minore") > k.indexOf ("#B"), "by original key");
                     panel.setSort (0);
+                    {
+                        // a new installation has no setlist, and opening the app again and again adds none
+                        const auto fresh = pics.getChildFile ("nuova-installazione");
+                        fresh.deleteRecursively();
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            Library l (fresh);
+                            SetlistPanel p (l);
+                            l.loadAll();
+                            p.refresh();
+                            p.setSize (270, 500);
+                            check (l.setlists().empty() && fresh.getChildFile ("Scalette").getNumberOfChildFiles (juce::File::findFiles) == 0, "a new installation has no setlists");
+                            if (i == 0) shot (p, pics.getChildFile ("nuova-installazione.png"));
+                        }
+                        Library l (fresh);
+                        const auto one = l.addSetlist ("Domenica 0612");
+                        pbc::Song so; so.title = "Uno";
+                        l.findSetlist (one)->songIds.add (l.addSong (so));
+                        for (int i = 0; i < 4; ++i) l.addSetlist ("Scaletta");
+                        SetlistPanel p (l);
+                        p.setSize (270, 500);
+                        mc->addAndMakeVisible (p);
+                        p.toFront (false);
+                        pump (100);
+                        p.setlistBox.showPopup();
+                        pump (400);
+                        for (int i = juce::Desktop::getInstance().getNumComponents(); --i >= 0;)
+                            if (auto* c = juce::Desktop::getInstance().getComponent (i); c != mc->getTopLevelComponent())
+                                shot (*c, pics.getChildFile ("menu-" + juce::String (i) + ".png"));
+                        p.setlistBox.hidePopup();
+                        pump (100);
+                        check (p.emptySetlists().size() == 4, "the empty setlists are found");
+                        p.removeSetlists (p.emptySetlists());
+                        check (l.setlists().size() == 1 && l.setlists()[0].id == one, "only the empty ones go");
+                    }
                     panel.setlistTab.onClick();
                     for (const auto& m : made) mc->library.removeSong (m);
                     panel.refresh();
@@ -470,6 +505,12 @@ int main (int argc, char** argv)
                 pump (300);
                 for (int k = 0; k < ui::skinCount; ++k) { mc->setSkin (k); pump (300); shot (*mc, pics.getChildFile ("sei-edit-" + juce::String (k) + ".png")); }
                 mc->timeline.setEditMode (false);
+                for (float d = -60.0f; d <= 6.0f; d += 0.5f)
+                    if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
+                check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
+                check (mc->sectionBar.chipX (0) + mc->sectionBar.scrollX == (float) (mc->sectionBar.getWidth() - mc->sectionBar.chipsRight()), "as much room on the left of the blocks as on the right");
+                mc->mixer.stemStrips[2]->fader.setDb (-6.8f, true);
+                mc->setlistPanel.libraryTab.onClick();
                 pump (200);
                 shot (*mc, pics.getChildFile ("sei.png"));
                 pump (1500);

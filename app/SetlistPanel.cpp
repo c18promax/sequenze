@@ -11,12 +11,18 @@ juce::String lengthText (double seconds)
     return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2);
 }
 
+// 82.0021 is 82: JUCE writes every decimal when it is asked for none
+juce::String bpmText (double bpm)
+{
+    return std::abs (bpm - std::round (bpm)) < 0.005 ? juce::String (juce::roundToInt (bpm)) : juce::String (bpm, 1);
+}
+
 juce::String songDetails (const pbc::Song& s)
 {
     juce::StringArray parts;
     const auto key = juce::String (s.currentKey());
     if (key.isNotEmpty()) parts.add (key);
-    parts.add (juce::String (s.tempo.initialBpm(), std::abs (s.tempo.initialBpm() - std::round (s.tempo.initialBpm())) < 0.005 ? 0 : 1) + " BPM");
+    parts.add (bpmText (s.tempo.initialBpm()) + " BPM");
     if (s.activeArrangement >= 0 && (size_t) s.activeArrangement < s.arrangements.size())
         parts.add (juce::String (s.arrangements[(size_t) s.activeArrangement].name));
     if (s.isEmpty()) parts.add (s.generatedGuide && ! s.sections.empty() ? "click + guida" : "click + pad");
@@ -28,7 +34,7 @@ juce::String libraryDetails (const pbc::Song& s) // author first: the rest is in
     juce::StringArray parts;
     if (! s.artist.empty()) parts.add (juce::String (s.artist));
     if (! s.key.empty()) parts.add (juce::String (s.key));
-    parts.add (juce::String (s.tempo.initialBpm(), std::abs (s.tempo.initialBpm() - std::round (s.tempo.initialBpm())) < 0.005 ? 0 : 1) + (s.artist.empty() ? " BPM" : ""));
+    parts.add (bpmText (s.tempo.initialBpm()) + (s.artist.empty() ? " BPM" : ""));
     if (s.artist.empty() && s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
     return parts.joinIntoString ("  \xc2\xb7  ");
 }
@@ -417,7 +423,8 @@ SetlistPanel::SetlistPanel (Library& lib) : library (lib)
     importButton.onClick = [this] { if (onImportMultitrack) onImportMultitrack(); };
     emptyButton.onClick = [this] { if (onNewEmptySong) onNewEmptySong(); };
 
-    search.setIndents (8, 5);
+    search.setIndents (9, 0);
+    search.setJustification (juce::Justification::centredLeft); // in the middle of its field
     sortBox.addItemList ({ "Titolo", "Autore", "Album", "BPM", "Tonalita'" }, 1);
     sortBox.setSelectedId (1, juce::dontSendNotification);
     sortBox.setTooltip ("Come dividere la libreria");
@@ -436,19 +443,23 @@ SetlistPanel::~SetlistPanel() = default;
 
 void SetlistPanel::refresh()
 {
-    if (library.setlists().empty())
-        library.addSetlist ("Scaletta");
+    // No setlist is made here: a new installation has none, and one appears only when you ask for it.
     if (library.findSetlist (setlistId) == nullptr)
-        setlistId = library.setlists().front().id;
+        setlistId = library.setlists().empty() ? juce::String() : library.setlists().front().id;
 
     setlistBox.clear (juce::dontSendNotification);
     for (size_t i = 0; i < library.setlists().size(); ++i)
     {
         const auto& sl = library.setlists()[i];
-        setlistBox.addItem (sl.name, (int) i + 1);
+        juce::PopupMenu::Item item (sl.name);
+        item.itemID = (int) i + 1;
+        item.shortcutKeyDescription = juce::String (sl.songIds.size()); // how many songs, on the right
+        setlistBox.getRootMenu()->addItem (std::move (item));
         if (sl.id == setlistId)
             setlistBox.setSelectedId ((int) i + 1, juce::dontSendNotification);
     }
+    setlistBox.setTextWhenNothingSelected ("Nessuna scaletta");
+    setlistBox.setEnabled (! library.setlists().empty());
     list->update();
 }
 
@@ -592,8 +603,10 @@ void SetlistPanel::addToSetlist (const juce::String& songId)
         else
             sl->songIds.add (songId);
         library.saveSetlist (*sl);
-        list->update();
+        refresh();
     }
+    else
+        askNewSetlist (songId); // the first one
 }
 
 void SetlistPanel::askName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done)
@@ -609,14 +622,46 @@ void SetlistPanel::askName (const juce::String& title, const juce::String& initi
     }), true);
 }
 
+juce::StringArray SetlistPanel::emptySetlists() const // the one you are in is kept
+{
+    juce::StringArray ids;
+    for (const auto& s : library.setlists())
+        if (s.songIds.isEmpty() && s.id != setlistId) ids.add (s.id);
+    return ids;
+}
+
+void SetlistPanel::removeSetlists (const juce::StringArray& ids)
+{
+    for (const auto& id : ids) library.removeSetlist (id);
+    refresh();
+    if (onSetlistSwitched) onSetlistSwitched();
+}
+
+void SetlistPanel::askNewSetlist (const juce::String& firstSong)
+{
+    juce::Component::SafePointer<SetlistPanel> safe (this);
+    askName ("Nuova scaletta", juce::Time::getCurrentTime().formatted ("Culto %d/%m"), [safe, firstSong] (juce::String n)
+    {
+        if (safe == nullptr) return;
+        safe->setlistId = safe->library.addSetlist (n);
+        if (firstSong.isNotEmpty()) safe->addToSetlist (firstSong);
+        safe->refresh();
+        if (safe->onSetlistSwitched) safe->onSetlistSwitched();
+    });
+}
+
 void SetlistPanel::showSetlistMenu()
 {
+    const bool any = library.findSetlist (setlistId) != nullptr;
+    const auto empties = emptySetlists();
     juce::PopupMenu m;
     m.addItem (1, "Nuova scaletta...");
-    m.addItem (2, "Rinomina...");
-    m.addItem (3, "Duplica");
+    m.addItem (2, "Rinomina...", any);
+    m.addItem (3, "Duplica", any);
     m.addSeparator();
-    m.addItem (4, "Elimina scaletta", library.setlists().size() > 1);
+    m.addItem (4, "Elimina scaletta", any);
+    if (! empties.isEmpty())
+        m.addItem (5, "Elimina le vuote (" + juce::String (empties.size()) + ")...");
     juce::Component::SafePointer<SetlistPanel> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (setlistMenuButton), [safe] (int r)
     {
@@ -624,13 +669,7 @@ void SetlistPanel::showSetlistMenu()
         auto& self = *safe;
         auto* sl = self.library.findSetlist (self.setlistId);
         if (r == 1)
-            self.askName ("Nuova scaletta", juce::Time::getCurrentTime().formatted ("Culto %d/%m"), [safe] (juce::String n)
-            {
-                if (safe == nullptr) return;
-                safe->setlistId = safe->library.addSetlist (n);
-                safe->refresh();
-                if (safe->onSetlistSwitched) safe->onSetlistSwitched();
-            });
+            self.askNewSetlist ({});
         else if (r == 2 && sl != nullptr)
             self.askName ("Rinomina scaletta", sl->name, [safe] (juce::String n)
             {
@@ -645,6 +684,17 @@ void SetlistPanel::showSetlistMenu()
             if (auto* copy = self.library.findSetlist (id)) { copy->songIds = ids; self.library.saveSetlist (*copy); }
             self.setlistId = id;
             self.refresh();
+        }
+        else if (r == 5)
+        {
+            const auto ids = self.emptySetlists();
+            auto opts = juce::MessageBoxOptions().withTitle ("Elimina le scalette vuote")
+                            .withMessage (juce::String (ids.size()) + (ids.size() == 1 ? " scaletta senza canzoni." : " scalette senza canzoni."))
+                            .withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (&self);
+            juce::AlertWindow::showAsync (opts, [safe, ids] (int b)
+            {
+                if (safe != nullptr && b == 1) safe->removeSetlists (ids);
+            });
         }
         else if (r == 4 && sl != nullptr)
         {

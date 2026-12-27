@@ -18,7 +18,8 @@ void SectionBar::resized()
 {
     k = juce::jlimit (1.0f, 1.9f, (float) getHeight() / (float) preferredHeight);
     chipW = juce::roundToInt (128.0f * juce::jmin (k, 1.3f)); // taller blocks, only a bit wider: more fit in a row
-    cardW = juce::roundToInt (210.0f * juce::jmin (k, 1.2f));
+    arrW = juce::roundToInt (150.0f * juce::jmin (k, 1.3f));
+    cardW = arrW - 4; // + 12 up to the first block = the 8 after the last one
     arrangementButton.setFontSize (11.0f * juce::jmin (k, 1.4f));
     arrangementButton.setBounds (getWidth() - arrW, 8, arrW, getHeight() - 16);
     clampScroll();
@@ -331,7 +332,7 @@ void SectionBar::paint (juce::Graphics& g)
 
     g.setColour (next ? ui::col::accent : ui::col::text);
     g.setFont (ui::font (rows[1].getHeight() * 0.80f, true));
-    g.drawText (cardMain(), rows[1], juce::Justification::centredLeft, true);
+    g.drawFittedText (cardMain(), rows[1].toNearestInt(), juce::Justification::centredLeft, 1, 0.65f);
 
     g.setColour (ui::col::textDim);
     g.setFont (ui::font (rows[2].getHeight() * 0.85f));

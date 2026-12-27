@@ -85,7 +85,7 @@ static pbc::Tags tagsOf (const juce::File& f)
     if (std::memcmp (h, "ID3", 3) != 0) return {};
     size = juce::jmin (size, (juce::int64) ((h[6] & 127) << 21 | (h[7] & 127) << 14 | (h[8] & 127) << 7 | (h[9] & 127)) + 10);
     in.setPosition (at);
-    in.readIntoMemoryBlock (b, (ssize_t) size);
+    in.readIntoMemoryBlock (b, (std::ptrdiff_t) size);
     return pbc::readId3 (static_cast<const uint8_t*> (b.getData()), b.getSize());
 }
 

@@ -27,7 +27,7 @@ void LookAndFeel::refreshColours()
 {
     setColourScheme ({ solid (col::panel), solid (col::bg), solid (col::panelHi), solid (col::line), col::text, col::accent,
                        solid (col::bg), solid (col::raised), col::text });
-    setColour (juce::PopupMenu::backgroundColourId, solid (col::panelHi));
+    setColour (juce::PopupMenu::backgroundColourId, solid (col::panelHi).withAlpha (0.99f)); // not opaque: round corners
     setColour (juce::PopupMenu::highlightedBackgroundColourId, col::accent.withAlpha (0.25f));
     setColour (juce::PopupMenu::highlightedTextColourId, col::text);
     setColour (juce::PopupMenu::headerTextColourId, col::accent);
@@ -84,10 +84,87 @@ void LookAndFeel::drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::
     g.drawRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (0.75f), corner (7.0f), 1.5f);
 }
 
+// Lists that open: a round card, roomy rows, the chosen one in the accent colour with its tick.
 void LookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int w, int h)
 {
-    g.fillAll (solid (col::panelHi));
-    juce::ignoreUnused (w, h);
+    const auto fill = solid (col::panelHi).brighter (0.04f);
+    const auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h);
+    if (! juce::Desktop::canUseSemiTransparentWindows()) g.fillAll (fill);
+    g.setColour (fill);
+    g.fillRoundedRectangle (r, corner (10.0f));
+    g.setColour (col::text.withAlpha (0.10f));
+    g.drawRoundedRectangle (r.reduced (0.5f), corner (10.0f), 1.0f);
+}
+
+int LookAndFeel::getMenuWindowFlags()
+{
+   #if JUCE_WINDOWS
+    return 0; // the system's shadow there is square
+   #else
+    return juce::ComponentPeer::windowHasDropShadow;
+   #endif
+}
+
+void LookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardHeight, int& w, int& h)
+{
+    if (isSeparator) { w = 50; h = 9; return; }
+    h = juce::jlimit (30, 34, standardHeight);
+    w = juce::GlyphArrangement::getStringWidthInt (getPopupMenuFont(), text) + 76;
+}
+
+void LookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked,
+                                     bool hasSubMenu, const juce::String& text, const juce::String& shortcut, const juce::Drawable* icon, const juce::Colour* textColour)
+{
+    auto r = area.toFloat().reduced (6.0f, 0.0f);
+    if (isSeparator)
+    {
+        g.setColour (col::text.withAlpha (0.10f));
+        g.fillRect (r.withSizeKeepingCentre (r.getWidth() - 12.0f, 1.0f));
+        return;
+    }
+    if (isHighlighted && isActive)
+    {
+        g.setColour (col::text.withAlpha (0.10f));
+        g.fillRoundedRectangle (r.reduced (0.0f, 1.0f), corner (7.0f));
+    }
+    const float a = isActive ? 1.0f : 0.4f;
+    const auto colour = isTicked && icon == nullptr ? col::accent : textColour != nullptr ? *textColour : col::text;
+    r = r.reduced (10.0f, 0.0f);
+
+    // the tick (or the arrow of a submenu) on the right, so that every name starts at the same place
+    auto right = r.removeFromRight (16.0f);
+    if (isTicked || hasSubMenu)
+    {
+        const auto c = right.withSizeKeepingCentre (hasSubMenu ? 5.0f : 11.0f, hasSubMenu ? 9.0f : 8.0f);
+        juce::Path p;
+        if (hasSubMenu) { p.startNewSubPath (c.getTopLeft()); p.lineTo (c.getRight(), c.getCentreY()); p.lineTo (c.getBottomLeft()); }
+        else { p.startNewSubPath (c.getX(), c.getCentreY()); p.lineTo (c.getX() + c.getWidth() * 0.36f, c.getBottom()); p.lineTo (c.getTopRight()); }
+        g.setColour ((hasSubMenu ? col::textDim : col::accent).withMultipliedAlpha (a));
+        g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    r.removeFromRight (8.0f);
+    if (icon != nullptr)
+    {
+        icon->drawWithin (g, r.removeFromLeft (22.0f), juce::RectanglePlacement::centred | juce::RectanglePlacement::onlyReduceInSize, a);
+        r.removeFromLeft (8.0f);
+    }
+    if (shortcut.isNotEmpty())
+    {
+        g.setFont (font (12.5f));
+        g.setColour (col::textDim.withMultipliedAlpha (a));
+        g.drawText (shortcut, r.removeFromRight ((float) juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), shortcut) + 4.0f), juce::Justification::centredRight, false);
+        r.removeFromRight (6.0f);
+    }
+    g.setFont (getPopupMenuFont());
+    g.setColour (colour.withMultipliedAlpha (a));
+    g.drawFittedText (text, r.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+}
+
+void LookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& name)
+{
+    g.setFont (font (12.5f, true));
+    g.setColour (col::textDim);
+    g.drawFittedText (name, area.reduced (16, 0), juce::Justification::centredLeft, 1);
 }
 
 juce::Typeface::Ptr LookAndFeel::getTypefaceForFont (const juce::Font& f)

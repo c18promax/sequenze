@@ -145,6 +145,12 @@ public:
     void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
     void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
     void drawPopupMenuBackground (juce::Graphics&, int w, int h) override;
+    void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>&, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked,
+                            bool hasSubMenu, const juce::String& text, const juce::String& shortcut, const juce::Drawable* icon, const juce::Colour* textColour) override;
+    void drawPopupMenuSectionHeader (juce::Graphics&, const juce::Rectangle<int>&, const juce::String&) override;
+    void getIdealPopupMenuItemSize (const juce::String&, bool isSeparator, int standardHeight, int& w, int& h) override;
+    int getPopupMenuBorderSize() override { return 6; }
+    int getMenuWindowFlags() override;
     void fillTextEditorBackground (juce::Graphics&, int w, int h, juce::TextEditor&) override;
     void drawTextEditorOutline (juce::Graphics&, int w, int h, juce::TextEditor&) override;
     juce::Font getPopupMenuFont() override { return font (15.0f); }
@@ -312,6 +318,17 @@ private:
     float fontSize = 12.0f;
 };
 
+// Straight lines between points { dB, position }: the scales of faders and meters
+template <size_t N>
+inline float alongMarks (const std::pair<float, float> (&marks)[N], float db)
+{
+    if (db <= marks[0].first) return marks[0].second;
+    for (size_t i = 1; i < N; ++i)
+        if (db <= marks[i].first)
+            return juce::jmap (db, marks[i - 1].first, marks[i].first, marks[i - 1].second, marks[i].second);
+    return marks[N - 1].second;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Vertical level meter (peak in dB with a short hold).
 // ---------------------------------------------------------------------------------------------
@@ -347,12 +364,11 @@ public:
     void resized() override { paintedY = yOf (shown); paintedHoldY = yOf (hold); }
     bool moving() const { return shown > -60.0f || hold > -60.0f; }
 
-    // 0 dB at the top; 0..-24 dB on the upper 53%, -24..-60 below (like a studio console meter)
+    // 0 dB at the top; 0..-18 dB, where the ear works, on more than half of the height
     static float scalePos (float db)
     {
-        if (db >= 0.0f) return 1.0f;
-        if (db >= -24.0f) return 0.47f + 0.53f * (db + 24.0f) / 24.0f;
-        return juce::jmax (0.0f, 0.47f * (db + 60.0f) / 36.0f);
+        static constexpr std::pair<float, float> marks[] = { { -60.0f, 0.0f }, { -36.0f, 0.13f }, { -24.0f, 0.29f }, { -18.0f, 0.42f }, { 0.0f, 1.0f } };
+        return alongMarks (marks, db);
     }
 
     void paint (juce::Graphics& g) override
@@ -402,7 +418,7 @@ private:
 class Fader : public juce::Component
 {
 public:
-    static constexpr float minDb = -60.0f, maxDb = 6.0f, unityPos = 0.78f;
+    static constexpr float minDb = -60.0f, maxDb = 6.0f, unityPos = 0.84f;
 
     std::function<void (float)> onValueChange; // dB, <= -59.5 means -inf
 
@@ -420,21 +436,16 @@ public:
             onValueChange (db);
     }
 
-    static float dbToPos (float d)
-    {
-        if (d >= 0.0f)
-            return unityPos + (1.0f - unityPos) * (d / maxDb);
-        const float t = juce::jlimit (0.0f, 1.0f, (d - minDb) / (0.0f - minDb));
-        return unityPos * std::pow (t, 0.55f);
-    }
-
+    // Where the cap sits. The ear hears 0..-18 dB best: half of the travel is there; from -24 down it is only a way out.
+    static constexpr std::pair<float, float> marks[] = { { minDb, 0.0f }, { -48.0f, 0.05f }, { -36.0f, 0.12f }, { -24.0f, 0.23f }, { -18.0f, 0.33f },
+                                                         { -12.0f, 0.48f }, { -6.0f, 0.66f }, { 0.0f, unityPos }, { maxDb, 1.0f } };
+    static float dbToPos (float d) { return alongMarks (marks, d); }
     static float posToDb (float p)
     {
-        p = juce::jlimit (0.0f, 1.0f, p);
-        if (p >= unityPos)
-            return maxDb * (p - unityPos) / (1.0f - unityPos);
-        const float t = std::pow (p / unityPos, 1.0f / 0.55f);
-        return minDb + t * (0.0f - minDb);
+        for (size_t i = 1; i < std::size (marks); ++i)
+            if (p <= marks[i].second)
+                return juce::jmap (juce::jmax (0.0f, p), marks[i - 1].second, marks[i].second, marks[i - 1].first, marks[i].first);
+        return maxDb;
     }
 
     static constexpr float capH = 28.0f, capW = 18.0f;
@@ -457,14 +468,24 @@ public:
         g.setColour (juce::Colours::black.withAlpha (0.45f));
         g.fillRoundedRectangle (cx - 1.5f, trackTop - 3.0f, 3.0f, trackH + 6.0f, 1.5f);
 
-        // a few ticks on the left: 0 dB stands out, the rest is only a hint
-        for (float d : { 6.0f, 0.0f, -10.0f, -20.0f, -40.0f })
+        // the scale on the left: 0 dB stands out, a number where there is room, a short tick every 3 dB in between
+        const float edge = cx - capW * 0.5f - 3.0f;
+        float lastNumber = -100.0f;
+        g.setFont (font (8.5f, true));
+        for (int d : { 6, 0, -6, -12, -18, -24, -40, -60 })
         {
-            const bool unity = std::abs (d) < 0.01f;
-            g.setColour (unity ? col::text.withAlpha (0.75f) : col::textFaint.withAlpha (0.7f));
-            const float len = unity ? 7.0f : 4.0f;
-            g.fillRect (cx - capW * 0.5f - 3.0f - len, yFor (d) - 0.5f, len, 1.0f);
+            const float ty = yFor ((float) d);
+            g.setColour (d == 0 ? col::text.withAlpha (0.85f) : col::textFaint);
+            g.fillRect (edge - (d == 0 ? 7.0f : 5.0f), ty - 0.5f, d == 0 ? 7.0f : 5.0f, 1.0f);
+            if (ty - lastNumber < 11.0f) continue;
+            lastNumber = ty;
+            g.setColour (d == 0 ? col::text.withAlpha (0.85f) : col::textDim.withAlpha (0.8f));
+            g.drawText (d > 0 ? "+" + juce::String (d) : juce::String (std::abs (d)),
+                        juce::Rectangle<float> (edge - 25.0f, ty - 6.0f, 16.0f, 12.0f), juce::Justification::centredRight, false);
         }
+        g.setColour (col::textFaint.withAlpha (0.55f));
+        for (float d : { 3.0f, -3.0f, -9.0f, -15.0f, -21.0f })
+            g.fillRect (edge - 3.0f, yFor (d) - 0.5f, 3.0f, 1.0f);
 
         // cap: one plain light shape with its line in the middle (the strip's colour)
         const float y = yFor (db);
@@ -491,11 +512,11 @@ public:
 
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
     {
-        setDb (db + w.deltaY * 12.0f * (w.isReversed ? -1.0f : 1.0f), true);
+        setDb (posToDb (juce::jlimit (0.0f, 1.0f, dbToPos (db) + w.deltaY * 0.2f * (w.isReversed ? -1.0f : 1.0f))), true); // as far as a drag would
     }
 
 private:
-    static float snapUnity (float d) { return std::abs (d) < 0.6f ? 0.0f : d; }
+    static float snapUnity (float d) { return std::abs (d) < 0.35f ? 0.0f : d; }
 
     float db = 0.0f, startPos = 0.0f;
     juce::Colour accent = col::accent;
