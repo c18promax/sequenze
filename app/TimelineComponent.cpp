@@ -201,8 +201,9 @@ void TimelineComponent::zoomBy (double factor, double anchorX)
 
 void TimelineComponent::resized()
 {
-    addPartButton.setBounds (headerW - 62, rulerH + 4, 56, sectionH - 8);
-    tapButton.setBounds (ui::board() ? 0 : 8, rulerH + 4, ui::board() ? 42 : 44, sectionH - 8);
+    const int bh = juce::jmax (24, sectionH - 8), by = rulerH + (sectionH - bh) / 2;
+    addPartButton.setBounds (headerW - 62, by, 56, bh);
+    tapButton.setBounds (ui::board() ? 0 : 8, by, ui::board() ? 42 : 44, bh);
     updateLoopButton();
     clampView();
 }
@@ -287,7 +288,7 @@ void TimelineComponent::updateLoopButton()
         const int laneH = juce::jmax (0, laneHeight());
         const int y = juce::jmin (getHeight() - 34, lanesTop() + laneH * engine.numLoopLanes() + 8);
         if (getHeight() < lanesTop() + 42) // folded: no room below, so next to "+ Parte" (an empty song has no Tap there)
-            addLoopButton.setBounds (ui::board() ? -2 : 4, rulerH + 4, ui::board() ? 46 : 50, sectionH - 8);
+            addLoopButton.setBounds (ui::board() ? -2 : 4, rulerH + (sectionH - juce::jmax (24, sectionH - 8)) / 2, ui::board() ? 46 : 50, juce::jmax (24, sectionH - 8));
         else
             addLoopButton.setBounds (ui::board() ? 0 : 10, y, headerW - 20, 26);
     }
