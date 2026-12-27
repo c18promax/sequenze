@@ -101,6 +101,7 @@ void GuideAnalyzer::run()
         double rate = 48000.0;
         if (readMono (guide, mono, rate))
         {
+            r.phrases = pbc::findPhrases (mono.data(), (int64_t) mono.size(), rate);
             // 16 kHz for whisper
             pbc::SincResampler rs (rate / 16000.0);
             const int outN = (int) std::floor ((double) mono.size() / rs.ratio());
@@ -118,7 +119,7 @@ void GuideAnalyzer::run()
             mono.shrink_to_fit();
 
             juce::String error;
-            r.transcribed = transcribe (model, m16, lang, r.words, error, [this] (float p)
+            r.transcribed = transcribe (model, m16, lang, r.phrases, r.texts, error, [this] (float p)
             {
                 progressValue = 0.1f + 0.9f * p;
                 return ! threadShouldExit();
@@ -144,8 +145,10 @@ struct Abort
 #endif
 
 bool GuideAnalyzer::transcribe (const juce::File& modelFile, const std::vector<float>& m16, const juce::String& language,
-                                std::vector<pbc::TimedWord>& words, juce::String& error, std::function<bool (float)> progress)
+                                const std::vector<pbc::SpokenPhrase>& phrases, std::vector<std::string>& texts,
+                                juce::String& error, std::function<bool (float)> progress)
 {
+    texts.assign (phrases.size(), {});
 #if PBC_HAS_WHISPER
     whisper_log_set ([] (enum ggml_log_level, const char*, void*) {}, nullptr);
     auto cparams = whisper_context_default_params();
@@ -157,57 +160,77 @@ bool GuideAnalyzer::transcribe (const juce::File& modelFile, const std::vector<f
         return false;
     }
 
-    const juce::String langCopy = language.isEmpty() ? juce::String ("auto") : language;
-    auto p = whisper_full_default_params (WHISPER_SAMPLING_GREEDY);
-    p.n_threads = juce::jlimit (1, 2, juce::SystemStats::getNumCpus() - 2); // leave cores to MainStage
-    p.print_progress = false;
-    p.print_realtime = false;
-    p.print_timestamps = false;
-    p.print_special = false;
-    p.translate = false;
-    p.language = langCopy.toRawUTF8();
-    p.no_context = true;
-    p.token_timestamps = true;
-    p.max_len = 1;           // one word per segment
-    p.split_on_word = true;
-    p.suppress_blank = true;
-    p.initial_prompt = "Count in. Intro. Verse 1. Pre-Chorus. Chorus. Verse 2. Bridge. Instrumental. Tag. Outro. Ending. "
-                       "Strofa. Pre-coro. Coro. Ritornello. Ponte. Finale.";
-
+    // Each phrase on its own: over a whole song the long silences make whisper skip cues and drift by bars.
     Abort abort { &progress };
-    p.progress_callback = [] (whisper_context*, whisper_state*, int percent, void* user)
+    auto hear = [&] (const pbc::SpokenPhrase& ph, bool italian, std::string& text)
     {
-        auto* a = static_cast<Abort*> (user);
-        if (! (*a->progress) ((float) percent / 100.0f)) a->cancelled = true;
+        const auto from = (size_t) juce::jlimit (0.0, (double) m16.size(), (ph.start - 0.12) * 16000.0);
+        const auto to = (size_t) juce::jlimit ((double) from, (double) m16.size(), (ph.end + 0.2) * 16000.0);
+        std::vector<float> pcm (juce::jmax<size_t> (to - from + 6400, 48000), 0.0f);
+        std::copy (m16.begin() + (long) from, m16.begin() + (long) to, pcm.begin() + 3200);
+        float peak = 0.0f;
+        for (float v : pcm) peak = juce::jmax (peak, std::abs (v));
+        if (peak > 0.0f) juce::FloatVectorOperations::multiply (pcm.data(), 0.5f / peak, (int) pcm.size());
+
+        auto p = whisper_full_default_params (WHISPER_SAMPLING_GREEDY);
+        p.n_threads = juce::jlimit (1, 2, juce::SystemStats::getNumCpus() - 2); // leave cores to MainStage
+        p.print_progress = p.print_realtime = p.print_timestamps = p.print_special = false;
+        p.language = italian ? "it" : "en";
+        p.no_context = true;
+        p.no_timestamps = true;
+        p.single_segment = true;
+        p.max_tokens = 16;
+        p.temperature_inc = 0.0f;
+        p.suppress_nst = true;
+        p.initial_prompt = italian ? "Intro. Strofa. Pre-coro. Coro, due, tre, quattro. Bridge. Strumentale. Interludio. Tag. Finale. Piano. Tutti."
+                                   : "Intro. Verse. Pre-Chorus. Chorus, two, three, four. Bridge. Interlude. Vamp. Refrain. Breakdown. Turnaround. "
+                                     "Instrumental. Tag. Outro. Ending. Build. All in. Hold.";
+        p.audio_ctx = juce::jmin (1500, (int) (pcm.size() / 320) + 16); // only as much as there is to hear
+        p.abort_callback = [] (void* user) { return static_cast<Abort*> (user)->cancelled; };
+        p.abort_callback_user_data = &abort;
+        if (whisper_full (ctx, p, pcm.data(), (int) pcm.size()) != 0)
+            return false;
+        text.clear();
+        for (int i = 0; i < whisper_full_n_segments (ctx); ++i)
+            text += whisper_full_get_segment_text (ctx, i);
+        return true;
     };
-    p.progress_callback_user_data = &abort;
-    p.abort_callback = [] (void* user) { return static_cast<Abort*> (user)->cancelled; };
-    p.abort_callback_user_data = &abort;
 
-    const int rc = whisper_full (ctx, p, m16.data(), (int) m16.size());
-    if (rc != 0 || abort.cancelled)
+    // "auto": the language that names more parts in the first cues goes first in the whole song
+    const bool either = language != "it" && language != "en";
+    bool ok = true, italian = language == "it";
+    if (either)
     {
-        whisper_free (ctx);
-        error = abort.cancelled ? "analisi annullata" : "trascrizione fallita";
-        return false;
+        int named[2] = {};
+        std::string text;
+        for (size_t i = 0; i < phrases.size() && ok && named[0] + named[1] < 6; ++i)
+            for (int l = 0; l < 2 && ok; ++l)
+            {
+                int counts = 0;
+                ok = hear (phrases[i], l == 1, text);
+                if (pbc::partFromPhrase (text, counts) >= 0) ++named[l];
+                if (! progress (0.0f)) { abort.cancelled = true; ok = false; }
+            }
+        italian = named[1] > named[0];
     }
-
-    const int n = whisper_full_n_segments (ctx);
-    for (int i = 0; i < n; ++i)
+    for (size_t i = 0; i < phrases.size() && ok; ++i)
     {
-        const juce::String text = juce::String::fromUTF8 (whisper_full_get_segment_text (ctx, i)).trim();
-        if (text.isEmpty())
-            continue;
-        pbc::TimedWord w;
-        w.text = text.toStdString();
-        w.start = (double) whisper_full_get_segment_t0 (ctx, i) / 100.0;
-        w.end = (double) whisper_full_get_segment_t1 (ctx, i) / 100.0;
-        words.push_back (w);
+        ok = hear (phrases[i], italian, texts[i]);
+        std::string other;
+        int counts = 0;
+        if (ok && either && pbc::partFromPhrase (texts[i], counts) < 0) // no part in it: perhaps in the other language
+        {
+            ok = hear (phrases[i], ! italian, other);
+            if (pbc::partFromPhrase (other, counts) >= 0) texts[i] = other;
+        }
+        if (! progress ((float) (i + 1) / (float) phrases.size())) { abort.cancelled = true; ok = false; }
     }
     whisper_free (ctx);
-    return true;
+    if (! ok)
+        error = abort.cancelled ? "analisi annullata" : "trascrizione fallita";
+    return ok;
 #else
-    juce::ignoreUnused (modelFile, m16, language, words, progress);
+    juce::ignoreUnused (modelFile, m16, language, progress);
     error = "riconoscimento vocale non incluso";
     return false;
 #endif

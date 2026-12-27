@@ -10,8 +10,9 @@
 //
 //  play mode : click a section = jump to it (quantised to the bar line) / move the playhead when stopped
 //  edit mode : drag section boundaries (snap to bars), right-click or double-click a section for
-//              split / merge / part name; drag the ruler to slide the audio under the grid (bar 1,
-//              snaps to the clicks), shift-drag the ruler to stretch the tempo
+//              split / merge / part name. The grid is locked (the ruler moves the playhead) until the
+//              padlock on the ruler is opened: then drag the ruler to slide the audio under the grid
+//              (bar 1, snaps to the clicks), shift-drag it to stretch the tempo
 class TimelineComponent : public juce::Component
 {
 public:
@@ -47,7 +48,9 @@ public:
 
     // Click positions found by the analysis: dragging the grid snaps bar 1 to them.
     void setClickOnsets (std::vector<double> seconds) { onsets = std::move (seconds); }
-    void nudgeGrid (double seconds);
+    bool nudgeGrid (double seconds); // false: the grid is locked
+    void setGridLocked (bool locked);
+    bool isGridLocked() const { return gridLocked; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -127,6 +130,9 @@ private:
     double grabSeconds = 0.0, grabBar = 0.0;
     std::vector<double> onsets;
     void applyGridDrag (const juce::MouseEvent& e);
+    bool gridLocked = true;       // locked again at every song and every time Edit is opened
+    juce::String gridText() const;
+    juce::Rectangle<int> gridBox() const; // on the ruler: padlock, tempo, bar 1. A click opens or closes the padlock
 
     int lastPlayheadX = -1000;
     int lastCurrent = -2, lastPending = -2;

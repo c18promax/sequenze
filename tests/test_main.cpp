@@ -717,18 +717,19 @@ static void testCues()
     s.tempo = TempoMap (60.0, { 4, 4 }, 4.0);
     s.lengthSeconds = 4.0 + 4.0 * 40.0;
     auto at = [] (int bar, double beat) { return 4.0 + 4.0 * bar + beat; }; // beat 0..3 inside the bar
-    std::vector<TimedWord> w {
-        { "One", at (-1, 0), at (-1, 0.3) }, { "two", at (-1, 1), at (-1, 1.3) },
-        { "Intro", at (-1, 2.0), at (-1, 2.5) },                // intro called in the count-in bar
-        { "Verse", at (7, 2.1), at (7, 2.5) }, { "one", at (7, 2.6), at (7, 2.9) },
-        { "Pre", at (15, 2.0), at (15, 2.2) }, { "chorus", at (15, 2.25), at (15, 2.6) },
-        { "Chorus", at (19, 3.0), at (19, 3.5) },
-        { "Chorus", at (19, 3.6), at (19, 3.9) },               // repeated: ignored
-        { "Verse", at (27, 1.0), at (27, 1.4) },
-        { "Chorus", at (35, 3.3), at (35, 3.8) },               // late cue (or late timestamp)
-        { "Ending", at (37, 2.0), at (37, 2.5) },
-    };
-    const auto marks = cueMarksFromWords (w, s.tempo);
+    std::vector<SpokenPhrase> p;
+    std::vector<std::string> t;
+    auto say = [&] (const char* text, double start, double end, double last = -1.0) { p.push_back ({ start, end, last < 0.0 ? start : last }); t.push_back (text); };
+    say ("Intro.", at (-1, 2.0), at (-1, 2.5));                       // intro called in the count-in bar
+    say ("Build. Build. Build.", at (3, 0), at (3, 0.5));             // not a part
+    say (" Verse one.", at (7, 2.1), at (7, 2.9));
+    say ("Pre chorus.", at (15, 2.0), at (15, 2.6));
+    say ("Chorus, chorus!", at (19, 3.0), at (19, 3.9));
+    say ("Verse. Two, three, four.", at (27, 0.0), at (27, 3.4), at (27, 3.0));
+    say ("Two. Two. Two. Two.", at (30, 0.0), at (30, 0.4));          // one word repeated by the recognition: not a count
+    say ("Chorus", at (35, 3.3), at (35, 3.8));                       // late cue
+    say ("Ending", at (37, 2.0), at (37, 2.5));
+    const auto marks = cueMarksFromPhrases (p, t, s.tempo);
     std::printf ("cues:");
     for (auto& m : marks) std::printf (" %s@%d", partInfo (m.part).name, m.bar);
     std::printf ("\n");
@@ -742,6 +743,38 @@ static void testCues()
         CHECK (marks[4].bar == 28);
         CHECK (marks[5].bar == 36 && marks[5].part == Ritornello);
         CHECK (marks[6].bar == 38 && marks[6].part == Finale);
+    }
+    {
+        // counted in: the count-in ends where the intro starts; a name not understood still makes its part
+        const auto m = cueMarksFromPhrases ({ { at (-1, 0), at (-1, 3.4), at (-1, 3) }, { at (7, 0), at (7, 3.4), at (7, 3) }, { at (15, 0), at (15, 3.4), at (15, 3) } },
+                                            { "One, two, three, four.", "Verse, 2, 3, 4.", "Corals, 2-3-4." }, s.tempo);
+        CHECK (m.size() == 3);
+        if (m.size() == 3)
+            CHECK (m[0].bar == 0 && m[0].part == Intro && m[1].bar == 8 && m[1].part == Strofa && m[2].bar == 16 && m[2].part == -1);
+        Song u = s;
+        CHECK (applyCueStructure (u, m) && u.sections.size() == 4 && u.sections[0].part == CountIn && u.sections[3].name == "Parte 1");
+        int counts = 0;
+        CHECK (partFromPhrase ("Accapella.", counts) == Acapella && counts == 0);
+        for (const char* no : { "Build it up", "All in", "Drums in", "Softly", "Bring it down", "Last time", "Keep going", "Everybody", "Hold back", "Final time", "Worship", "Stop" })
+            CHECK (partFromPhrase (no, counts) == -1);
+        CHECK (partFromPhrase ("Stova.", counts) == Strofa && partFromPhrase ("Pre-corro, due", counts) == PreRitornello);
+        CHECK (partFromPhrase ("Pre-coro, due, tre, quattro", counts) == PreRitornello && counts == 3);
+    }
+    {
+        // three bursts, the last two close: two phrases, whatever the noise under them
+        std::vector<float> x (48000 * 6);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double sec = (double) i / 48000.0;
+            const bool on = (sec >= 1.0 && sec < 1.4) || (sec >= 3.0 && sec < 3.5) || (sec >= 3.8 && sec < 4.1);
+            x[i] = (on ? 0.3f : 0.001f) * (float) std::sin (0.05 * (double) i);
+        }
+        const auto f = findPhrases (x.data(), (int64_t) x.size(), 48000.0);
+        CHECK (f.size() == 2);
+        if (f.size() == 2)
+            CHECK (near (f[0].start, 1.0, 0.02) && near (f[1].start, 3.0, 0.02) && near (f[1].lastWord, 3.8, 0.02) && near (f[1].end, 4.1, 0.02));
+        std::vector<float> silence (48000, 0.0f);
+        CHECK (findPhrases (silence.data(), 48000, 48000.0).empty() && findPhrases (silence.data(), 0, 48000.0).empty());
     }
     CHECK (applyCueStructure (s, marks));
     std::printf ("structure:");
