@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 #include "FullScreen.h"
 
 @interface SequenzeGreenButton : NSObject
@@ -47,6 +48,19 @@ void attach (juce::Component& c, std::function<void()> onGreenButton)
     if (NSWindow* w = windowOf (c)) hookGreenButton (w);
 }
 
+// macOS and JUCE both keep windows below the menu bar and above a smallest size: not this one while it covers the screen
+static NSRect (*constrainBefore) (id, SEL, NSRect, NSScreen*) = nullptr;
+static NSRect constrainNow (id self, SEL sel, NSRect r, NSScreen* s) { return self == covered ? r : constrainBefore (self, sel, r, s); }
+
+static void letItCover (NSWindow* w)
+{
+    if (constrainBefore != nullptr) return;
+    const SEL sel = @selector (constrainFrameRect:toScreen:);
+    Method m = class_getInstanceMethod ([w class], sel);
+    constrainBefore = (NSRect (*) (id, SEL, NSRect, NSScreen*)) method_getImplementation (m);
+    class_replaceMethod ([w class], sel, (IMP) constrainNow, method_getTypeEncoding (m));
+}
+
 static void fit (NSWindow* w)
 {
     NSScreen* s = [w screen] != nil ? [w screen] : [NSScreen mainScreen];
@@ -64,6 +78,7 @@ bool cover (juce::Component& c, bool on)
         frameBefore = [w frame];
         maskBefore = [w styleMask];
         covered = w;
+        letItCover (w);
         [NSApp setPresentationOptions: NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideDock];
         [w setStyleMask: NSWindowStyleMaskBorderless];
         [w setHasShadow: NO];
@@ -80,6 +95,7 @@ bool cover (juce::Component& c, bool on)
         hookGreenButton (w); // the style made new buttons
     }
     [w makeKeyAndOrderFront: nil];
+    if (on) dispatch_async (dispatch_get_main_queue(), ^{ if (covered != nil) fit (covered); }); // once more when the menu bar is away
     if (first != nil) [w makeFirstResponder: first];
     return covered != nil;
 }
@@ -87,6 +103,17 @@ bool cover (juce::Component& c, bool on)
 void refit (juce::Component& c)
 {
     if (NSWindow* w = windowOf (c); w != nil && w == covered) fit (w);
+}
+
+void setIcon (juce::Component&, const juce::Image& icon)
+{
+    juce::MemoryOutputStream png;
+    juce::PNGImageFormat().writeImageToStream (icon, png);
+    if (NSImage* image = [[NSImage alloc] initWithData: [NSData dataWithBytes: png.getData() length: png.getDataSize()]])
+    {
+        [NSApp setApplicationIconImage: image];
+        [image release];
+    }
 }
 
 float notchHeight (juce::Component& c)

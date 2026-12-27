@@ -10,5 +10,6 @@ namespace fullscreen
 void attach (juce::Component& window, std::function<void()> onGreenButton); // the green button does this instead
 bool cover (juce::Component& window, bool on);  // true if the screen is now covered
 void refit (juce::Component& window);           // another zoom or another screen while it is covered
+void setIcon (juce::Component& window, const juce::Image& icon); // in the Dock (while the app is open), in the taskbar
 float notchHeight (juce::Component& window);    // in points: how much of the top the notch takes (0: no notch)
 }

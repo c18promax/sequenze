@@ -55,7 +55,8 @@ private:
 
             auto* mc = dynamic_cast<MainComponent*> (getContentComponent());
             mc->onFullScreen = [this] { coverScreen (! covering); };
-            mc->onLookChanged = [this] { if (covering) { fullscreen::refit (*this); updateNotch(); } };
+            mc->onLookChanged = [this] { updateIcon(); if (covering) { fullscreen::refit (*this); updateNotch(); } };
+            updateIcon();
             fullscreen::attach (*this, mc->onFullScreen);
            #if PBC_SELFTEST
             selfTest();
@@ -72,6 +73,13 @@ private:
                 mc->coveringScreen = covering;
                 mc->grabKeyboardFocus();
             }
+        }
+
+        void updateIcon()
+        {
+            if (iconOf == (int) ui::currentSkin) return;
+            iconOf = (int) ui::currentSkin;
+            fullscreen::setIcon (*this, ui::appIcon (ui::currentSkin, 512));
         }
 
         // The skins with the title on the left have nothing in the middle at the top: they go up to the edge.
@@ -123,6 +131,7 @@ private:
 
     private:
         bool covering = false;
+        int iconOf = -1;
         int notchInset = 0;
         float testNotch = -1.0f;
     };
