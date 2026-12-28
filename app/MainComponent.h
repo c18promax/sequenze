@@ -194,6 +194,7 @@ private:
     void paintFooter (juce::Graphics&);
     juce::Rectangle<int> infoArea;           // title: a click opens the song's window
     // ---- pads by key ----
+    friend class MenuBar;
     friend class PadPanel;
     friend class WelcomePanel;
     friend class SettingsView;

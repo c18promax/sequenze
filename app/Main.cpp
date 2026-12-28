@@ -1,5 +1,6 @@
 #include "FullScreen.h"
 #include "MainComponent.h"
+#include "MenuBar.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 class PlaybackApplication : public juce::JUCEApplication
@@ -13,6 +14,9 @@ public:
     {
         juce::Desktop::getInstance().setScreenSaverEnabled (false); // no display sleep during a service
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+        // the lines that JUCE itself puts in the Mac's app menu
+        juce::LocalisedStrings::setCurrentMappings (new juce::LocalisedStrings (
+            "language: Italian\n\"Services\" = \"Servizi\"\n\"Hide\" = \"Nascondi\"\n\"Hide Others\" = \"Nascondi altre\"\n\"Show All\" = \"Mostra tutte\"\n\"Quit\" = \"Esci da\"\n", false));
         window = std::make_unique<MainWindow> (getApplicationName());
         openFile (commandLine);
     }
@@ -60,6 +64,8 @@ private:
             mc->onFillScreen = [this] { fullscreen::fill (*this, ! fullscreen::isFilled (*this)); };
             mc->isScreenFilled = [this] { return fullscreen::isFilled (*this); };
             fullscreen::attach (*this, [this] { greenButton(); });
+            menuBar = std::make_unique<MenuBar> (*mc, *this, [this] { coverScreen (! covering); });
+            menuBar->attach();
            #if PBC_SELFTEST
             selfTest();
            #endif
@@ -125,7 +131,7 @@ private:
             };
             auto skin = [this] (int s) { auto* mc = dynamic_cast<MainComponent*> (getContentComponent()); mc->setSkin (s); };
             const std::vector<std::pair<int, std::function<void()>>> steps {
-                { 3000, [=] { skin (3); } }, { 4000, [=] { say ("1-finestra"); } },
+                { 2500, [] { std::printf ("%s", fullscreen::menuText().toRawUTF8()); std::fflush (stdout); } }, { 3000, [=] { skin (3); } }, { 4000, [=] { say ("1-finestra"); } },
                 { 5000, [=, this] { greenButton(); } }, { 6500, [=] { say ("2-riempita"); } },
                 { 7000, [=, this] { greenButton(); } }, { 9000, [=] { say ("3-tutto-schermo"); } },
                 { 9500, [=, this] { testNotch = 38.0f; skin (2); } }, { 11000, [=] { say ("4-skin-vecchia-notch"); } },
@@ -138,9 +144,12 @@ private:
         }
        #endif
 
+        ~MainWindow() override { menuBar.reset(); } // before what it looks at
+
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 
     private:
+        std::unique_ptr<MenuBar> menuBar;
         bool covering = false;
         int iconOf = -1;
         int notchInset = 0;

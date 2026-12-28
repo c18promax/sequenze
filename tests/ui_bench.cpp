@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 #define private public
+#include "MenuBar.h"
 #include "MainComponent.cpp"
 #undef private
 #include <sys/resource.h>
@@ -690,6 +691,35 @@ int main (int argc, char** argv)
                 for (float d = -60.0f; d <= 6.0f; d += 0.5f)
                     if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
                 check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
+                {
+                    // the menus at the top of the screen
+                    juce::DocumentWindow dw ("prova", juce::Colours::black, 0);
+                    MenuBar bar (*mc, dw, [] {});
+                    int items = 0, off = 0; juce::String names;
+                    std::vector<juce::PopupMenu> menus; // (the iterator only looks at them)
+                    for (int i = 0; i < bar.getMenuBarNames().size(); ++i) menus.push_back (bar.getMenuForIndex (i, {}));
+                    for (const auto& menu : menus)
+                        for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
+                            if (! it.getItem().isSeparator && it.getItem().subMenu == nullptr) { ++items; off += ! it.getItem().isEnabled; if (! it.getItem().isEnabled) names << it.getItem().text << ", "; if (it.getItem().text.isEmpty()) check (false, "a menu item without a name"); }
+                    std::printf ("menu: %d voci, spente: %s\n", items, names.toRawUTF8());
+                    check (items > 30 && off < 10, "menu bar: the items are there and can be used");
+                    const bool hid = mc->settings.timelineHidden;
+                    bar.manager.invokeDirectly (MenuBar::timeline, false);
+                    check (mc->settings.timelineHidden != hid, "menu bar: Vista, Timeline");
+                    bar.manager.invokeDirectly (MenuBar::timeline, false);
+                    bar.manager.invokeDirectly (MenuBar::edit, false);
+                    check (mc->timeline.isEditMode(), "menu bar: Modifica le parti");
+                    bar.manager.invokeDirectly (MenuBar::edit, false);
+                    for (const auto& [id, file] : { std::pair<int, const char*> { MenuBar::about, "menu-informazioni.png" }, { MenuBar::shortcuts, "menu-scorciatoie.png" } })
+                    {
+                        bar.manager.invokeDirectly (id, false);
+                        pump (200);
+                        auto* card = juce::Component::getCurrentlyModalComponent();
+                        check (card != nullptr, file);
+                        if (card != nullptr) { shot (*card, pics.getChildFile (file)); card->exitModalState (0); }
+                        pump (100);
+                    }
+                }
                 {
                     // tracks added to the open song: parts, levels and keys stay; the same file twice is not taken; undo
                     auto& eng = mc->engine;

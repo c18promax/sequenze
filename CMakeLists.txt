@@ -173,6 +173,7 @@ if(PBC_BUILD_APP)
         ${PBC_FULLSCREEN}
         app/MainComponent.cpp
         app/SettingsView.cpp
+        app/MenuBar.cpp
         app/AudioEngine.cpp
         app/Peaks.cpp
         app/TimelineComponent.cpp
@@ -250,7 +251,7 @@ if(PBC_BUILD_APP AND PBC_BUILD_ENGINE_TEST)
     pbc_dev_target(pbc_engine_test tests/engine_test.cpp)
 endif()
 if(PBC_BUILD_APP AND PBC_BUILD_BENCH)
-    pbc_dev_target(pbc_ui_bench tests/ui_bench.cpp app/SettingsView.cpp) # includes MainComponent.cpp
+    pbc_dev_target(pbc_ui_bench tests/ui_bench.cpp app/SettingsView.cpp app/MenuBar.cpp) # includes MainComponent.cpp
 endif()
 if(PBC_BUILD_APP AND PBC_BUILD_BENCH AND PBC_WITH_WHISPER)
     juce_add_console_app(pbc_guide_test PRODUCT_NAME "pbc_guide_test") # the parts found in a guide track
