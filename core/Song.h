@@ -142,6 +142,10 @@ public:
     // Keeps the sections covering the audio after the grid moved: first section from the first
     // (partial) bar of the file, last one to its end.
     void fitSectionsToAudio();
+    // The bar the audio starts in. A few hundredths of a second before bar 1 are not a bar of their own.
+    int firstAudioBar() const;
+    // Songs saved with an empty "bar 0" made out of those few hundredths: it goes away. True if something changed.
+    bool dropEmptyFirstBar();
     void removeLoopLane (int lane); // and its column in every section
 
     const std::string& fileForTrack (size_t trackIndex) const;

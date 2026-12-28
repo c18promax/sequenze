@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 #define private public
+#include "MenuBar.h"
 #include "MainComponent.cpp"
 #undef private
 #include <sys/resource.h>
@@ -265,11 +266,11 @@ int main (int argc, char** argv)
                     shot (*mc, pics.getChildFile (name + "libreria.png"));
                     mc->setlistPanel.setlistTab.onClick();
                     mc->editButton.setOn (true); mc->editButton.onClick();
-                    mc->mixer.setAlwaysRouting (true); mc->mixer.rebuild();
+                    
                     pump (500);
                     shot (*mc, pics.getChildFile (name + "edit.png"));
                     mc->editButton.setOn (false); mc->editButton.onClick();
-                    mc->mixer.setAlwaysRouting (false); mc->mixer.rebuild();
+                    
                     mc->setTimelineHidden (true);
                     pump (200);
                     shot (*mc, pics.getChildFile (name + "chiusa.png"));
@@ -690,6 +691,121 @@ int main (int argc, char** argv)
                 for (float d = -60.0f; d <= 6.0f; d += 0.5f)
                     if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
                 check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
+                {
+                    // the menus at the top of the screen
+                    juce::DocumentWindow dw ("prova", juce::Colours::black, 0);
+                    MenuBar bar (*mc, dw, [] {});
+                    int items = 0, off = 0; juce::String names;
+                    std::vector<juce::PopupMenu> menus; // (the iterator only looks at them)
+                    for (int i = 0; i < bar.getMenuBarNames().size(); ++i) menus.push_back (bar.getMenuForIndex (i, {}));
+                    for (const auto& menu : menus)
+                        for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
+                            if (! it.getItem().isSeparator && it.getItem().subMenu == nullptr) { ++items; off += ! it.getItem().isEnabled; if (! it.getItem().isEnabled) names << it.getItem().text << ", "; if (it.getItem().text.isEmpty()) check (false, "a menu item without a name"); }
+                    std::printf ("menu: %d voci, spente: %s\n", items, names.toRawUTF8());
+                    check (items > 30 && off < 10, "menu bar: the items are there and can be used");
+                    const bool hid = mc->settings.timelineHidden;
+                    bar.manager.invokeDirectly (MenuBar::timeline, false);
+                    check (mc->settings.timelineHidden != hid, "menu bar: Vista, Timeline");
+                    bar.manager.invokeDirectly (MenuBar::timeline, false);
+                    bar.manager.invokeDirectly (MenuBar::edit, false);
+                    check (mc->timeline.isEditMode(), "menu bar: Modifica le parti");
+                    bar.manager.invokeDirectly (MenuBar::edit, false);
+                    for (const auto& [id, file] : { std::pair<int, const char*> { MenuBar::about, "menu-informazioni.png" }, { MenuBar::shortcuts, "menu-scorciatoie.png" } })
+                    {
+                        bar.manager.invokeDirectly (id, false);
+                        pump (200);
+                        auto* card = juce::Component::getCurrentlyModalComponent();
+                        check (card != nullptr, file);
+                        if (card != nullptr) { shot (*card, pics.getChildFile (file)); card->exitModalState (0); }
+                        pump (100);
+                    }
+                }
+                {
+                    // tracks added to the open song: parts, levels and keys stay; the same file twice is not taken; undo
+                    auto& eng = mc->engine;
+                    eng.stop();
+                    const auto was = eng.getSong();
+                    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sequenze-aggiunte");
+                    dir.createDirectory();
+                    const juce::File src (juce::String (was.tracks[0].file));
+                    juce::Array<juce::File> more { dir.getChildFile ("Shaker.wav"), dir.getChildFile ("Click.wav") };
+                    for (auto& f : more) src.copyFileTo (f);
+                    mc->addTracks (more);
+                    pump (300);
+                    const auto& now = eng.getSong();
+                    check (now.tracks.size() == was.tracks.size() + 2 && eng.numStems() == (int) now.tracks.size(), "added tracks are in the song and in the mixer");
+                    check (now.sections.size() == was.sections.size() && now.tempo.initialBpm() == was.tempo.initialBpm(), "added tracks: parts and grid stay");
+                    bool click = false; for (const auto& t : was.tracks) click |= t.role == (int) pbc::TrackRole::Click;
+                    check (now.tracks.back().muted == click, "a second click comes in muted");
+                    check (mc->library.findSong (mc->currentSongId)->song.tracks.size() == now.tracks.size(), "added tracks are saved");
+                    mc->addTracks (more);
+                    check (eng.getSong().tracks.size() == was.tracks.size() + 2, "the same files are not added twice");
+                    mc->trackUndo();
+                    mc->undo();
+                    pump (300);
+                    check (eng.getSong().tracks.size() == was.tracks.size() && eng.numStems() == (int) was.tracks.size(), "undo takes the added tracks away");
+                    {
+                        // a key made by the app is made again, the new track included
+                        auto wait = [&] { for (int k = 0; k < 600 && (mc->transposer != nullptr || ! mc->transposeQueue.empty()); ++k) pump (100); };
+                        mc->transpose (mc->currentSongId, 2, false);
+                        wait();
+                        const size_t versions = eng.getSong().versions.size();
+                        auto keys = dir.getChildFile ("Keys nuovo.wav");
+                        src.copyFileTo (keys);
+                        mc->addTracks ({ keys });
+                        wait();
+                        const auto& s2 = eng.getSong();
+                        const int v = pbc::versionForCode (s2, pbc::transposedCode (2));
+                        check (versions > 0 && s2.versions.size() == versions && v >= 0 && s2.versions[(size_t) v].files.size() == s2.tracks.size()
+                                   && ! s2.versions[(size_t) v].files.back().empty(), "a transposed key gets the added track too");
+                        eng.songForEditing() = was;
+                        mc->reloadCurrentSong ({});
+                        mc->resetUndo();
+                        pump (300);
+                        mc->syncCurrentSong();
+                    }
+                    dir.deleteRecursively();
+                }
+                {
+                    // stopped, on to another part: the one we left goes dark, only the new one is lit
+                    auto& sb = mc->sectionBar;
+                    mc->engine.stop();
+                    mc->engine.locateBlock (1);
+                    pump (200);
+                    sb.tick();
+                    const auto before = sb.lastKey;
+                    sb.lastKey = "seen";
+                    mc->engine.locateBlock (3);
+                    juce::Thread::sleep (40);
+                    sb.tick();
+                    check (before.isNotEmpty() && sb.lastKey != "seen", "stopped: moving to another part repaints the row");
+                    mc->engine.locateBlock (0);
+                    pump (100);
+                }
+                {
+                    // two fingers over a fader: the tracks scroll, the level stays
+                    auto& mx = mc->mixer;
+                    const auto size = mc->getBounds();
+                    mc->setSize (1100, 600);
+                    mx.container.setSize (mx.viewport.getWidth() + 600, mx.container.getHeight()); // more tracks than room
+                    mx.viewport.setScrollBarsShown (false, true);
+                    mx.viewport.setViewPosition (0, 0);
+                    juce::MouseWheelDetails w; w.deltaX = 0.0f; w.deltaY = -0.4f; w.isReversed = false; w.isSmooth = true; w.isInertial = false;
+                    for (auto* strip : { mx.stemStrips[0], mx.masterStrip.get() })
+                    {
+                        const float db = strip->fader.getDb();
+                        const int x = mx.viewport.getViewPositionX();
+                        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+                        const auto now = juce::Time::getCurrentTime();
+                        strip->fader.mouseWheelMove (juce::MouseEvent (src, { 5.0f, 5.0f }, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &strip->fader, &strip->fader, now, { 5.0f, 5.0f }, now, 1, false), w);
+                        check (strip->fader.getDb() == db, "trackpad over a fader: the level stays");
+                        check (mx.viewport.getViewPositionX() > x, "trackpad over a fader: the tracks scroll");
+                    }
+                    check (mx.stemStrips[0]->outputBox.isVisible() && mx.stemStrips[0]->outputBox.getHeight() >= 24, "the output of a track is always there");
+                    mc->setBounds (size);
+                    mx.viewport.setViewPosition (0, 0);
+                    mx.resized();
+                }
                 if (! ui::board()) check (mc->sectionBar.chipX (0) + mc->sectionBar.scrollX == (float) (mc->sectionBar.getWidth() - mc->sectionBar.chipsRight()), "as much room on the left of the blocks as on the right");
                 for (int k = 0; k < ui::skinCount; ++k)
                     for (const auto& [w1, h1] : { std::pair<int, int> { 1100, 600 }, { 1440, 860 } })

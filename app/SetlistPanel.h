@@ -37,6 +37,7 @@ public:
     void resized() override;
 
 private:
+    friend class MenuBar;
     class List;
     void showSetlistMenu();
     void askNewSetlist (const juce::String& firstSong); // asks its name; the song goes into it

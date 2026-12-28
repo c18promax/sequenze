@@ -229,8 +229,6 @@ private:
             row ("Una uscita mono per traccia", mono);
             row ("Fino all'uscita", lastOut, 200);
             note ("Vale per tutti i multitraccia. Le uscite cambiate a mano nel mixer restano.", ui::board() ? 2 : 1);
-            row ("Uscite sempre visibili", routing);
-            note ("Con piu' di due uscite si vedono da sole.");
             title ("Controllo");
             row ("Diagnosi", diagnosis, 200);
 
@@ -253,14 +251,6 @@ private:
                 owner.applyOutputs();
                 owner.saveAppSettings();
             };
-            routing.setOn (owner.settings.showRouting);
-            routing.onChange = [this] (bool on)
-            {
-                owner.settings.showRouting = on;
-                owner.mixer.setAlwaysRouting (on);
-                owner.mixer.rebuild();
-                owner.saveAppSettings();
-            };
             diagnosis.setText ("Mostra il file");
             diagnosis.onClick = [] { MainComponent::diagnosisFile().create(); MainComponent::diagnosisFile().revealToUser(); };
         }
@@ -280,7 +270,7 @@ private:
 
         juce::ComboBox type, device, rate, buffer;
         juce::ComboBox lastOut;
-        ui::Switch routing, mono;
+        ui::Switch mono;
         ui::IconButton diagnosis;
         static inline juce::String problem; // told by the driver, shown when the page comes back
     };

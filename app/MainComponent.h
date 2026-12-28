@@ -55,7 +55,6 @@ struct AppSettings
     bool voiceSave = false;             // keep every take in a folder (to teach it, to understand mistakes)
     bool monoPerTrack = true;           // every multitrack: one mono output per track (unless chosen by hand)
     int monoLastOutput = 0;             // up to this output (0 = the card's last): the others stay free, e.g. for MainStage
-    bool showRouting = false;           // output selectors in the mixer also with a two-output card
 };
 
 class WelcomePanel;
@@ -85,6 +84,11 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void setEmptySongBpm (double bpm, bool settle); // empty songs, also while playing
     void showTempoMenu();                           // multitracks: half / double tempo
+    bool canAddTracks() const;
+    void chooseTracksToAdd();
+    void askAddOrNew (const juce::Array<juce::File>& files);
+    void askAddTracks (const juce::String& songId, const juce::Array<juce::File>& files);
+    void addTracks (const juce::Array<juce::File>& files); // to the song that is open
     void askRemoveTrack (int index);
     void askRenameTrack (int index);
     static juce::File audioStateFile();
@@ -190,6 +194,7 @@ private:
     void paintFooter (juce::Graphics&);
     juce::Rectangle<int> infoArea;           // title: a click opens the song's window
     // ---- pads by key ----
+    friend class MenuBar;
     friend class PadPanel;
     friend class WelcomePanel;
     friend class SettingsView;

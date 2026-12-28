@@ -836,6 +836,26 @@ static void testCues()
         CHECK (! Song().removeSection (0));
     }
 
+    {
+        // bar 1 a few hundredths after the start of the file: no empty bar 0
+        Song q;
+        q.tracks.push_back ({});
+        q.tempo = TempoMap (80.0, { 4, 4 }, 0.021);
+        q.lengthSeconds = 60.0;
+        Section a, b; a.startBar = -1; a.lengthBars = 4; b.startBar = 3; b.lengthBars = 17;
+        q.sections = { a, b };
+        CHECK (q.firstAudioBar() == 0);
+        CHECK (q.dropEmptyFirstBar() && q.sections.size() == 2 && q.sections[0].startBar == 0 && q.sections[0].lengthBars == 3 && q.sections[1].startBar == 3);
+        CHECK (! q.dropEmptyFirstBar());
+        a.lengthBars = 1; b.startBar = 0;
+        q.sections = { a, b };
+        CHECK (q.dropEmptyFirstBar() && q.sections.size() == 1 && q.sections[0].startBar == 0);
+        q.tempo.setFirstBarSeconds (0.4); // a real pick-up stays
+        CHECK (q.firstAudioBar() == -1);
+        q.sections = { a, b };
+        CHECK (! q.dropEmptyFirstBar());
+    }
+
     // fitting sections after moving bar 1
     s.tempo.setFirstBarSeconds (12.0); // two bars later: the file now starts at bar -3
     s.fitSectionsToAudio();

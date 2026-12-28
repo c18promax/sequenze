@@ -159,6 +159,25 @@ float notchHeight (juce::Component& c)
     return 0.0f;
 }
 
+juce::String menuText()
+{
+    juce::String out;
+    for (NSMenuItem* top in [[NSApp mainMenu] itemArray])
+    {
+        out << "MENU " << juce::String::fromUTF8 ([[top title] UTF8String]) << "\n";
+        for (NSMenuItem* i in [[top submenu] itemArray])
+        {
+            const auto mods = [i keyEquivalentModifierMask];
+            out << "MENU    " << ([i isSeparatorItem] ? juce::String ("--") : juce::String::fromUTF8 ([[i title] UTF8String])) << ([i isEnabled] ? "" : "  (spenta)") << ([i state] == NSControlStateValueOn ? "  (spunta)" : "");
+            if ([[i keyEquivalent] length] > 0)
+                out << "  [" << (mods & NSEventModifierFlagControl ? "ctrl " : "") << (mods & NSEventModifierFlagOption ? "alt " : "") << (mods & NSEventModifierFlagShift ? "shift " : "")
+                    << (mods & NSEventModifierFlagCommand ? "cmd " : "") << juce::String::fromUTF8 ([[i keyEquivalent] UTF8String]) << "]";
+            out << "\n";
+        }
+    }
+    return out;
+}
+
 static void screensChanged() { if (covered != nil) fit (covered); }
 }
 
