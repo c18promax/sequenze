@@ -265,11 +265,11 @@ int main (int argc, char** argv)
                     shot (*mc, pics.getChildFile (name + "libreria.png"));
                     mc->setlistPanel.setlistTab.onClick();
                     mc->editButton.setOn (true); mc->editButton.onClick();
-                    mc->mixer.setAlwaysRouting (true); mc->mixer.rebuild();
+                    
                     pump (500);
                     shot (*mc, pics.getChildFile (name + "edit.png"));
                     mc->editButton.setOn (false); mc->editButton.onClick();
-                    mc->mixer.setAlwaysRouting (false); mc->mixer.rebuild();
+                    
                     mc->setTimelineHidden (true);
                     pump (200);
                     shot (*mc, pics.getChildFile (name + "chiusa.png"));
@@ -690,6 +690,30 @@ int main (int argc, char** argv)
                 for (float d = -60.0f; d <= 6.0f; d += 0.5f)
                     if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
                 check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
+                {
+                    // two fingers over a fader: the tracks scroll, the level stays
+                    auto& mx = mc->mixer;
+                    const auto size = mc->getBounds();
+                    mc->setSize (1100, 600);
+                    mx.container.setSize (mx.viewport.getWidth() + 600, mx.container.getHeight()); // more tracks than room
+                    mx.viewport.setScrollBarsShown (false, true);
+                    mx.viewport.setViewPosition (0, 0);
+                    juce::MouseWheelDetails w; w.deltaX = 0.0f; w.deltaY = -0.4f; w.isReversed = false; w.isSmooth = true; w.isInertial = false;
+                    for (auto* strip : { mx.stemStrips[0], mx.masterStrip.get() })
+                    {
+                        const float db = strip->fader.getDb();
+                        const int x = mx.viewport.getViewPositionX();
+                        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+                        const auto now = juce::Time::getCurrentTime();
+                        strip->fader.mouseWheelMove (juce::MouseEvent (src, { 5.0f, 5.0f }, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &strip->fader, &strip->fader, now, { 5.0f, 5.0f }, now, 1, false), w);
+                        check (strip->fader.getDb() == db, "trackpad over a fader: the level stays");
+                        check (mx.viewport.getViewPositionX() > x, "trackpad over a fader: the tracks scroll");
+                    }
+                    check (mx.stemStrips[0]->outputBox.isVisible() && mx.stemStrips[0]->outputBox.getHeight() >= 24, "the output of a track is always there");
+                    mc->setBounds (size);
+                    mx.viewport.setViewPosition (0, 0);
+                    mx.resized();
+                }
                 if (! ui::board()) check (mc->sectionBar.chipX (0) + mc->sectionBar.scrollX == (float) (mc->sectionBar.getWidth() - mc->sectionBar.chipsRight()), "as much room on the left of the blocks as on the right");
                 for (int k = 0; k < ui::skinCount; ++k)
                     for (const auto& [w1, h1] : { std::pair<int, int> { 1100, 600 }, { 1440, 860 } })

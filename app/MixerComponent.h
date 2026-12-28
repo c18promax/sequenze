@@ -85,7 +85,6 @@ public:
     std::function<void (int)> onClickChannel, onPadOutput; // the same: outputs of the app's own strips
     std::function<void (float)> onMasterLevel;
     void setMasterDb (float db) { masterDb = db; }
-    void setAlwaysRouting (bool on) { alwaysRouting = on; } // output selectors also with two outputs (then rebuild())
     std::function<void (juce::Component&)> onClickOptions; // "..." on the click strip
     std::function<void (int)> onRemoveTrack;   // take a track out of the song
     std::function<void()> onGuideChoiceChanged;
@@ -94,6 +93,7 @@ public:
     bool tick();      // ~30 Hz: meters; true if one has moved
     bool moving() const; // a meter is still falling
     void resized() override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void paint (juce::Graphics&) override;
 
     static constexpr int preferredHeight = 262;
@@ -112,7 +112,6 @@ private:
     juce::OwnedArray<MixerStrip> stemStrips, loopStrips;
     std::unique_ptr<MixerStrip> clickStrip, guideStrip, padStrip, masterStrip;
     int shownOutputs = 0;
-    bool alwaysRouting = false;
     float masterDb = 0.0f;
     bool masterMuted = false;
     float clickDb = 0.0f, padDb = 0.0f, guideDb = 0.0f;

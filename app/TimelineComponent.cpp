@@ -72,6 +72,7 @@ void TimelineComponent::arrangementChanged()
 void TimelineComponent::setEditMode (bool on)
 {
     editMode = on;
+    hoverBoundary = -1;
     gridLocked = true;
     arrangementChanged(); // EDIT shows the file order
     addPartButton.setVisible (on);
@@ -373,10 +374,15 @@ int TimelineComponent::sectionAtBar (double bar) const
 int TimelineComponent::boundaryNear (int x) const
 {
     const auto& sections = song().sections;
+    int best = -1;
+    double reach = ui::board() ? 9.0 : 6.0; // the nearest one: short parts, zoomed out, have their boundaries close
     for (size_t i = 0; i + 1 < sections.size(); ++i)
-        if (std::abs (barToX (sections[i + 1].startBar) - x) <= 6.0)
-            return (int) i;
-    return -1;
+        if (const double d = std::abs (barToX (sections[i + 1].startBar) - (ui::board() ? 2.0 : 0.0) - x); d <= reach)
+        {
+            best = (int) i;
+            reach = d;
+        }
+    return best;
 }
 
 void TimelineComponent::locateToBar (double bar)
@@ -892,13 +898,39 @@ void TimelineComponent::paintBoard (juce::Graphics& g, juce::Rectangle<int> clip
         for (size_t i = 0; i < items.size(); ++i)
         {
             const auto& s = sections[(size_t) items[i].section];
-            const float a = juce::jmax ((float) headerW, (float) barToX (items[i].start)), b = (float) barToX (items[i].start + items[i].bars);
-            if (b < (float) clip.getX() || a > (float) clip.getRight() || b < (float) headerW) continue;
+            // while a boundary is dragged the two parts follow it
+            const double from = dragIndex >= 0 && (int) i == dragIndex + 1 ? previewBar : items[i].start;
+            const double to = dragIndex >= 0 && (int) i == dragIndex ? previewBar : items[i].start + items[i].bars;
+            const float a = juce::jmax ((float) headerW, (float) barToX (from)), b = (float) barToX (to);
+            if (b + 8.0f < (float) clip.getX() || a > (float) clip.getRight() || b < (float) headerW) continue;
             const float w = juce::jmax (3.0f, b - a - 4.0f);
             const bool now = (int) i == current, chosen = (int) i == selected && editMode;
             const auto c = ui::tint (juce::Colour (s.colour));
-            g.setColour (now || chosen ? c.brighter (0.25f) : c);
-            g.fillRoundedRectangle (a, chosen ? ly - 1.5f : ly, w, chosen ? 7.0f : 4.0f, 2.0f);
+            if (editMode) // Edit: a block as high as the row, easy to take; between two parts the handle that moves the boundary
+            {
+                const juce::Rectangle<float> r (a, (float) rulerH + 2.0f, w, (float) sectionH - 6.0f);
+                g.setColour (chosen ? c : c.withAlpha (0.42f));
+                g.fillRoundedRectangle (r, juce::jmin (6.0f, w * 0.5f));
+                const auto ef = ui::px (12.0f, now || chosen ? 700 : 600);
+                const juce::String whole (s.name), little (s.shortName);
+                const float room = w - 11.0f;
+                const auto& label = juce::GlyphArrangement::getStringWidth (ef, whole) <= room ? whole : little;
+                if (juce::GlyphArrangement::getStringWidth (ef, label) <= room)
+                {
+                    g.setFont (ef);
+                    g.setColour (chosen ? ui::ink() : ui::col::text);
+                    g.drawText (label, r.withTrimmedLeft (juce::jmin (10.0f, 7.0f + juce::jmax (0.0f, room - juce::GlyphArrangement::getStringWidth (ef, label)))), juce::Justification::centredLeft, false);
+                }
+                if (i + 1 < items.size())
+                {
+                    const bool hot = (int) i == hoverBoundary || (int) i == dragIndex;
+                    g.setColour (hot ? ui::col::accent : ui::col::text);
+                    g.fillRoundedRectangle (juce::Rectangle<float> (hot ? 6.0f : 4.0f, r.getHeight() - (hot ? 0.0f : 6.0f)).withCentre ({ b - 2.0f, r.getCentreY() }), hot ? 3.0f : 2.0f);
+                }
+                continue;
+            }
+            g.setColour (now ? c.brighter (0.25f) : c);
+            g.fillRoundedRectangle (a, ly, w, 4.0f, 2.0f);
             if ((int) i == pending)
             {
                 g.setColour (ui::col::text);
@@ -912,13 +944,6 @@ void TimelineComponent::paintBoard (juce::Graphics& g, juce::Rectangle<int> clip
                 g.setFont (f);
                 g.setColour (now ? ui::col::accent : ui::col::text);
                 g.drawText (name, juce::Rectangle<float> (a + ((int) i == pending ? 4.0f : 0.0f), ly + 7.0f, w + 4.0f, 15.0f), juce::Justification::centredLeft, false);
-            }
-            if (editMode && i + 1 < items.size())
-            {
-                juce::Path handle;
-                handle.addTriangle (b - 7.0f, ly - 7.0f, b + 3.0f, ly - 7.0f, b - 2.0f, ly + 1.0f); // above the line: the names stay readable
-                g.setColour (ui::col::text.withAlpha (0.9f));
-                g.fillPath (handle);
             }
         }
         paintGridBox (g);
@@ -1269,6 +1294,11 @@ void TimelineComponent::mouseMove (const juce::MouseEvent& e)
     const bool overHandle = editMode && e.x >= headerW && e.y >= rulerH && e.y < rulerH + sectionH && boundaryNear (e.x) >= 0;
     const bool overRuler = editMode && ! gridLocked && e.x >= headerW && e.y < rulerH;
     const bool overLock = editMode && ! song().isEmpty() && gridBox().expanded (0, 3).contains (e.getPosition());
+    if (const int over = overHandle ? boundaryNear (e.x) : -1; over != hoverBoundary)
+    {
+        hoverBoundary = over;
+        if (ui::board()) repaint (0, rulerH, getWidth(), sectionH);
+    }
     setMouseCursor (overLock ? juce::MouseCursor::PointingHandCursor : overHandle ? juce::MouseCursor::LeftRightResizeCursor
                                : overRuler ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
 }

@@ -283,16 +283,10 @@ void MixerComponent::rebuild()
         engine.setGuideMuted (guideMuted);
     }
 
-    // a card with one pair of outputs has nothing to route: the selectors stay away
-    // (they come back if a track of this song is sent somewhere else)
-    bool routing = alwaysRouting || engine.getNumOutputChannels() > 2 || engine.getClickChannel() != 0 || engine.getPadOutputPair() > 0;
-    for (int i = 0; i < engine.numStems(); ++i)
-        routing = routing || engine.stemMonoOutput (i) >= 0 || engine.stemOutputPair (i) > 0;
-
     for (int i = 0; i < engine.numStems(); ++i)
     {
         MixerStrip::Config c;
-        c.hasOutput = routing;
+        c.hasOutput = true;
         c.name = engine.stemName (i);
         // outputs: single (mono) outputs first, then stereo pairs
         const int numOut = engine.getNumOutputChannels();
@@ -377,7 +371,7 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Click";
         c.hasSolo = false;
-        c.hasOutput = routing;
+        c.hasOutput = true;
         c.lineBefore = true;
         c.outputs = monoNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getClickChannel(), c.outputs.size() - 1);
@@ -400,7 +394,7 @@ void MixerComponent::rebuild()
         c.name = engine.loopLaneName (i);
         c.sub = "Loop";
         c.hasSolo = false;
-        c.hasOutput = routing;
+        c.hasOutput = true;
         const int numOut = engine.getNumOutputChannels();
         const auto monos = monoNames (numOut);
         c.outputs = monos;
@@ -426,7 +420,7 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Guida";
         c.hasSolo = false;
-        c.hasOutput = routing;
+        c.hasOutput = true;
         c.outputs = monoNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getGuideChannel(), c.outputs.size() - 1);
         c.accent = juce::Colour (0xff4fc3f7);
@@ -442,7 +436,7 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Pad";
         c.hasSolo = false;
-        c.hasOutput = routing;
+        c.hasOutput = true;
         c.outputs = pairNames (engine.getNumOutputChannels());
         c.outputIndex = juce::jmin (engine.getPadOutputPair(), c.outputs.size() - 1);
         c.accent = juce::Colour (0xff8fb8ff);
@@ -459,7 +453,7 @@ void MixerComponent::rebuild()
         MixerStrip::Config c;
         c.name = "Master";
         c.hasSolo = c.hasOutput = false;
-        c.outputRow = routing;
+        c.outputRow = true;
         c.master = true;
         c.initialDb = masterDb; // kept from song to song
         masterStrip = std::make_unique<MixerStrip> (c);
@@ -472,6 +466,12 @@ void MixerComponent::rebuild()
 
     refreshLabels();
     resized();
+}
+
+void MixerComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    // over the app's own strips too: the tracks scroll
+    if (! viewport.useMouseWheelMoveIfNeeded (e.getEventRelativeTo (&viewport), w)) Component::mouseWheelMove (e, w);
 }
 
 int MixerComponent::dropIndexFor (int x) const

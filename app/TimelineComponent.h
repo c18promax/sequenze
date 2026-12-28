@@ -117,6 +117,7 @@ private:
     double viewStartBar = 0.0;
     double pxPerBar = 20.0;
     bool editMode = false;
+    int hoverBoundary = -1; // the handle under the mouse
     bool follow = true;
     juce::uint32 followSuspendedUntil = 0;
 

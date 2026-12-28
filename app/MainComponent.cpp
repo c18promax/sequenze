@@ -2651,7 +2651,6 @@ void MainComponent::saveAppSettings()
     o->setProperty ("masterDb", settings.masterDb);
     o->setProperty ("monoPerTrack", settings.monoPerTrack);
     o->setProperty ("monoLastOutput", settings.monoLastOutput);
-    o->setProperty ("showRouting", settings.showRouting);
     o->setProperty ("clickSubdivision", settings.clickSubdivision);
     o->setProperty ("clickSound", settings.clickSound);
     o->setProperty ("clickBaseChosen", true);
@@ -2751,11 +2750,9 @@ void MainComponent::loadAppSettings()
         settings.masterDb = juce::jlimit (-60.0f, 6.0f, (float) get ("masterDb", settings.masterDb));
         settings.monoPerTrack = (bool) get ("monoPerTrack", true);
         settings.monoLastOutput = (int) get ("monoLastOutput", 0);
-        settings.showRouting = (bool) get ("showRouting", settings.showRouting);
         engine.setClickChannel (settings.clickChannel);
         engine.setPadOutputPair (settings.padPair);
         mixer.setMasterDb (settings.masterDb);
-        mixer.setAlwaysRouting (settings.showRouting);
         if (settings.guideKitFolder.isNotEmpty())
             engine.loadGuideKit (juce::File (settings.guideKitFolder));
         settings.lastBpm = (double) get ("lastBpm", settings.lastBpm);

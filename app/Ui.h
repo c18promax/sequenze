@@ -654,10 +654,7 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent&) override { setDb (0.0f, true); }
 
-    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
-    {
-        setDb (posToDb (juce::jlimit (0.0f, 1.0f, dbToPos (db) + w.deltaY * 0.2f * (w.isReversed ? -1.0f : 1.0f))), true); // as far as a drag would
-    }
+    // (no wheel here: two fingers on the trackpad scroll the tracks, they never touch a level)
 
 private:
     static float snapUnity (float d) { return std::abs (d) < 0.35f ? 0.0f : d; }

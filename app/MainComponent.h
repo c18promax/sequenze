@@ -55,7 +55,6 @@ struct AppSettings
     bool voiceSave = false;             // keep every take in a folder (to teach it, to understand mistakes)
     bool monoPerTrack = true;           // every multitrack: one mono output per track (unless chosen by hand)
     int monoLastOutput = 0;             // up to this output (0 = the card's last): the others stay free, e.g. for MainStage
-    bool showRouting = false;           // output selectors in the mixer also with a two-output card
 };
 
 class WelcomePanel;
