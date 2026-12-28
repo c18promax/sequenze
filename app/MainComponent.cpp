@@ -7,8 +7,8 @@ namespace
 {
 juce::String formatClock (double seconds)
 {
-    const double s = juce::jmax (0.0, seconds);
-    return juce::String::formatted ("%02d:%04.1f", (int) (s / 60.0), std::fmod (s, 60.0));
+    const int s = (int) juce::jmax (0.0, seconds);
+    return juce::String::formatted ("%02d:%02d", s / 60, s % 60);
 }
 
 juce::String formatShort (double seconds)
@@ -318,7 +318,7 @@ void MainComponent::resizedBoard()
     rewindButton.setBounds (W - 242, cy - 28, 56, 56);
     playButton.setBounds (W - 178, cy - 38, 76, 76);
     fadeButton.setBounds (W - 88, cy - 28, 56, 56);
-    const int clockW = small ? 176 : 222;
+    const int clockW = small ? 136 : 164;
     boardClock = { W - 332 - clockW, cy - 38, clockW, 94 };
     infoArea = { x0 + 16, cy - 38, juce::jmax (100, boardClock.getX() - 16 - x0 - 16), 70 };
     boardSub = { x0 + 18, cy + (small ? 24 : 32), infoArea.getWidth(), 22 };
@@ -1243,7 +1243,10 @@ void MainComponent::togglePlay()
 
 bool MainComponent::tickClock()
 {
-    const auto clock = formatClock (engine.positionSeconds());
+    // the bar and the beat under it move on their own time
+    const auto& tempo = engine.getSong().tempo;
+    const double t = engine.positionSeconds();
+    const auto clock = formatClock (t) + "|" + juce::String ((juce::int64) std::floor (tempo.secondsToBar (t) * tempo.timeSignature().counts() + 1e-6)) + "|" + formatShort (engine.remainingSeconds());
     if (clock == lastClockKey)
         return false;
     lastClockKey = clock;

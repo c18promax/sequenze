@@ -302,8 +302,15 @@ void SectionBar::paintBoard (juce::Graphics& g)
             }
             if (looped || now || i == hoverChip)
             {
-                g.setColour ((now ? ui::ink() : ui::col::text).withAlpha (looped ? 1.0f : 0.75f));
-                ui::drawRepeat (g, loopIconBounds (i));
+                const auto icon = loopIconBounds (i);
+                if (looped) // on: white and blinking, on a dark disc so that it stands out on the lit block too
+                {
+                    g.setColour (juce::Colour (0xff101010));
+                    g.fillEllipse (icon.expanded (icon.getWidth() * 0.24f));
+                    g.setColour (juce::Colours::white.withAlpha (flash ? 1.0f : 0.25f));
+                }
+                else g.setColour ((now ? ui::ink() : ui::col::text).withAlpha (0.75f));
+                ui::drawRepeat (g, icon);
             }
             if (dragging && i == dragFrom)
             {
