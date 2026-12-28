@@ -239,7 +239,7 @@ bool applyCueStructure (Song& song, const std::vector<CueMark>& marks)
     if (marks.size() < 2)
         return false;
 
-    const int first = (int) std::floor (song.tempo.secondsToBar (0.0) + 1e-6);
+    const int first = song.firstAudioBar();
     const int last = song.lengthSeconds > 0.0 ? (int) std::ceil (song.tempo.secondsToBar (song.lengthSeconds) - 1e-6)
                                               : marks.back().bar + 8;
     std::vector<Section> secs;

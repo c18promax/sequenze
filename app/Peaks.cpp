@@ -5,8 +5,20 @@
 
 namespace
 {
-constexpr int bucket = 512;
-constexpr int cacheVersion = 1; // + 1 when the overview or the loudness are computed differently
+constexpr int bucket = 128; // 2.7 ms at 48 kHz: zoomed in, a click starts where its bar line is
+constexpr int cacheVersion = 2; // + 1 when the overview or the loudness are computed differently
+}
+
+void PeakData::makeCoarse()
+{
+    const size_t n = (minimum.size() + coarse - 1) / coarse;
+    coarseMin.assign (n, 0.0f);
+    coarseMax.assign (n, 0.0f);
+    for (size_t i = 0; i < minimum.size(); ++i)
+    {
+        coarseMin[i / coarse] = std::min (coarseMin[i / coarse], minimum[i]);
+        coarseMax[i / coarse] = std::max (coarseMax[i / coarse], maximum[i]);
+    }
 }
 
 PeakBuilder::PeakBuilder (juce::StringArray filePaths, Callback onDone, juce::File cacheFolder)
@@ -101,7 +113,7 @@ bool PeakBuilder::analyse (juce::AudioFormatManager& formats, const juce::File& 
     data.maximum.assign ((size_t) numBuckets, 0.0f);
     const bool stereo = r->numChannels > 1;
     pbc::LoudnessMeter meter (r->sampleRate, stereo ? 2 : 1);
-    constexpr int block = bucket * 64;
+    constexpr int block = bucket * 256;
     juce::AudioBuffer<float> tmp (2, block);
 
     for (juce::int64 pos = 0; pos < length; pos += block)
@@ -178,6 +190,7 @@ void PeakBuilder::run()
             if (! e.peaks->minimum.empty())
                 writeCache (cached, e);
         }
+        e.peaks->makeCoarse();
         loudness.push_back (e.loudness);
         result.push_back (e.peaks);
     }

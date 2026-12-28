@@ -204,8 +204,8 @@ bool SectionBar::tick()
             scrollX = chipLeft - 2.0f * (chipW + gap);
             clampScroll();
         }
-        lastKey = {};
     }
+    if (current != lastCurrent) lastKey = {}; // stopped too: the block we left must go dark
     lastCurrent = current;
 
     if (key != lastKey)

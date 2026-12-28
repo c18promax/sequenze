@@ -558,7 +558,9 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
     if (! song().isEmpty() && n > 0 && ! peaks.empty() && peaks[0] != nullptr)
     {
         const auto& ref = *peaks[0];
-        const double bucketsPerSecond = ref.sampleRate / (double) ref.samplesPerBucket;
+        double bucketsPerSecond = ref.sampleRate / (double) ref.samplesPerBucket;
+        const bool wide = bucketsPerSecond * (song().tempo.barToSeconds (1.0) - song().tempo.barToSeconds (0.0)) / pxPerBar > 2.0 * PeakData::coarse;
+        if (wide) bucketsPerSecond /= PeakData::coarse; // many buckets in a pixel: the reduced copy is enough
         const auto& tempo = song().tempo;
 
         struct Range { juce::int64 a, b; };
@@ -570,8 +572,8 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
             const double t1 = tempo.barToSeconds (fb + 1.0 / pxPerBar);
             if (t1 < 0.0)
                 continue;
-            ranges[(size_t) (x - x0)] = { juce::jmax ((juce::int64) 0, (juce::int64) std::floor (t0 * bucketsPerSecond)),
-                                          (juce::int64) std::ceil (t1 * bucketsPerSecond) };
+            const auto from = juce::jmax ((juce::int64) 0, (juce::int64) std::floor (t0 * bucketsPerSecond));
+            ranges[(size_t) (x - x0)] = { from, juce::jmax (from, (juce::int64) std::ceil (t1 * bucketsPerSecond) - 1) }; // not what comes after the pixel
         }
 
         for (int lane = 0; lane < n && lane < (int) peaks.size(); ++lane)
@@ -582,7 +584,9 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
 
             const float mid = (float) (top + lane * laneH) + (float) laneH * 0.5f;
             const float half = (float) laneH * 0.5f - 3.0f;
-            const juce::int64 count = (juce::int64) p->minimum.size();
+            const auto& lows = wide ? p->coarseMin : p->minimum;
+            const auto& highs = wide ? p->coarseMax : p->maximum;
+            const juce::int64 count = (juce::int64) lows.size();
             const bool audible = engine.isStemAudible (lane);
             if (ui::board()) g.setColour ((ui::glass ? juce::Colour (0xffaab2c0) : juce::Colour (0xff8f8f86)).withAlpha (audible ? 0.72f : 0.25f));
             else g.setColour (audible ? juce::Colour (0xffb9c2cd).withAlpha (0.78f) : juce::Colour (0xff4a5058).withAlpha (0.7f));
@@ -597,8 +601,8 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
                 float mn = 0.0f, mx = 0.0f;
                 for (juce::int64 b = rg.a; b <= b1; ++b)
                 {
-                    mn = std::min (mn, p->minimum[(size_t) b]);
-                    mx = std::max (mx, p->maximum[(size_t) b]);
+                    mn = std::min (mn, lows[(size_t) b]);
+                    mx = std::max (mx, highs[(size_t) b]);
                 }
 
                 float y0 = mid - mx * half;

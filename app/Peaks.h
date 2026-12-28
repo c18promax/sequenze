@@ -6,12 +6,16 @@
 #include "Loudness.h"
 #include <vector>
 
-// Waveform overview of one stem: min/max per bucket, a few tens of KB per track.
+// Waveform overview of one stem: min/max per bucket, a couple of hundred KB per track.
 struct PeakData
 {
-    int samplesPerBucket = 512;
+    int samplesPerBucket = 128;
     double sampleRate = 48000.0;
     std::vector<float> minimum, maximum; // normalised to -1..1 (per stem)
+    // the same, eight buckets in one: for the whole song on the screen
+    static constexpr int coarse = 8;
+    std::vector<float> coarseMin, coarseMax;
+    void makeCoarse();
 
     double durationSeconds() const { return (double) minimum.size() * samplesPerBucket / sampleRate; }
 };
@@ -31,7 +35,7 @@ class PeakBuilder : public juce::Thread
 public:
     using Callback = std::function<void (StemPeaks, std::vector<StemLoudness>)>;
 
-    // cacheFolder: what is found out about a file is kept there (a few tens of KB), so a song that was
+    // cacheFolder: what is found out about a file is kept there (a couple of hundred KB), so a song that was
     // opened once opens again without reading its tracks: a song change costs nothing during a service.
     PeakBuilder (juce::StringArray filePaths, Callback onDone, juce::File cacheFolder = {});
     ~PeakBuilder() override;

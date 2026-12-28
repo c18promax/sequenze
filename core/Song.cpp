@@ -445,11 +445,35 @@ std::string Song::currentKey() const
         return versions[(size_t) activeVersion].key;
     return key;
 }
+int Song::firstAudioBar() const
+{
+    const double head = tempo.firstBarSeconds();
+    if (head > 0.0 && head < 0.1) return 0;
+    return (int) std::floor (tempo.secondsToBar (0.0) + 1e-6);
+}
+
+bool Song::dropEmptyFirstBar()
+{
+    const double head = tempo.firstBarSeconds();
+    if (isEmpty() || sections.empty() || head < 0.0 || head >= 0.1 || sections.front().startBar >= 0)
+        return false;
+    while (sections.size() > 1 && sections.front().endBar() <= 0)
+        sections.erase (sections.begin());
+    if (auto& s = sections.front(); s.startBar < 0)
+    {
+        const int end = std::max (1, s.endBar());
+        s.startBar = 0;
+        s.lengthBars = end;
+    }
+    syncArrangements();
+    return true;
+}
+
 void Song::fitSectionsToAudio()
 {
     if (sections.empty() || lengthSeconds <= 0.0)
         return;
-    const int first = (int) std::floor (tempo.secondsToBar (0.0) + 1e-6);
+    const int first = firstAudioBar();
     const int last = std::max (first + 1, (int) std::ceil (tempo.secondsToBar (lengthSeconds) - 1e-6));
 
     // drop sections entirely outside the audio, then stretch the outer ones
