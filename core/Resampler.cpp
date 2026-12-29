@@ -1,6 +1,13 @@
 #include "Resampler.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <mutex>
+#if defined (__SSE2__) || defined (_M_X64)
+ #include <emmintrin.h>
+#elif defined (__ARM_NEON) || defined (_M_ARM64)
+ #include <arm_neon.h>
+#endif
 
 namespace pbc
 {
@@ -19,6 +26,47 @@ double besselI0 (double x)
     }
     return sum;
 }
+
+// The sums of s * c0 and s * c1, four products at a time: nearly all the work of a conversion is here
+inline void products (const float* s, const float* c0, const float* c1, int n, float& sum0, float& sum1)
+{
+    int k = 0;
+   #if defined (__SSE2__) || defined (_M_X64)
+    __m128 a = _mm_setzero_ps(), b = a, c = a, d = a;
+    for (; k + 8 <= n; k += 8)
+    {
+        const __m128 x = _mm_loadu_ps (s + k), y = _mm_loadu_ps (s + k + 4);
+        a = _mm_add_ps (a, _mm_mul_ps (x, _mm_loadu_ps (c0 + k)));
+        b = _mm_add_ps (b, _mm_mul_ps (y, _mm_loadu_ps (c0 + k + 4)));
+        c = _mm_add_ps (c, _mm_mul_ps (x, _mm_loadu_ps (c1 + k)));
+        d = _mm_add_ps (d, _mm_mul_ps (y, _mm_loadu_ps (c1 + k + 4)));
+    }
+    alignas (16) float t0[4], t1[4];
+    _mm_store_ps (t0, _mm_add_ps (a, b));
+    _mm_store_ps (t1, _mm_add_ps (c, d));
+    sum0 = (t0[0] + t0[1]) + (t0[2] + t0[3]);
+    sum1 = (t1[0] + t1[1]) + (t1[2] + t1[3]);
+   #elif defined (__ARM_NEON) || defined (_M_ARM64)
+    float32x4_t a = vdupq_n_f32 (0.0f), b = a, c = a, d = a;
+    for (; k + 8 <= n; k += 8)
+    {
+        const float32x4_t x = vld1q_f32 (s + k), y = vld1q_f32 (s + k + 4);
+        a = vfmaq_f32 (a, x, vld1q_f32 (c0 + k));
+        b = vfmaq_f32 (b, y, vld1q_f32 (c0 + k + 4));
+        c = vfmaq_f32 (c, x, vld1q_f32 (c1 + k));
+        d = vfmaq_f32 (d, y, vld1q_f32 (c1 + k + 4));
+    }
+    sum0 = vaddvq_f32 (vaddq_f32 (a, b));
+    sum1 = vaddvq_f32 (vaddq_f32 (c, d));
+   #else
+    sum0 = sum1 = 0.0f;
+   #endif
+    for (; k < n; ++k)
+    {
+        sum0 += s[k] * c0[k];
+        sum1 += s[k] * c1[k];
+    }
+}
 } // namespace
 
 SincResampler::SincResampler (double ratio) : ratio_ (ratio > 0.0 ? ratio : 1.0)
@@ -31,7 +79,13 @@ SincResampler::SincResampler (double ratio) : ratio_ (ratio > 0.0 ? ratio : 1.0)
     half_ = static_cast<int> (std::ceil (32.0 * std::max (1.0, ratio_)));
     taps_ = 2 * half_;
 
-    table_.assign (static_cast<size_t> (phases + 1) * static_cast<size_t> (taps_), 0.0f);
+    // it takes some milliseconds, and a song asks for the same one twice for every track
+    static std::mutex lock;
+    static std::map<double, std::shared_ptr<const std::vector<float>>> known; // (as many as the pairs of rates met: a few)
+    const std::lock_guard<std::mutex> l (lock);
+    if (const auto it = known.find (ratio_); it != known.end()) { table_ = it->second; return; }
+    auto made = std::make_shared<std::vector<float>> (static_cast<size_t> (phases + 1) * static_cast<size_t> (taps_), 0.0f);
+    auto& table = *made;
     const double i0Beta = besselI0 (beta);
 
     for (int p = 0; p <= phases; ++p)
@@ -55,9 +109,11 @@ SincResampler::SincResampler (double ratio) : ratio_ (ratio > 0.0 ? ratio : 1.0)
         }
 
         for (int k = 0; k < taps_; ++k) // unity gain at DC for every phase
-            table_[static_cast<size_t> (p) * static_cast<size_t> (taps_) + static_cast<size_t> (k)]
+            table[static_cast<size_t> (p) * static_cast<size_t> (taps_) + static_cast<size_t> (k)]
                 = static_cast<float> (row[static_cast<size_t> (k)] / sum);
     }
+    table_ = made;
+    known[ratio_] = table_;
 }
 
 void SincResampler::sourceRange (int64_t startOut, int count, int64_t& first, int64_t& last) const
@@ -79,19 +135,14 @@ void SincResampler::process (const float* src, int64_t srcFirst, int64_t srcCoun
         const int idx = std::min (phases - 1, static_cast<int> (q));
         const float w = static_cast<float> (q - idx);
 
-        const float* c0 = table_.data() + static_cast<size_t> (idx) * taps;
+        const float* c0 = table_->data() + static_cast<size_t> (idx) * taps;
         const float* c1 = c0 + taps;
         const int64_t base = static_cast<int64_t> (i0) - (half_ - 1) - srcFirst; // buffer index of tap 0
 
         float a0 = 0.0f, a1 = 0.0f;
         if (base >= 0 && base + taps_ <= srcCount)
         {
-            const float* s = src + base;
-            for (int k = 0; k < taps_; ++k)
-            {
-                a0 += s[k] * c0[k];
-                a1 += s[k] * c1[k];
-            }
+            products (src + base, c0, c1, taps_, a0, a1);
         }
         else
         {
