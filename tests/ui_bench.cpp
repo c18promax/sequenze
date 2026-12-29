@@ -23,6 +23,7 @@
 #undef private
 #include <dlfcn.h>
 #include <sys/resource.h>
+#include <unistd.h>
 #include <time.h>
 
 // with gperftools preloaded (LD_PRELOAD=libprofiler.so.0 PROF=folder) every measure also writes a profile
@@ -138,6 +139,10 @@ void measure (const char* what, int ms, StallWatch& w)
     const auto profilerStop = (void (*)()) dlsym (RTLD_DEFAULT, "ProfilerStop");
     if (prof != nullptr && profilerStart != nullptr)
         profilerStart ((juce::String (prof) + "/" + juce::String (what).retainCharacters ("abcdefghijklmnopqrstuvwxyz") + ".prof").toRawUTF8());
+   #if JUCE_MAC
+    if (const char* folder = getenv ("SAMPLE")) // where the time goes, by the system's own profiler
+        juce::ignoreUnused (std::system (("sample " + juce::String ((int) getpid()) + " 4 -file '" + folder + "/" + juce::String (what).replaceCharacter (' ', '-') + ".txt' >/dev/null 2>&1 &").toRawUTF8()));
+   #endif
     pump (ms);
     if (prof != nullptr && profilerStop != nullptr) profilerStop();
     const double sec = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
