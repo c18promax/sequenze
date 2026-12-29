@@ -1,0 +1,10 @@
+**Mac** (Apple Silicon e Intel, macOS 11 o piu' recente): il file `.dmg`. Trascina Sequenze in Applicazioni.
+La prima volta il Mac la blocca, perche' non e' registrata presso Apple: Impostazioni di Sistema, Privacy e sicurezza, in fondo, **Apri comunque**.
+
+**Windows** 10 o 11: il file `.zip`. Se appare "PC protetto da Windows": Ulteriori informazioni, **Esegui comunque**.
+
+### Novita'
+- Canzoni su un disco esterno lento: la finestra non si ferma piu' mentre si aprono, le tracce non restano senza suono, i salti arrivano a tempo.
+- La scaletta viene copiata sul computer: parte subito, e suona anche a disco staccato (Impostazioni, Libreria).
+- Pad incluso nell'app in tutte le tonalita'.
+- Mac: una sola app per Apple Silicon e Intel.
