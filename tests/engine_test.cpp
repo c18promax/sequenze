@@ -179,6 +179,7 @@ std::vector<pbc::Timecode> decodeLtc (const std::vector<float>& s, pbc::LtcRate 
 
 int main()
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0); // what was done is seen also if it hangs
     juce::ScopedJuceInitialiser_GUI init;
     const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("pbc_engine_test");
     dir.deleteRecursively(); // a previous run may have been interrupted
