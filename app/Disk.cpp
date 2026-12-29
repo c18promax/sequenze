@@ -268,6 +268,13 @@ private:
     juce::uint32 lastRead = 0;
 };
 
+void letGo (std::shared_ptr<void> streams)
+{
+    Readers::get(); // (made before the pool, so gone after it)
+    static juce::ThreadPool pool { juce::ThreadPoolOptions{}.withThreadName ("Sequenze close").withNumberOfThreads (1) };
+    pool.addJob ([s = std::move (streams)]() mutable { s.reset(); });
+}
+
 void giveWay (const std::function<bool()>& stop)
 {
     while (Readers::get().pressed.load() && ! stop())

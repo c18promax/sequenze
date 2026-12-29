@@ -50,7 +50,7 @@ AudioEngine::~AudioEngine()
     if (padPool != nullptr)
         padPool->removeAllJobs (true, 10000);
     deviceManager.removeAudioCallback (this);
-    stems.clear();
+    disk::letGo (std::make_shared<decltype (stems)> (std::move (stems)));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -82,6 +82,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     stopWhenFaded = false;
     fadeDone = false;
     fadeGain = 1.0f;
+    disk::letGo (std::make_shared<decltype (stems)> (std::move (stems)));
     stems.clear();
     prepared = false;
     songLoaded = false;
@@ -2034,8 +2035,10 @@ void AudioEngine::renderBank (int bank, juce::AudioBuffer<float>& dest, int n, i
     }
 }
 
-void AudioEngine::performSwap()
+void AudioEngine::performSwap (int offset)
 {
+    swapOffset = offset;
+    swapBlockId = deviceBlock.load();
     const int previous = activeBank.load();
     oldBank = previous;
     activeBank = 1 - previous;
@@ -2087,14 +2090,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const*, int,
     if (! playing.load() && songLoaded && startAt.load() >= 0)
         if (auto* leader = startLeader.load())
         {
-            const int64_t at = startAt.load();
-            const int lb = startLeaderBlock.load();
-            const int cursor = leader->arrCursor.load();
-            const bool rightBlock = lb < 0 || cursor == lb || (startAllowPrev.load() && cursor == lb - 1);
-            const int64_t lp = leaderPositionAtBlockStart (*leader);
-            if (rightBlock && leaderWasPlaying (*leader) && lp <= at && at < lp + numSamples)
+            if (const int from = leaderReaches (*leader, startAt.load(), startLeaderBlock.load(), startAllowPrev.load(), numSamples); from >= 0)
             {
-                const int from = (int) (at - lp);
                 startAt = -1;
                 startLeader = nullptr;
                 leader->ltcMuted = true; // the time code now belongs to the song that starts
@@ -2266,6 +2263,24 @@ int64_t AudioEngine::leaderPositionAtBlockStart (const AudioEngine& leader) cons
     return leader.lastBlockId.load() == deviceBlock.load() ? leader.blockStartPos.load() : leader.positionSamples.load();
 }
 
+// Where in this buffer the leader gets to that sample of its song: playing on, or with a jump (an arrangement whose
+// last part does not follow the one before it in the file). -1: not in this buffer.
+int AudioEngine::leaderReaches (const AudioEngine& leader, int64_t sample, int block, bool allowPrevious, int numSamples) const
+{
+    if (! leaderWasPlaying (leader)) return -1;
+    const bool ran = leader.lastBlockId.load() == deviceBlock.load();
+    const int64_t lp = leaderPositionAtBlockStart (leader);
+    if (ran ? leader.swapBlockId.load() == deviceBlock.load() : leader.jumpState.load() == 2)
+        if (leader.jumpTargetStart.load() == sample && (block < 0 || leader.jumpArrIndex.load() == block))
+        {
+            const int64_t at = ran ? (int64_t) leader.swapOffset.load() : juce::jmax ((int64_t) 0, leader.jumpBoundary.load() - lp);
+            if (at < numSamples) return (int) at;
+        }
+    const int cursor = leader.arrCursor.load();
+    const bool rightBlock = block < 0 || cursor == block || (allowPrevious && cursor == block - 1);
+    return rightBlock && lp <= sample && sample < lp + numSamples ? (int) (sample - lp) : -1;
+}
+
 bool AudioEngine::leaderWasPlaying (const AudioEngine& leader) const
 {
     return leader.lastBlockId.load() == deviceBlock.load() ? leader.blockStartPlaying.load() : leader.playing.load();
@@ -2428,7 +2443,7 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
 
         if (armed && boundary <= pos)
         {
-            performSwap(); // boundary reached (or slightly late): jump now
+            performSwap (done); // boundary reached (or slightly late): jump now
             continue;
         }
         if (armed)
@@ -2565,7 +2580,7 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
         done += chunk;
 
         if (armed && positionSamples.load() >= boundary)
-            performSwap();
+            performSwap (done);
 
         if (stopWhenFaded.load() && fadeEnd <= 0.0f)
         {

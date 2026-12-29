@@ -2173,7 +2173,7 @@ void MainComponent::loadSongById (const juce::String& id)
         {
             opening->waited = true;
             queuedSongId.clear();
-            transientStatus = "Apro " + juce::String (song.title) + "...";
+            if (! deckAudible()) transientStatus = "Apro " + juce::String (song.title) + "...";
             setlistPanel.setCurrent (currentSongId, id);
             wake();
             return; // timerCallback() comes back here
@@ -3127,7 +3127,11 @@ void MainComponent::updateTransitions()
             }
             if (currentSongId != deckSongId)
                 loadSongById (deckSongId);
-            if (currentSongId != deckSongId) { retireDeck(); break; }
+            if (currentSongId != deckSongId)
+            {
+                if (opening == nullptr || opening->id != deckSongId) retireDeck(); // (else its files are being opened: it goes on where it is)
+                break;
+            }
             const int k = nextDeck->currentBlock();
             const auto& bl = nextDeck->playBlocks();
             const int64_t hand = nextDeck->positionNow() + (int64_t) (1.0 * engine.getSampleRate());
