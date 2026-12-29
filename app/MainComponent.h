@@ -218,6 +218,7 @@ private:
     void setSongPadLevel (float db, bool done);
     void setSongPadCutoff (float hz, bool done);
     juce::String padSoundName (int sound) const;
+    int defaultPadSound() const;          // the one picked in the settings, or the first there is
     void showPadPanel();
     // ---- files that moved (a disk not connected, a renamed folder) ----
     juce::File resolveSongPath (const std::string& path) const;

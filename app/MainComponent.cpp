@@ -3742,6 +3742,11 @@ juce::String MainComponent::padSoundName (int sound) const
     return sound == basePadSound ? it->second.label : juce::String (sound).paddedLeft ('0', 2) + "  " + it->second.label;
 }
 
+int MainComponent::defaultPadSound() const
+{
+    return padSounds.count (settings.padDefault) > 0 || padSounds.empty() ? settings.padDefault : padSounds.begin()->first;
+}
+
 void MainComponent::choosePadFolder()
 {
     chooser = std::make_unique<juce::FileChooser> ("Cartella pad (una cartella per tonalita')",
@@ -3796,7 +3801,7 @@ MainComponent::PadPick MainComponent::resolveSongPad (const pbc::Song& song, juc
     if (pitch < 0)
         return PadPick::None;
 
-    auto it = padSounds.find (song.padSound > 0 ? song.padSound : settings.padDefault);
+    auto it = padSounds.find (song.padSound > 0 ? song.padSound : defaultPadSound());
     if (it == padSounds.end())
         it = padSounds.begin();
     file = it->second.files[(size_t) pitch];
@@ -4026,7 +4031,7 @@ private:
             soundSig = sig;
             sound.clear (juce::dontSendNotification);
             if (haveFolder)
-                sound.addItem ("Base:  " + owner.padSoundName (owner.settings.padDefault), 1);
+                sound.addItem ("Base:  " + owner.padSoundName (owner.defaultPadSound()), 1);
             sound.addItem ("Nessun pad", 2);
             sound.addSeparator();
             for (const auto& [n, ps] : owner.padSounds)

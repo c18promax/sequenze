@@ -373,7 +373,7 @@ private:
         explicit PadPage (MainComponent& o) : Page (o)
         {
             row ("Cartella", folder);
-            note ("Una cartella per tonalita' (C, C#, D...) con i suoni numerati (01, 02...).");
+            note ("I tuoi pad: una cartella per tonalita' (C, C#, D...) con i suoni numerati (01, 02...). Senza cartella suona quello di Sequenze.");
             row ("Suono base", base);
             note ("Lo usano le canzoni che non ne scelgono uno.");
             folder.onClick = [this] { owner.choosePadFolder(); };
@@ -388,13 +388,12 @@ private:
         void refresh() override
         {
             const juce::File f (owner.settings.padFolder);
-            folder.setText (owner.settings.padFolder.isEmpty() ? juce::String ("Scegli...") : f.getFileName() + "  (" + juce::String ((int) owner.padSounds.size() - 1) + " suoni)");
-            if ((int) owner.padSounds.size() == base.getNumItems()) return;
+            folder.setText (owner.settings.padFolder.isEmpty() ? juce::String ("Scegli...") : f.getFileName() + "  (" + juce::String ((int) owner.padSounds.size() - 1) + (owner.padSounds.size() == 2 ? " suono)" : " suoni)"));
+            if ((int) owner.padSounds.size() == base.getNumItems() && base.getSelectedId() == owner.defaultPadSound()) return;
             base.clear (juce::dontSendNotification);
             for (const auto& [n, ps] : owner.padSounds)
                 base.addItem (owner.padSoundName (n), n);
-            base.setSelectedId (owner.settings.padDefault, juce::dontSendNotification);
-            base.setEnabled (! owner.padSounds.empty());
+            base.setSelectedId (owner.defaultPadSound(), juce::dontSendNotification);
         }
         ui::IconButton folder;
         juce::ComboBox base;
