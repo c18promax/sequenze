@@ -4287,6 +4287,11 @@ void MainComponent::logAudioHealth()
     else if (sounding && cpu > 0.75)
         logDiagnosis ("cpu alta " + juce::String (juce::roundToInt (cpu * 100)) + "%  " + song);
     lastXruns = xruns;
+    if (const int late = disk::DiskStream::missed.load(); late != lastMissed)
+    {
+        lastMissed = late;
+        if (sounding) logDiagnosis ("disco in ritardo: " + song);
+    }
     if (sounding != diagWasSounding)
     {
         diagWasSounding = sounding;

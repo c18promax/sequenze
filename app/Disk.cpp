@@ -19,6 +19,9 @@ BulkInput::BulkInput (const juce::File& f, int windowBytes) : in (f), window (ju
     if (in.openedOk()) length = in.getTotalLength();
 }
 
+std::atomic<juce::int64> BulkInput::total { 0 };
+std::atomic<int> BulkInput::pieces { 0 };
+
 void BulkInput::forget()
 {
     data.free();
@@ -46,6 +49,8 @@ int BulkInput::read (void* dest, int bytes)
         if (! in.setPosition (pos)) break;
         have = juce::jmax (0, in.read (data, n));
         if (have == 0) break; // the disk is gone
+        total += have;
+        ++pieces;
     }
     return done;
 }

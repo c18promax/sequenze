@@ -30,6 +30,8 @@ public:
     bool setPosition (juce::int64 p) override { pos = juce::jlimit ((juce::int64) 0, length, p); return true; }
     bool isExhausted() override { return pos >= length; }
     int read (void* dest, int bytes) override;
+    static std::atomic<juce::int64> total;  // bytes asked to the disks since the start, and in how many pieces
+    static std::atomic<int> pieces;
 
 private:
     juce::FileInputStream in;

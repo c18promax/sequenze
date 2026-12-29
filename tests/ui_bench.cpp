@@ -172,6 +172,15 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
     {
         double ui = 0, mb = 0; long calls = 0, seeks = 0, opens = 0;
         if (stats != nullptr) stats (&ui, &calls, &seeks, &mb, &opens);
+        else
+        {
+            static juce::int64 bytes0 = 0;
+            static int pieces0 = 0;
+            mb = (double) (disk::BulkInput::total.load() - bytes0) / 1.0e6;
+            seeks = disk::BulkInput::pieces.load() - pieces0;
+            bytes0 = disk::BulkInput::total.load();
+            pieces0 = disk::BulkInput::pieces.load();
+        }
         std::printf ("   %-34s %7.0f ms | finestra ferma al massimo %5.0f ms | la finestra ha aspettato il disco %5.0f ms | salti %5ld, letti %5.0f MB, aperture %ld\n", what, extra, w.take(), ui, seeks, mb, opens);
         std::fflush (stdout);
     };
@@ -181,7 +190,7 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
     juce::StringArray ids;
     for (const auto& d : dirs)
     {
-        auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav;*.mp3");
+        auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav;*.mp3;*.m4a");
         files.sort();
         auto song = mc.songFromFiles (files, d.getFileName(), 120.0, 0.0, "C", pbc::TimeSignature { 4, 4 }, {}, {}, {});
         song.analysed = true;
