@@ -50,7 +50,7 @@ AudioEngine::~AudioEngine()
     if (padPool != nullptr)
         padPool->removeAllJobs (true, 10000);
     deviceManager.removeAudioCallback (this);
-    stems.clear();
+    disk::letGo (std::make_shared<decltype (stems)> (std::move (stems)));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -82,6 +82,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     stopWhenFaded = false;
     fadeDone = false;
     fadeGain = 1.0f;
+    disk::letGo (std::make_shared<decltype (stems)> (std::move (stems)));
     stems.clear();
     prepared = false;
     songLoaded = false;

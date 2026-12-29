@@ -210,7 +210,7 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
         song.activeArrangement = 0;
         ids.add (mc.addToLibrary (song));
     }
-    for (int pass = getenv ("DBG") ? 2 : 0; pass < 2; ++pass) // the first time (waves to make), then again with a cold disk
+    for (int pass = 0; pass < 2; ++pass) // the first time (waves to make), then again with a cold disk
         for (int s = 0; s < ids.size(); ++s)
         {
             if (drop != nullptr) drop();
@@ -292,11 +292,14 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
     for (int t = 0; t < 2000 && mc.currentSongId != ids[0]; ++t) pump (10);
     for (int k = 0; k + 1 < ids.size() && k < 2; ++k)
     {
+        if (mc.engine.isPlaying()) mc.engine.stop();
+        pump (100);
         const auto& bl = mc.engine.playBlocks();
         mc.engine.locateBlock ((int) bl.size() - 1 - (k == 0 ? 1 : 0));
         mc.engine.locate (bl[bl.size() - 1 - (k == 0 ? 1 : 0)].end - 48000 * 5);
         if (drop != nullptr) drop();
-        if (! mc.engine.isPlaying()) mc.togglePlay();
+        mc.togglePlay();
+        for (int t = 0; t < 2000 && ! mc.engine.isPlaying(); ++t) pump (10);
         pump (1500);
         w.take();
         const int missed0 = disk::DiskStream::missed.load();
@@ -308,8 +311,6 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
         {
             pump (10);
             if (! mc.engine.isPlaying() && ! mc.deckAudible()) ++silent;
-            static int dbg = 0; if (getenv ("DBG") && ++dbg % 50 == 0) { juce::String nid; auto tr = mc.currentTransition (nid);
-                std::printf ("  fase %d modo %d prossima %s attuale %s motore %d pos %.1f blocco %d/%d deck %d fallito '%s' apertura %d inizio %.1f\n", (int) mc.deckPhase, (int) tr.mode, nid.toRawUTF8(), mc.currentSongId.toRawUTF8(), (int) mc.engine.isPlaying(), mc.engine.positionSeconds(), mc.engine.currentBlock(), (int) mc.engine.playBlocks().size(), mc.nextDeck != nullptr, mc.deckFailedFor.toRawUTF8(), mc.deckOpening != nullptr, mc.deckTrigger / 48000.0); }
         }
         const double took = juce::Time::getMillisecondCounterHiRes() - t0;
         pump (3000);

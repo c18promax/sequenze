@@ -103,6 +103,9 @@ private:
     bool busy = false;                                    // under the readers' lock
 };
 
+// The end of a song's streams: closing them may have to wait for the piece being read, so nobody waits here.
+void letGo (std::shared_ptr<void> streams);
+
 // Background work (waves, loudness, copies...) calls this between one piece and the next: it returns when what is
 // playing has enough ahead of it, or when `stop` says so.
 void giveWay (const std::function<bool()>& stop);
