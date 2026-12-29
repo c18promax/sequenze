@@ -210,7 +210,7 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
         song.activeArrangement = 0;
         ids.add (mc.addToLibrary (song));
     }
-    for (int pass = 0; pass < 2; ++pass) // the first time (waves to make), then again with a cold disk
+    for (int pass = getenv ("DBG") ? 2 : 0; pass < 2; ++pass) // the first time (waves to make), then again with a cold disk
         for (int s = 0; s < ids.size(); ++s)
         {
             if (drop != nullptr) drop();
@@ -258,6 +258,68 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
             for (int t = 0; t < 2400 && mc.peakBuilder != nullptr && mc.peakBuilder->isThreadRunning(); ++t) pump (25);
             report ("onde pronte dopo lo stop", juce::Time::getMillisecondCounterHiRes() - t0);
         }
+
+    // hands in a hurry: three songs touched one after the other, Play at once
+    if (ids.size() < 3) return;
+    for (int round = 0; round < 3; ++round)
+    {
+        if (drop != nullptr) drop();
+        w.take();
+        for (int k = 0; k < 3; ++k) { mc.loadSongById (ids[(round + k) % 3]); pump (30); }
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        const auto last = ids[(round + 2) % 3];
+        mc.togglePlay();
+        while (! (mc.currentSongId == last && mc.engine.isPlaying()) && juce::Time::getMillisecondCounterHiRes() - t0 < 30000.0) pump (5);
+        std::printf ("raffica %d: %s, suona dopo %.0f ms, finestra ferma al massimo %.0f ms\n", round, mc.currentSongId == last && mc.engine.isPlaying() ? "giusta" : "SBAGLIATA",
+                     juce::Time::getMillisecondCounterHiRes() - t0, w.take());
+        pump (500);
+        mc.engine.stop();
+        pump (300);
+    }
+
+    // from one song to the next without stopping, both on the slow disk
+    const auto set = mc.library.addSetlist ("Prova");
+    mc.setlistPanel.setlistId = set;
+    if (auto* sl = mc.library.findSetlist (set))
+        for (const auto& id : ids)
+        {
+            sl->songIds.add (id);
+            sl->transitions[id].mode = id == ids[0] ? TransitionMode::Overlap : id == ids[1] ? TransitionMode::AutoLink : TransitionMode::CueNext;
+        }
+    mc.setlistPanel.refresh();
+    if (drop != nullptr) drop();
+    mc.loadSongById (ids[0]);
+    for (int t = 0; t < 2000 && mc.currentSongId != ids[0]; ++t) pump (10);
+    for (int k = 0; k + 1 < ids.size() && k < 2; ++k)
+    {
+        const auto& bl = mc.engine.playBlocks();
+        mc.engine.locateBlock ((int) bl.size() - 1 - (k == 0 ? 1 : 0));
+        mc.engine.locate (bl[bl.size() - 1 - (k == 0 ? 1 : 0)].end - 48000 * 5);
+        if (drop != nullptr) drop();
+        if (! mc.engine.isPlaying()) mc.togglePlay();
+        pump (1500);
+        w.take();
+        const int missed0 = disk::DiskStream::missed.load();
+        BenchDevice::gaps = 0;
+        BenchDevice::watch = 16;
+        int silent = 0;
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        while (juce::Time::getMillisecondCounterHiRes() - t0 < 25000.0 && ! (mc.currentSongId == ids[k + 1] && mc.engine.isPlaying() && ! mc.deckAudible()))
+        {
+            pump (10);
+            if (! mc.engine.isPlaying() && ! mc.deckAudible()) ++silent;
+            static int dbg = 0; if (getenv ("DBG") && ++dbg % 50 == 0) { juce::String nid; auto tr = mc.currentTransition (nid);
+                std::printf ("  fase %d modo %d prossima %s attuale %s motore %d pos %.1f blocco %d/%d deck %d fallito '%s' apertura %d inizio %.1f\n", (int) mc.deckPhase, (int) tr.mode, nid.toRawUTF8(), mc.currentSongId.toRawUTF8(), (int) mc.engine.isPlaying(), mc.engine.positionSeconds(), mc.engine.currentBlock(), (int) mc.engine.playBlocks().size(), mc.nextDeck != nullptr, mc.deckFailedFor.toRawUTF8(), mc.deckOpening != nullptr, mc.deckTrigger / 48000.0); }
+        }
+        const double took = juce::Time::getMillisecondCounterHiRes() - t0;
+        pump (3000);
+        BenchDevice::watch = 0;
+        std::printf ("passaggio %d: %s in %.1f s, silenzi %d, blocchi vuoti %d, letture in ritardo %d, finestra ferma al massimo %.0f ms\n", k + 1,
+                     mc.currentSongId == ids[k + 1] && mc.engine.isPlaying() ? "riuscito" : "FALLITO", took / 1000.0, silent, BenchDevice::gaps.load(),
+                     disk::DiskStream::missed.load() - missed0, w.take());
+    }
+    mc.engine.stop();
+    pump (200);
 }
 
 } // namespace

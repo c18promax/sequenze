@@ -294,7 +294,7 @@ private:
     void begin();                                         // the actual start of play()
     void renderBank (int bank, juce::AudioBuffer<float>& dest, int n, int64_t pos = -1);
     void mixStem (Stem& stem, const juce::AudioBuffer<float>& src, juce::AudioBuffer<float>& dest, int n, bool anySoloNow);
-    void performSwap();
+    void performSwap (int offset); // offset: where in the buffer being rendered
     void renderTransport (float* const* out, int numOut, int numSamples);
     void renderPad (float* const* out, int numOut, int numSamples);
     void seekAllBanks (int64_t samplePosition);
@@ -426,6 +426,9 @@ private:
     // transitions (see armStartWith)
     void startFromAudioThread();
     int64_t leaderPositionAtBlockStart (const AudioEngine& leader) const;
+    int leaderReaches (const AudioEngine& leader, int64_t sample, int block, bool allowPrevious, int numSamples) const;
+    std::atomic<juce::uint64> swapBlockId { ~(juce::uint64) 0 }; // the last jump: in which buffer, and where in it
+    std::atomic<int> swapOffset { 0 };
     std::atomic<AudioEngine*> startLeader { nullptr };
     std::atomic<int64_t> startAt { -1 };
     std::atomic<int> startLeaderBlock { -1 };

@@ -1297,6 +1297,45 @@ int main()
         for (auto* e : { &ea, &eb, &ec }) { e->stop(); e->audioDeviceStopped(); }
     }
 
+    // ---- 19a. the last part of an arrangement reached with a jump: the next song still starts with it ------
+    for (int order = 0; order < 2; ++order)
+    {
+        const auto fa = dir.getChildFile ("SongA.wav"), fb = dir.getChildFile ("SongB.wav");
+        auto a = makeSong ({ fa }, { 0 });
+        a.lengthSeconds = 6.0;
+        for (int i = 0; i < 3; ++i) { a.sections[(size_t) i].startBar = i; a.sections[(size_t) i].lengthBars = 1; }
+        a.syncArrangements();
+        a.newArrangementFromCurrent ("1 3 2");
+        std::swap (a.arrangements.back().blocks[1], a.arrangements.back().blocks[2]);
+        auto b = makeSong ({ fb }, { 0 });
+        b.lengthSeconds = 12.0;
+        AudioEngine ea (dm), eb (dm);
+        ea.loadSong (a, dir); eb.loadSong (b, dir);
+        for (auto* e : { &ea, &eb }) e->audioDeviceAboutToStart (&device);
+        pump (400);
+        CHECK (ea.playBlocks().size() == 3 && ea.playBlocks()[1].end != ea.playBlocks()[2].start);
+        const int shift = 77; // so that the jump falls inside a buffer
+        ea.locate (shift);
+        eb.armStartWith (&ea, ea.playBlocks().back().start, 2, false);
+        playNow (ea);
+        std::vector<std::vector<float>> bufA (numOut, std::vector<float> ((size_t) blockSize)), bufB = bufA;
+        float* pa[numOut]; float* pb[numOut];
+        for (int i = 0; i < numOut; ++i) { pa[i] = bufA[(size_t) i].data(); pb[i] = bufB[(size_t) i].data(); }
+        int firstB = -1;
+        for (int blk = 0; blk < (int) (5.0 * sr / blockSize) && firstB < 0; ++blk)
+        {
+            ++AudioEngine::deviceBlock;
+            if (order == 0) { ea.audioDeviceIOCallbackWithContext (nullptr, 0, pa, numOut, blockSize, {}); eb.audioDeviceIOCallbackWithContext (nullptr, 0, pb, numOut, blockSize, {}); }
+            else            { eb.audioDeviceIOCallbackWithContext (nullptr, 0, pb, numOut, blockSize, {}); ea.audioDeviceIOCallbackWithContext (nullptr, 0, pa, numOut, blockSize, {}); }
+            for (int i = 0; i < blockSize && firstB < 0; ++i) if (bufB[0][(size_t) i] > 0.4f) firstB = blk * blockSize + i;
+            ea.housekeeping(); eb.housekeeping();
+            pump (2);
+        }
+        std::printf ("overlap after a jump (order %d): next song at sample %d (want %d)\n", order, firstB, (int) (4.0 * sr) - shift);
+        CHECK (firstB == (int) (4.0 * sr) - shift);
+        for (auto* e : { &ea, &eb }) { e->stop(); e->audioDeviceStopped(); }
+    }
+
     // ---- 19b. AutoLink: the next song starts on the sample after the last one of this song ---------------
     for (int order = 0; order < 2; ++order)
     {
