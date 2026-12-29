@@ -692,6 +692,27 @@ int main (int argc, char** argv)
                     if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
                 check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
                 {
+                    // Equilibrio V2: the background follows the cover, and stays dark enough for the grey writing
+                    const auto skinWas = ui::currentSkin;
+                    mc->setSkin ((int) ui::Skin::EquilibrioV2);
+                    pump (200);
+                    const auto coverWas = mc->engine.getSong().cover;
+                    juce::Image white (juce::Image::RGB, 300, 300, true), red (juce::Image::RGB, 300, 300, true);
+                    { juce::Graphics g (white); g.fillAll (juce::Colours::white); }
+                    { juce::Graphics g (red); g.fillAll (juce::Colours::red); }
+                    mc->engine.songForEditing().cover = songinfo::saveCover (mc->library, red);
+                    pump (300);
+                    const auto r = mc->glowImage.getPixelAt (mc->glowImage.getWidth() / 2, 4);
+                    check (r.getRed() > 2 * r.getBlue() && r.getRed() > 40, "the background takes the colour of the cover");
+                    mc->engine.songForEditing().cover = songinfo::saveCover (mc->library, white);
+                    pump (300);
+                    const auto w = mc->glowImage.getPixelAt (mc->glowImage.getWidth() / 2, 4);
+                    check (w.getBrightness() < 0.27f && w.getBrightness() > 0.1f, "a white cover does not light up the window");
+                    mc->engine.songForEditing().cover = coverWas;
+                    mc->setSkin ((int) skinWas);
+                    pump (200);
+                }
+                {
                     // Tab, as the window gets it: the timeline folds and opens; not while one writes
                     const bool hid = mc->settings.timelineHidden;
                     mc->grabKeyboardFocus();

@@ -481,6 +481,12 @@ void MainComponent::setTimelineHidden (bool hidden)
     repaint();
 }
 
+// Equilibrio V2 takes its light from the cover of the song
+std::string MainComponent::backdropCover() const
+{
+    return ui::board() && ui::glass ? engine.getSong().cover : std::string();
+}
+
 void MainComponent::paint (juce::Graphics& g)
 {
     if (ui::glass)
@@ -489,11 +495,13 @@ void MainComponent::paint (juce::Graphics& g)
         // included, in the pixels of the screen: painting it again is a plain copy
         const float scale = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
         const int pw = juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)), ph = juce::jmax (1, juce::roundToInt ((float) getHeight() * scale));
-        if (glowImage.getWidth() != pw || glowImage.getHeight() != ph)
+        if (glowImage.getWidth() != pw || glowImage.getHeight() != ph || glowCover != backdropCover())
         {
             glowImage = juce::Image (juce::Image::RGB, pw, ph, false);
             juce::Graphics gi (glowImage);
             gi.fillAll (ui::col::bg);
+            glowCover = backdropCover();
+            const auto cover = glowCover.empty() ? juce::Image() : songinfo::cover (library, glowCover);
             const float w = (float) pw, h = (float) ph;
             if (ui::board())
             {
@@ -505,8 +513,16 @@ void MainComponent::paint (juce::Graphics& g)
                     gi.setGradientFill (juce::ColourGradient (c.withAlpha (a), 0.0f, 0.0f, c.withAlpha (0.0f), 1.0f, 0.0f, true));
                     gi.fillEllipse (-1.0f, -1.0f, 2.0f, 2.0f);
                 };
-                light (ui::glowWarm, 0.34f, w * 0.639f, h * 0.067f, w * 0.278f, h * 0.289f);
-                light (ui::glowCool, 0.32f, w * 0.083f, h * 0.867f, w * 0.264f, h * 0.333f);
+                if (cover.isValid()) // the song's own colours
+                {
+                    gi.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                    gi.drawImage (ui::coverLight (cover, pw, ph, ui::col::bg), { w, h }, juce::RectanglePlacement::stretchToFit);
+                }
+                else
+                {
+                    light (ui::glowWarm, 0.34f, w * 0.639f, h * 0.067f, w * 0.278f, h * 0.289f);
+                    light (ui::glowCool, 0.32f, w * 0.083f, h * 0.867f, w * 0.264f, h * 0.333f);
+                }
                 for (const auto& card : boardCards)
                 {
                     const auto c = card.toFloat() * scale;
@@ -1344,6 +1360,7 @@ void MainComponent::timerCallback()
             juce::Desktop::setScreenSaverEnabled (! awake);
         }
     }
+    if (isShowing() && glowImage.isValid() && glowCover != backdropCover()) repaint(); // another song, another light
     updateMidiClock();
     updateTaps();
     updateVoice();

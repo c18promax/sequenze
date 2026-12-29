@@ -223,6 +223,8 @@ private:
     void setZoom (int percent);           // the window keeps its size, what is inside grows or shrinks
     void setBoldText (bool on);
     juce::Image glowImage; // Equilibrio's light, drawn once per size
+    std::string glowCover; // and per cover (Equilibrio V2)
+    std::string backdropCover() const;
     // ---- diagnosis ----
     static juce::File diagnosisFile();
     static void logDiagnosis (const juce::String& line);

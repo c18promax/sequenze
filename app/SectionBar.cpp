@@ -10,6 +10,7 @@ SectionBar::SectionBar (AudioEngine& e) : engine (e)
     arrangementButton.setIcon (ui::IconButton::Icon::TriDown); // a list opens
     arrangementButton.setToggleable (true);
     arrangementButton.setOnColour (ui::col::warn);
+    arrangementButton.setTooltip ("Arrangiamento. Sui blocchi: tasto destro per modificare, trascina per spostare, + per aggiungere");
     arrangementButton.onClick = [this] { showArrangementMenu(); };
     addAndMakeVisible (arrangementButton);
 }
@@ -690,17 +691,13 @@ void SectionBar::showArrangementMenu()
     const auto& song = engine.getSong();
     juce::PopupMenu m;
     m.addSectionHeader ("Arrangiamento");
-    m.addItem (1, "Originale (ordine del file)", true, song.activeArrangement < 0);
+    m.addItem (1, "Originale", true, song.activeArrangement < 0);
     for (size_t i = 0; i < song.arrangements.size(); ++i)
-        m.addItem (100 + (int) i, juce::String (song.arrangements[i].name)
-                                      + "   (" + juce::String ((int) song.arrangements[i].blocks.size()) + " blocchi)",
-                   true, song.activeArrangement == (int) i);
+        m.addItem (100 + (int) i, juce::String (song.arrangements[i].name), true, song.activeArrangement == (int) i);
     m.addSeparator();
-    m.addItem (2, "Nuovo arrangiamento (copia di questo)...");
+    m.addItem (2, "Nuovo da questo...");
     m.addItem (3, "Rinomina...", song.activeArrangement >= 0);
-    m.addItem (4, "Elimina questo arrangiamento", song.activeArrangement >= 0);
-    m.addSeparator();
-    m.addItem (5, "Modifica: tasto destro su un blocco, trascina per spostare, + per aggiungere", false);
+    m.addItem (4, "Elimina", song.activeArrangement >= 0);
 
     juce::Component::SafePointer<SectionBar> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (arrangementButton), [safe] (int r)

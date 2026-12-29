@@ -263,7 +263,7 @@ void LookAndFeel::drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rec
 {
     g.setFont (font (12.5f, true));
     g.setColour (col::textDim);
-    g.drawFittedText (name, area.reduced (16, 0), juce::Justification::centredLeft, 1);
+    g.drawFittedText (name, area.withTrimmedLeft (10), juce::Justification::centredLeft, 1); // in line with the items
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -423,5 +423,85 @@ juce::Typeface::Ptr LookAndFeel::getTypefaceForFont (const juce::Font& f)
     if (name == juce::Font::getDefaultSansSerifFontName() || name == juce::Font::getDefaultSerifFontName())
         return f.isBold() ? fonts::semiBold() : fonts::medium();
     return juce::LookAndFeel_V4::getTypefaceForFont (f);
+}
+
+juce::Image coverLight (const juce::Image& cover, int w, int h, juce::Colour base)
+{
+    // the middle of the cover, in the window's proportions, on a coarse grid (linear light, or bright spots go grey)
+    constexpr int gw = 64;
+    const int gh = juce::jlimit (8, 128, juce::roundToInt (gw * (float) h / (float) juce::jmax (1, w)));
+    juce::Image small (juce::Image::RGB, gw, gh, true);
+    {
+        juce::Graphics g (small);
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (cover.convertedToFormat (juce::Image::RGB).rescaled (gw, gw, juce::Graphics::highResamplingQuality), 0, 0, gw, gh, 0, juce::jmax (0, (gw - gh) / 2), gw, juce::jmin (gw, gh));
+    }
+    using Rgb = std::array<float, 3>;
+    std::vector<Rgb> px ((size_t) (gw * gh)), tmp (px.size());
+    for (int y = 0; y < gh; ++y)
+        for (int x = 0; x < gw; ++x)
+        {
+            const auto c = small.getPixelAt (x, y);
+            px[(size_t) (y * gw + x)] = { std::pow (c.getFloatRed(), 2.2f), std::pow (c.getFloatGreen(), 2.2f), std::pow (c.getFloatBlue(), 2.2f) };
+        }
+    constexpr int reach = 9;
+    float weight[2 * reach + 1];
+    float total = 0.0f;
+    for (int k = -reach; k <= reach; ++k) total += weight[k + reach] = std::exp (-(float) (k * k) / (2.0f * 3.6f * 3.6f));
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (int y = 0; y < gh; ++y)
+            for (int x = 0; x < gw; ++x)
+            {
+                Rgb sum {};
+                for (int k = -reach; k <= reach; ++k)
+                {
+                    const int sx = pass == 0 ? juce::jlimit (0, gw - 1, x + k) : x, sy = pass == 0 ? y : juce::jlimit (0, gh - 1, y + k);
+                    for (int c = 0; c < 3; ++c) sum[(size_t) c] += weight[k + reach] * px[(size_t) (sy * gw + sx)][(size_t) c];
+                }
+                for (auto& v : sum) v /= total;
+                tmp[(size_t) (y * gw + x)] = sum;
+            }
+        px.swap (tmp);
+    }
+    // more colour, then the brightest spot where the grey writing can still be read
+    float top = 1.0e-4f;
+    auto lum = [] (const Rgb& p) { return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2]; };
+    for (auto& p : px)
+    {
+        const float l = lum (p);
+        for (auto& v : p) v = juce::jmax (0.0f, l + (v - l) * 1.5f);
+        top = juce::jmax (top, lum (p));
+    }
+    const float gain = juce::jmin (3.0f, 0.027f / top);
+    const Rgb b { std::pow (base.getFloatRed(), 2.2f), std::pow (base.getFloatGreen(), 2.2f), std::pow (base.getFloatBlue(), 2.2f) };
+    for (auto& p : px)
+        for (size_t c = 0; c < 3; ++c) p[c] = std::pow (juce::jmin (1.0f, p[c] * gain + b[c] * 0.6f), 1.0f / 2.2f) * 255.0f;
+
+    const int ow = juce::jmax (1, w / 4), oh = juce::jmax (1, h / 4);
+    juce::Image out (juce::Image::RGB, ow, oh, false);
+    juce::Image::BitmapData data (out, juce::Image::BitmapData::writeOnly);
+    juce::Random grain (1);
+    for (int y = 0; y < oh; ++y)
+    {
+        const float fy = juce::jlimit (0.0f, (float) (gh - 1), ((float) y + 0.5f) * (float) gh / (float) oh - 0.5f);
+        const int y0 = juce::jmin ((int) fy, gh - 2);
+        const float ty = fy - (float) y0;
+        for (int x = 0; x < ow; ++x)
+        {
+            const float fx = juce::jlimit (0.0f, (float) (gw - 1), ((float) x + 0.5f) * (float) gw / (float) ow - 0.5f);
+            const int x0 = juce::jmin ((int) fx, gw - 2);
+            const float tx = fx - (float) x0, n = grain.nextFloat();
+            juce::uint8 v[3];
+            for (size_t c = 0; c < 3; ++c)
+            {
+                const auto at = [&] (int gx, int gy) { return px[(size_t) (gy * gw + gx)][c]; };
+                const float a = at (x0, y0) + (at (x0 + 1, y0) - at (x0, y0)) * tx, d = at (x0, y0 + 1) + (at (x0 + 1, y0 + 1) - at (x0, y0 + 1)) * tx;
+                v[c] = (juce::uint8) juce::jlimit (0, 255, (int) (a + (d - a) * ty + n));
+            }
+            data.setPixelColour (x, y, juce::Colour (v[0], v[1], v[2]));
+        }
+    }
+    return out;
 }
 } // namespace ui

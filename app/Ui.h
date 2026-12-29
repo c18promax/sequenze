@@ -268,6 +268,10 @@ private:
 // ---------------------------------------------------------------------------------------------
 // Button with a drawn icon or a short text. Optional toggle state.
 // ---------------------------------------------------------------------------------------------
+// A song's cover as a background: blurred until only its colours are left, as dark as the writing over it needs.
+// Small (the painter stretches it) and slightly grained, so that the dark shades make no steps.
+juce::Image coverLight (const juce::Image& cover, int w, int h, juce::Colour base);
+
 class IconButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
