@@ -1393,8 +1393,11 @@ void MainComponent::timerCallback()
         }
     }
     const auto now = juce::Time::getMillisecondCounter();
-    if (now - lastUndoMs >= 190)
+    // comparing the whole song costs: often while hands are on it, once a second when nobody touches anything
+    const int hands = juce::Desktop::getInstance().getMouseButtonClickCounter() + juce::Desktop::getInstance().getMouseWheelMoveCounter();
+    if (now - lastUndoMs >= (changing || hands != lastHands ? 190u : 1000u))
     {
+        lastHands = hands;
         lastUndoMs = now;
         trackUndo();
     }

@@ -301,6 +301,7 @@ private:
     void updateTaps();
     void askBpm();
     juce::uint32 lastUndoMs = 0, lastSaveMs = 0;
+    int lastHands = 0;
     // undo: snapshots (JSON) of the song; changes made close together (a fader move) are one step
     std::vector<juce::String> undoStack, redoStack;
     juce::String stableJson, liveJson;

@@ -82,6 +82,13 @@ struct Capture
 
 void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
 
+// Play, and wait for the disk (on a slow machine the start is not immediate)
+void playNow (AudioEngine& e)
+{
+    e.play();
+    for (int i = 0; i < 400 && e.isStarting(); ++i) pump (5);
+}
+
 void render (AudioEngine& e, Capture& cap, double seconds)
 {
     const int blocks = (int) (seconds * sr / blockSize);
@@ -304,7 +311,7 @@ int main()
             e.audioDeviceAboutToStart (&device);
             pump (200);
             e.setMasterGainDb (0.0f);
-            e.play();
+            playNow (e);
             Capture c;
             render (e, c, 0.5);
             CHECK_NEAR (meanAbs (c.ch[0], 4000, 20000), 0.3, 0.01);
@@ -350,7 +357,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (700); // let the readers fill their buffers
         e.setMasterGainDb (0.0f);
-        e.play();
+        playNow (e);
 
         Capture c;
         render (e, c, 0.5);
@@ -415,7 +422,7 @@ int main()
         e.setClickChannel (5);      // output 6 only
         e.setClickEnabled (true);
         e.setLtc (7, pbc::LtcRate::Fps25, 0.5f); // output 8
-        e.play();
+        playNow (e);
 
         Capture c;
         render (e, c, 2.2);
@@ -450,7 +457,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (700);
         e.setLtc (7, pbc::LtcRate::Fps25, 0.5f);
-        e.play();
+        playNow (e);
 
         Capture c;
         render (e, c, 2.5);               // now at ~2.5 s: inside bar 2 of section 0 (value 0.1)
@@ -509,7 +516,7 @@ int main()
         e.loadSong (makeSong ({ fileA }, { 0 }), dir);
         e.audioDeviceAboutToStart (&device);
         pump (500);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 0.3);
         e.fadeOutAndStop (1.0);
@@ -542,7 +549,7 @@ int main()
             e.audioDeviceAboutToStart (&device);
             pump (700);
             e.locate ((int64_t) (7.0 * sr)); // 1 s before the 8 s marker change
-            e.play();
+            playNow (e);
             Capture c;
             render (e, c, 2.0);
             CHECK_NEAR (meanAbs (c.ch[0], (size_t) (0.2 * sr), (size_t) (0.9 * sr)), 0.1, 0.002);
@@ -562,7 +569,7 @@ int main()
             CHECK (r.ok);
             e.audioDeviceAboutToStart (&device);
             pump (700);
-            e.play();
+            playNow (e);
             Capture c;
             render (e, c, 2.0);
             double sq = 0.0;
@@ -612,7 +619,7 @@ int main()
 
         e.audioDeviceAboutToStart (&device);
         pump (500);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 1.0);
         auto rms = [&] (int ch) { double q = 0; size_t a = (size_t) (0.3 * sr), b = c.size(); for (size_t i = a; i < b; ++i) q += (double) c.ch[(size_t) ch][i] * c.ch[(size_t) ch][i]; return std::sqrt (q / (double) (b - a)); };
@@ -761,7 +768,7 @@ int main()
         e.setStemMonoOutput (0, 3);
         e.audioDeviceAboutToStart (&device);
         pump (500);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 1.0);
         const auto a = (size_t) (0.3 * sr), b = (size_t) (0.9 * sr);
@@ -795,7 +802,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (600);
         CHECK (e.playBlocks().size() == 4);
-        e.play();
+        playNow (e);
 
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
@@ -837,7 +844,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (600);
         e.toggleBlockLoop (1);           // B in loop, set before starting
-        e.play();
+        playNow (e);
 
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
@@ -885,7 +892,7 @@ int main()
         e.loadSong (song, dir);
         e.audioDeviceAboutToStart (&device);
         pump (600);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -932,7 +939,7 @@ int main()
         e.loadSong (song, dir);
         e.audioDeviceAboutToStart (&device);
         pump (600);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -980,7 +987,7 @@ int main()
         pump (600);
         e.locate ((int64_t) (14.0 * sr));
         pump (100);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -1027,7 +1034,7 @@ int main()
         e.setGuideChannel (3);
         pump (300);
         e.housekeeping();
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -1072,7 +1079,7 @@ int main()
         e.setClickChannel (2);
         e.audioDeviceAboutToStart (&device);
         pump (600);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -1116,7 +1123,7 @@ int main()
         e.toggleLoopCell (1, 0);       // only in the second section (bars 2-3 = 4..8 s)
         e.setLoopOutput (0, 3, 0);     // mono on output 4
         pump (300);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 10.0);
         auto lvl = [&] (double a, double b) { return meanAbs (c.ch[3], (size_t) (a * sr), (size_t) (b * sr)); };
@@ -1166,7 +1173,7 @@ int main()
         e.housekeeping();
         CHECK (e.generatedGuideActive());
         pump (300);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -1204,7 +1211,7 @@ int main()
         e.setClickChannel (2);
         e.setClickLevels (1.0f, 0.7f, 0.0f, 0.0f);
         e.setClickEnabled (true);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 3.0);                                  // bar 1.5
         const double barBefore = e.getSong().tempo.secondsToBar (e.positionSeconds());
@@ -1247,7 +1254,7 @@ int main()
         pump (400);
         const int64_t trigger = (int64_t) (4.0 * sr) + 77; // not on a block boundary on purpose
         eb.armStartWith (&ea, trigger, -1, false);
-        ea.play();
+        playNow (ea);
 
         std::vector<float> outv;
         std::vector<std::vector<float>> bufA (numOut, std::vector<float> ((size_t) blockSize)), bufB = bufA, bufC = bufA;
@@ -1306,7 +1313,7 @@ int main()
         eb.armStartWith (&ea, end, (int) ea.playBlocks().size() - 1, false);
         ea.locate ((int64_t) (4.5 * sr));
         pump (200);
-        ea.play();
+        playNow (ea);
         std::vector<float> outv;
         std::vector<std::vector<float>> bufA (numOut, std::vector<float> ((size_t) blockSize)), bufB = bufA;
         float* pa[numOut]; float* pb[numOut];
@@ -1509,7 +1516,7 @@ int main()
         e.setClickEnabled (true);
         for (int i = 0; i < 200 && ! e.clickMaskReady(); ++i) pump (10);
         CHECK (e.clickMaskReady());
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 7.5);
         auto peak = [&] (double from, double to) { double p = 0; for (size_t i = (size_t) (from * sr); i < (size_t) (to * sr); ++i) p = std::max (p, (double) std::abs (c.ch[5][i])); return p; };
@@ -1520,7 +1527,7 @@ int main()
         // the option off: the app's click everywhere
         e.setClickAuto (false);
         e.stop();
-        e.play();
+        playNow (e);
         Capture c2;
         render (e, c2, 2.0);
         double p2 = 0; for (size_t i = 0; i < c2.size(); ++i) p2 = std::max (p2, (double) std::abs (c2.ch[5][i]));
@@ -1554,7 +1561,7 @@ int main()
             e.setClickChannel (5);
             e.setClickEnabled (round != 2);
             for (int i = 0; i < 200 && ! e.clickMaskReady(); ++i) pump (10);
-            e.play();
+            playNow (e);
             Capture c;
             render (e, c, 11.5);
             auto peak = [&] (int ch, double from, double to) { double p = 0; for (size_t i = (size_t) (from * sr); i < (size_t) (to * sr); ++i) p = std::max (p, (double) std::abs (c.ch[(size_t) ch][i])); return p; };
@@ -1590,7 +1597,7 @@ int main()
         CHECK (! e.isStemMissing (0) && e.isStemMissing (1) && ! e.isStemMissing (2));
         e.audioDeviceAboutToStart (&device);
         e.setClickEnabled (false);
-        e.play();
+        playNow (e);
         Capture cap;
         render (e, cap, 1.0);
         CHECK_NEAR (meanAbs (cap.ch[0], 24000, 40000), 0.25, 0.01);

@@ -277,10 +277,57 @@ int main (int argc, char** argv)
         StallWatch w;
         pump (1500);
         measure ("empty app", 5000, w);
+        auto memory = [] (const char* when)
+        {
+            rusage u {};
+            getrusage (RUSAGE_SELF, &u);
+           #if JUCE_MAC
+            u.ru_maxrss /= 1024;
+           #endif
+            std::printf ("memoria %s: %ld MB\n", when, (long) u.ru_maxrss / 1024);
+        };
+        memory ("app vuota");
 
         if (argc > 3 && juce::String (argv[3]) == "disco") // a slow disk: LD_PRELOAD=libhdd.so ui_bench <folder of folders> <pics> disco
         {
             diskTrial (*mc, stems, w);
+            return 0;
+        }
+        if (argc > 3 && juce::String (argv[3]) == "fluido") // the heaviest song he has: 44 tracks, 30 blocks, playing in each skin
+        {
+            auto files = stems.findChildFiles (juce::File::findFiles, false, "*.wav;*.mp3;*.flac");
+            files.sort();
+            auto song = mc->songFromFiles (files, "Pesante", 120.0, 0.0, "C", pbc::TimeSignature { 4, 4 }, {}, {}, {});
+            song.analysed = true;
+            song.sections.clear();
+            for (int k = 0; k < 30; ++k)
+            {
+                pbc::Section sc; sc.startBar = k * 4; sc.lengthBars = 4;
+                song.sections.push_back (sc);
+                pbc::setSectionPart (song, k, k % 3 == 0 ? pbc::Strofa : k % 3 == 1 ? pbc::Ritornello : pbc::Bridge);
+            }
+            mc->loadSongById (mc->addToLibrary (song));
+            for (int t = 0; t < 3000 && (mc->currentSongId.isEmpty() || (mc->peakBuilder != nullptr && mc->peakBuilder->isThreadRunning())); ++t) pump (100);
+            memory ("44 tracce, onde fatte");
+            for (const auto& s : juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("SKINS", "0,3,4"), ",", ""))
+            {
+                mc->settings.skin = s.getIntValue();
+                mc->setSkin (s.getIntValue());
+                mc->setSize (1440, 900);
+                for (const bool hidden : { false, true })
+                {
+                    mc->setTimelineHidden (hidden);
+                    pump (1000);
+                    const auto n = "skin" + s + (hidden ? " chiusa" : " aperta");
+                    measure (("ferma " + n).toRawUTF8(), 4000, w);
+                    mc->engine.play();
+                    pump (1000);
+                    measure (("suona " + n).toRawUTF8(), 8000, w);
+                    mc->engine.stop();
+                    pump (300);
+                }
+            }
+            memory ("44 tracce, dopo aver suonato");
             return 0;
         }
         if (argc > 3 && juce::String (argv[3]) == "tavole") // pictures of every skin: SKINS=0,1,2
