@@ -31,6 +31,13 @@ void BulkInput::forget()
 int BulkInput::read (void* dest, int bytes)
 {
     bytes = (int) juce::jmin ((juce::int64) bytes, length - pos);
+    if (whole != nullptr)
+    {
+        if (bytes <= 0) return 0;
+        std::memcpy (dest, whole->data + pos, (size_t) bytes);
+        pos += bytes;
+        return bytes;
+    }
     int done = 0;
     while (done < bytes)
     {
@@ -56,6 +63,44 @@ int BulkInput::read (void* dest, int bytes)
 }
 
 // ---------------------------------------------------------------------------------------------
+// WholeFile
+// ---------------------------------------------------------------------------------------------
+std::atomic<juce::int64> WholeFile::kept { 0 };
+
+std::shared_ptr<const WholeFile> WholeFile::get (const juce::File& f, bool onlyIfThere)
+{
+    struct Known { std::weak_ptr<const WholeFile> file; juce::int64 size = 0, stamp = 0; };
+    static std::mutex lock;
+    static std::map<juce::String, Known> table;
+    static const juce::int64 most = juce::jlimit ((juce::int64) 256, (juce::int64) 1536, (juce::int64) juce::SystemStats::getMemorySizeInMegabytes() / 8) << 20;
+    const auto path = f.getFullPathName();
+    const auto size = f.getSize(), stamp = f.getLastModificationTime().toMilliseconds();
+    {
+        const std::lock_guard<std::mutex> l (lock);
+        if (const auto it = table.find (path); it != table.end() && it->second.size == size && it->second.stamp == stamp)
+            if (auto there = it->second.file.lock())
+                return there;
+    }
+    if (onlyIfThere || size <= 0 || size > (64 << 20) || kept.load() + size > most) return {};
+    auto w = std::make_shared<WholeFile>();
+    w->data.malloc ((size_t) size);
+    w->size = size;
+    kept += size;
+    BulkInput in (f, 4 << 20);
+    if (! in.ok()) return {};
+    for (juce::int64 p = 0; p < size;)
+    {
+        const int n = in.read (w->data + p, (int) juce::jmin ((juce::int64) (4 << 20), size - p));
+        if (n <= 0) return {}; // the disk is gone
+        p += n;
+    }
+    const std::lock_guard<std::mutex> l (lock);
+    for (auto it = table.begin(); it != table.end();) it = it->second.file.expired() ? table.erase (it) : std::next (it);
+    table[path] = { w, size, stamp };
+    return w;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Opening
 // ---------------------------------------------------------------------------------------------
 static juce::AudioFormatManager& formats()
@@ -68,6 +113,13 @@ static juce::AudioFormatManager& formats()
 
 static bool isCompressed (const juce::File& f) { return ! f.hasFileExtension ("wav;aif;aiff;bwf;w64;rf64"); }
 
+// macOS reads all of an MP3 (twice) before it says how long it is; JUCE's reader only at the first long jump
+#if JUCE_MAC
+static constexpr bool systemWalks = true;
+#else
+static constexpr bool systemWalks = false;
+#endif
+
 static std::unique_ptr<juce::AudioFormatReader> readerFor (const juce::File& f, int windowBytes, BulkInput** input)
 {
     auto& m = formats();
@@ -75,9 +127,9 @@ static std::unique_ptr<juce::AudioFormatReader> readerFor (const juce::File& f, 
     {
         auto* format = m.getKnownFormat (i);
         if (! format->canHandleFile (f)) continue;
-        // a compressed file may be read from end to end just to know how long it is: in big pieces
-        auto in = std::make_unique<BulkInput> (f, isCompressed (f) ? juce::jmax (windowBytes, 4 << 20) : 65536);
+        auto in = std::make_unique<BulkInput> (f, isCompressed (f) ? 256 * 1024 : 65536); // opening reads here and there
         if (! in->ok()) return {};
+        if (f.hasFileExtension ("mp3;aac")) in->keep (WholeFile::get (f, ! systemWalks));
         auto* raw = in.get();
         if (std::unique_ptr<juce::AudioFormatReader> r { format->createReaderFor (in.release(), true) })
         {
@@ -217,6 +269,7 @@ private:
             l.unlock();
             {
                 const std::lock_guard<std::mutex> f (file->lock);
+                file->input->keep (WholeFile::get (file->source));
                 juce::AudioBuffer<float> one (2, 64);
                 file->reader->read (&one, 0, 64, juce::jmax ((juce::int64) 0, file->reader->lengthInSamples - 4096), true, true);
                 file->seekReady = true;
@@ -397,6 +450,7 @@ void DiskStream::fill()
     juce::AudioBuffer<float> piece (channels, n);
     {
         const std::lock_guard<std::mutex> l (file->lock);
+        if (file->slowSeek && ! file->seekReady && b > (juce::int64) (10.0 * rate)) file->input->keep (WholeFile::get (file->source));
         if (! file->compressed)
             file->input->setWindow (juce::jlimit (65536, 4 << 20, (int) ((double) n * file->reader->sampleRate / rate) * (int) file->reader->numChannels * (int) file->reader->bitsPerSample / 8 + 4096));
         source->setNextReadPosition (b);
