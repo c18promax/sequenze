@@ -1374,6 +1374,8 @@ void MainComponent::timerCallback()
     {
         if (opening != nullptr && opening->done.wait (0))
             loadSongById (juce::String (opening->id));
+        else if (opening != nullptr && opening->waited && juce::Time::getMillisecondCounter() - opening->since > 250) // worth a word
+            if (const auto* ls = library.findSong (opening->id); ls != nullptr) transientStatus = "Apro " + juce::String (ls->song.title) + "...";
         if (queuedSongId.isNotEmpty())
         {
             const auto q = queuedSongId;
@@ -2169,11 +2171,10 @@ void MainComponent::loadSongById (const juce::String& id)
     if (! song.isEmpty())
     {
         if (opening == nullptr || opening->id != id || opening->version != song.activeVersion) opening = openFiles (id, song);
-        if (! opening->done.wait (opening->waited ? 0 : 40))
+        if (! opening->done.wait (opening->waited ? 0 : 12))
         {
             opening->waited = true;
             queuedSongId.clear();
-            if (! deckAudible()) transientStatus = "Apro " + juce::String (song.title) + "...";
             setlistPanel.setCurrent (currentSongId, id);
             wake();
             return; // timerCallback() comes back here
@@ -2189,7 +2190,11 @@ void MainComponent::loadSongById (const juce::String& id)
     }
     syncCurrentSong();
     pendingAnalysis.reset();
-    peakBuilder.reset();
+    if (peakBuilder != nullptr) // it stops when it can: nobody waits for it
+    {
+        peakBuilder->signalThreadShouldExit();
+        disk::letGo (std::shared_ptr<PeakBuilder> (std::move (peakBuilder)));
+    }
 
     if (settings.monoPerTrack) song.spreadOutputs (outputsForTracks());
     const auto result = engine.loadSong (song, lastFolder);

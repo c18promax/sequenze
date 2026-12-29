@@ -1176,6 +1176,7 @@ int main (int argc, char** argv)
                     pump (100);
                     juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("Eliminare \"Holy Forever\"?").withMessage ("I file audio restano.").withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (mc), [] (int) {});
                     pump (200);
+                    for (int t = 0; t < 20 && ! (dynamic_cast<ui::Dialog*> (modal()) != nullptr && static_cast<ui::Dialog*> (modal())->getButton (1)->hasKeyboardFocus (true)); ++t) pump (100); // (the window manager gives the keyboard when it can)
                     check (dynamic_cast<ui::Dialog*> (modal()) != nullptr && static_cast<ui::Dialog*> (modal())->getButton (1)->hasKeyboardFocus (true), "Enter does not delete");
                     if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("elimina.png")); modal()->exitModalState (0); }
                     pump (100);

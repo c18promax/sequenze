@@ -357,6 +357,7 @@ private:
         std::vector<std::shared_ptr<disk::AudioFile>> files;
         juce::WaitableEvent done { true };
         bool waited = false;
+        juce::uint32 since = juce::Time::getMillisecondCounter();
     };
     std::shared_ptr<Opening> openFiles (const juce::String& id, const pbc::Song&);
     std::shared_ptr<Opening> opening, deckOpening; // the song chosen, the one that follows in a transition

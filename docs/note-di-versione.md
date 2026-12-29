@@ -7,4 +7,5 @@ La prima volta il Mac la blocca, perche' non e' registrata presso Apple: Imposta
 - Canzoni su un disco esterno lento: la finestra non si ferma piu' mentre si aprono, le tracce non restano senza suono, i salti arrivano a tempo.
 - La scaletta viene copiata sul computer: parte subito, e suona anche a disco staccato (Impostazioni, Libreria).
 - Pad incluso nell'app in tutte le tonalita'.
-- Mac: una sola app per Apple Silicon e Intel.
+- Sovrapponi e Dissolvenza: la canzone dopo parte anche quando l'ultima parte arriva con un salto.
+- Mac: mentre suona, disegnare la finestra costa circa un terzo di prima. Una sola app per Apple Silicon e Intel.
