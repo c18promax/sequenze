@@ -3,22 +3,41 @@ on:
   push:
     branches: [prova-schermo]
 jobs:
-  prova:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-latest]
-    runs-on: ${{ matrix.os }}
+  disco-mac:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DPBC_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release -DPBC_SELFTEST=ON -DPBC_WITH_WHISPER=OFF
-      - run: cmake --build build --config Release --target PlaybackCustom -j4
+      - run: brew install ffmpeg >/dev/null; pip3 install --break-system-packages numpy; sysctl -n machdep.cpu.brand_string
+      - run: cmake -S . -B build -DPBC_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release -DPBC_BUILD_ENGINE_TEST=ON -DPBC_BUILD_BENCH=ON -DPBC_WITH_WHISPER=OFF
+      - run: cmake --build build --config Release --target pbc_engine_test pbc_ui_bench pbc_tests -j4
       - run: |
-          mkdir prova; cd prova
-          perl -e 'alarm 60; exec @ARGV' "$(ls -d ../build/PlaybackCustom_artefacts/Release/Sequenze.app)/Contents/MacOS/Sequenze" 2>&1 | tee log.txt; ls -la
-          sips -Z 1400 *.png >/dev/null || true
+          python3 tests/make_song.py /tmp/s/wav 300 44100
+          mkdir -p /tmp/s/mp3 /tmp/s/m4a
+          for f in /tmp/s/wav/*.wav; do b=$(basename "$f" .wav); ffmpeg -loglevel error -i "$f" -b:a 320k "/tmp/s/mp3/$b.mp3"; ffmpeg -loglevel error -i "$f" -b:a 256k "/tmp/s/m4a/$b.m4a"; done
+          sudo purge
+          B=$(ls -d build/pbc_ui_bench_artefacts/Release/pbc_ui_bench* | head -1); [ -d "$B" ] && B="$B/Contents/MacOS/pbc_ui_bench"
+          mkdir -p /tmp/p; perl -e 'alarm 420; exec @ARGV' "$B" /tmp/s /tmp/p disco 2>&1 | grep -v ALSA | cut -c1-190
+          SKINS=3 perl -e 'alarm 200; exec @ARGV' "$B" /tmp/s/wav /tmp/p fluido 2>&1 || true
+        timeout-minutes: 14
+      - run: |
+          E=$(find build/pbc_engine_test_artefacts -name pbc_engine_test -type f | head -1); perl -e 'alarm 500; exec @ARGV' "$E" 2>&1 | grep -E "FAIL|disk:|passed|failed"
+        timeout-minutes: 10
+  dmg:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/mac-dmg.sh 0.0.1
+      - run: ls -la *.dmg; mkdir m; hdiutil attach Sequenze-0.0.1-mac.dmg -mountpoint m; file m/Sequenze.app/Contents/MacOS/Sequenze; codesign -v --deep m/Sequenze.app; otool -L m/Sequenze.app/Contents/MacOS/Sequenze | grep -v "/System\|/usr/lib" ; (m/Sequenze.app/Contents/MacOS/Sequenze & P=$!; sleep 15; screencapture -x s.png; kill $P)
       - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: prova-${{ matrix.os }}
-          path: prova
+        with: { name: dmg, path: s.png }
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2
+      - shell: bash
+        run: cmake -S . -B build -DPBC_BUILD_APP=ON -DPBC_BUILD_ENGINE_TEST=ON -DPBC_WITH_WHISPER=OFF
+      - run: cmake --build build --config Release --target pbc_engine_test PlaybackCustom -j4
+      - shell: bash
+        run: E=$(find build/pbc_engine_test_artefacts -name "pbc_engine_test.exe" | head -1); timeout 500 "$E" 2>&1 | grep -E "FAIL|disk:|passed|failed"
+        timeout-minutes: 10
