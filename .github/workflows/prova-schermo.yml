@@ -13,17 +13,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: pip3 install --break-system-packages numpy lameenc | tail -1; echo "$PWD/prova" >> $GITHUB_PATH; sysctl -n machdep.cpu.brand_string
       - run: |
-          O="-DPBC_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release -DPBC_BUILD_ENGINE_TEST=ON -DPBC_BUILD_BENCH=ON -DPBC_WITH_WHISPER=OFF"
-          cmake -S . -B build $O >/dev/null; cmake --build build --config Release --target pbc_ui_bench pbc_engine_test -j4 >/dev/null
-          cmake -S . -B build2 $O -DCMAKE_CXX_FLAGS="-DJUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1" -DCMAKE_OBJCXX_FLAGS="-DJUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1" >/dev/null; cmake --build build2 --config Release --target pbc_ui_bench -j4 > /dev/null
+          cmake -S . -B build -DPBC_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release -DPBC_BUILD_BENCH=ON -DPBC_WITH_WHISPER=OFF -DPBC_SELFTEST=ON >/dev/null; cmake --build build --config Release --target pbc_ui_bench PlaybackCustom -j4 >/dev/null
       - run: |
           python3 tests/make_song.py /tmp/s/wav 150 44100
-          mkdir -p /tmp/s/mp3 /tmp/s/m4a /tmp/p
+          mkdir -p /tmp/s/mp3 /tmp/s/m4a /tmp/p /tmp/prof
           for f in /tmp/s/wav/*.wav; do b=$(basename "$f" .wav); ffmpeg -loglevel error -i "$f" -b:a 320k "/tmp/s/mp3/$b.mp3"; afconvert -f m4af -d aac -b 256000 "$f" "/tmp/s/m4a/$b.m4a"; done
-          A=build/pbc_ui_bench_artefacts/Release/pbc_ui_bench; B=build2/pbc_ui_bench_artefacts/Release/pbc_ui_bench
-          for k in 1 2; do for x in $A $B; do echo "== $x"; SKINS=3 perl -e 'alarm 120; exec @ARGV' $x /tmp/s/wav /tmp/p fluido 2>&1 | grep -E "skin|memoria"; done; done
-          sudo purge
-          perl -e 'alarm 420; exec @ARGV' $A /tmp/s /tmp/p disco 2>&1 | cut -c1-190
-        timeout-minutes: 16
-      - run: perl -e 'alarm 500; exec @ARGV' $(find build/pbc_engine_test_artefacts -name pbc_engine_test -type f | head -1) 2>&1 | tail -30
-        timeout-minutes: 10
+          A=build/pbc_ui_bench_artefacts/Release/pbc_ui_bench
+          SAMPLE=/tmp/prof perl -e 'alarm 200; exec @ARGV' $A /tmp/s /tmp/p scelte 2>&1 | grep -E "scelte|LENTO" ; sleep 4
+          grep -n "loadSongById" -A60 /tmp/prof/scelte-profilo.txt | head -90 | cut -c1-170
+          SKINS=0,3,4 perl -e 'alarm 200; exec @ARGV' $A /tmp/s/wav /tmp/p fluido 2>&1 | grep -E "skin|memoria"
+          mkdir -p app; cd app; perl -e 'alarm 60; exec @ARGV' "$(ls -d ../build/PlaybackCustom_artefacts/Release/Sequenze.app)/Contents/MacOS/Sequenze" 2>&1 | grep PROVA
+          for f in /tmp/p/schermo-skin3-aperta.png /tmp/p/schermo-skin4-chiusa.png 2-riempita.png 3-tutto-schermo.png 6-finestra-di-prima.png; do [ -f $f ] || continue; sips -Z 1300 -s format jpeg -s formatOptions 50 $f --out x.jpg >/dev/null; echo "IMG $(basename $f)"; base64 -b 180 -i x.jpg | sed 's/^/B64 /'; echo "FINE"; done
+        timeout-minutes: 14
