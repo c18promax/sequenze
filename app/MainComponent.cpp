@@ -79,7 +79,7 @@ MainComponent::MainComponent()
     addAndMakeVisible (sectionBar);
     addAndMakeVisible (timeline);
     addAndMakeVisible (mixer);
-    for (auto* b : { &keyButton, &padButton, &padMoreButton, &clickFirstButton, &rewindButton, &playButton, &fadeButton, &editButton, &menuButton,
+    for (auto* b : { &keyButton, &padButton, &padMoreButton, &clickFirstButton, &rewindButton, &playButton, &fadeButton, &editButton, &keyMapButton, &midiMapButton, &menuButton,
                      &followButton, &zoomOutButton, &zoomInButton, &fitButton })
         addAndMakeVisible (b);
     padMoreButton.onClick = [this] { showPadPanel(); };
@@ -89,6 +89,13 @@ MainComponent::MainComponent()
     keyButton.setToggleable (true);
     keyButton.setOnColour (juce::Colour (0xffd4a72c)); // lit when the song is transposed
     keyButton.onClick = [this] { showKeyMenu (currentSongId, keyButton.getScreenBounds()); };
+    keyMapButton.setOnColour (juce::Colour (0xffff8126));
+    midiMapButton.setOnColour (juce::Colour (0xff5b93f5));
+    keyMapButton.setKeepColour (true);
+    midiMapButton.setKeepColour (true);
+    keyMapButton.onClick = [this] { setMapMode (MapMode::Key); };
+    midiMapButton.onClick = [this] { setMapMode (MapMode::Midi); };
+    surface.onMessage = [this] (const juce::MidiMessage& msg) { mapMidi (msg); };
     editButton.setToggleable (true);
     editButton.setOnColour (ui::col::warn);
     followButton.setToggleable (true);
@@ -165,6 +172,8 @@ MainComponent::MainComponent()
     keyButton.setTooltip ("Tonalita' e trasposizione");
     padButton.setTooltip ("Pad acceso / spento");
     padMoreButton.setTooltip ("Suono, tonalita', volume e cutoff del pad");
+    keyMapButton.setTooltip ("Dai un tasto del computer a un comando");
+    midiMapButton.setTooltip ("Dai un controllo MIDI a un comando");
     editButton.setTooltip ("Modifica le parti e la griglia");
     followButton.setTooltip ("La timeline segue la musica");
     fitButton.setTooltip ("Tutta la canzone");
@@ -327,9 +336,9 @@ void MainComponent::resizedBoard()
     boardHeader = { x0, 0, W - x0, headH };
 
     const int by = H - (small ? 34 : 48), d = small ? 52 : 60;
-    for (const auto& [b, x] : { std::pair<ui::IconButton*, int> { &menuButton, 62 }, { &editButton, 127 }, { &padButton, 193 }, { &keyButton, 258 } })
+    for (const auto& [b, x] : { std::pair<ui::IconButton*, int> { &menuButton, 62 }, { &midiMapButton, 127 }, { &keyMapButton, 193 }, { &editButton, 258 }, { &padButton, 324 }, { &keyButton, 389 } })
         b->setBounds (W - x - d / 2, by - d / 2, d, d);
-    if (welcome != nullptr) padButton.setBounds (editButton.getBounds()); // no song: Edit and the key are away
+    if (welcome != nullptr) padButton.setBounds (midiMapButton.getBounds()); // no song: only Pad and Menu
     padMoreButton.setBounds (padButton.getBounds().getCentreX() + (small ? 13 : 12), padButton.getY() - 4, 24, 24);
     padMoreButton.toFront (false);
     const bool hidden = settings.timelineHidden || welcome != nullptr;
@@ -450,6 +459,8 @@ void MainComponent::resized()
         fplace (followButton, 60);
         fx -= 10;
     }
+    fplace (midiMapButton, 50);
+    fplace (keyMapButton, 44);
     timelineButton.setIcon (hidden ? ui::IconButton::Icon::TriRight : ui::IconButton::Icon::TriDown);
 
     setlistPanel.setBounds (r.removeFromLeft (SetlistPanel::preferredWidth));
@@ -1134,6 +1145,7 @@ void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
 
 bool MainComponent::keyPressed (const juce::KeyPress& k)
 {
+    if (mapKey (k)) return true; // first the keys given by hand
     if (onFullScreen != nullptr
         && (k.getKeyCode() == juce::KeyPress::F11Key || (coveringScreen && k == juce::KeyPress::escapeKey)
             || ((k.getKeyCode() == 'F' || k.getKeyCode() == 'f') && k.getModifiers().isCommandDown() && k.getModifiers().isCtrlDown())))
@@ -1165,6 +1177,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
             if (zoomFits (next)) { setZoom (next); saveAppSettings(); }
             return true;
         }
+    }
+    if (k.getModifiers().isCommandDown() && ! k.getModifiers().isShiftDown() && (k.getKeyCode() == 'K' || k.getKeyCode() == 'k' || k.getKeyCode() == 'M' || k.getKeyCode() == 'm'))
+    {
+        setMapMode (k.getKeyCode() == 'K' || k.getKeyCode() == 'k' ? MapMode::Key : MapMode::Midi);
+        return true;
     }
     if (k == juce::KeyPress (',', juce::ModifierKeys::commandModifier, 0))
     {
@@ -1366,6 +1383,8 @@ void MainComponent::timerCallback()
     }
     if (isShowing() && glowImage.isValid() && glowCover != backdropCover()) repaint(); // another song, another light
     updateMidiClock();
+    if (heldKey != 0 && ! juce::KeyPress::isKeyCurrentlyDown (heldKey)) heldKey = 0;
+    if (mapMode != MapMode::Off) refreshMapMode();
     updateTaps();
     updateVoice();
     if (! engine.isPlaying() && ! deckAudible()) sidecars.tick();
@@ -1491,36 +1510,20 @@ void MainComponent::showMenu()
 {
     // short on purpose: what is about this song in its window, what is technical in the settings
     const bool hasSong = currentSongId.isNotEmpty();
-    const auto cmd = juce::ModifierKeys::commandModifier;
-    auto keys = [] (juce::KeyPress k) { return k.getTextDescriptionWithIcons(); };
-    auto item = [] (int id, const juce::String& text, bool enabled, const juce::String& shortcut = {})
-    {
-        juce::PopupMenu::Item i (text);
-        i.itemID = id;
-        i.isEnabled = enabled;
-        i.shortcutKeyDescription = shortcut;
-        return i;
-    };
-    juce::PopupMenu m;
-    m.addItem (item (1, "Nuova canzone dalle tracce...", true));
-    m.addItem (item (2, "Nuova canzone solo click e pad...", true));
-    m.addItem (item (5, "Aggiungi tracce...", canAddTracks()));
+    juce::PopupMenu m; // (the shortcuts are in the Mac's own menus)
+    m.addItem (1, "Nuova canzone dalle tracce...");
+    m.addItem (2, "Nuova canzone solo click e pad...");
+    if (canAddTracks()) m.addItem (5, "Aggiungi tracce...");
     m.addSeparator();
-    m.addItem (item (30, "Annulla", ! undoStack.empty() || changing, keys (juce::KeyPress ('z', cmd, 0))));
-    m.addItem (item (31, "Ripeti", ! redoStack.empty(), keys (juce::KeyPress ('z', cmd | juce::ModifierKeys::shiftModifier, 0))));
-    m.addSeparator();
-    m.addItem (item (3, "Questa canzone...", hasSong));
-    if (hasSong && countMissingFiles (engine.getSong()) > 0)
-        m.addItem (item (51, "Ricollega i file mancanti...", true));
-   #if JUCE_MAC
-    const juce::KeyPress full ('f', cmd | juce::ModifierKeys::ctrlModifier, 0);
-   #else
-    const juce::KeyPress full (juce::KeyPress::F11Key);
-   #endif
-    if (! coveringScreen && isScreenFilled != nullptr)
-        m.addItem (item (53, isScreenFilled() ? "Finestra piccola" : "Finestra grande", true));
-    m.addItem (item (52, coveringScreen ? "Esci da tutto schermo" : "Tutto schermo", onFullScreen != nullptr, keys (full)));
-    m.addItem (item (4, "Impostazioni...", true, keys (juce::KeyPress (',', cmd, 0))));
+    const bool canUndo = ! undoStack.empty() || changing, canRedo = ! redoStack.empty();
+    if (canUndo) m.addItem (30, "Annulla");
+    if (canRedo) m.addItem (31, "Ripeti");
+    if (canUndo || canRedo) m.addSeparator();
+    if (hasSong) m.addItem (3, "Questa canzone...");
+    if (hasSong && countMissingFiles (engine.getSong()) > 0) m.addItem (51, "Ricollega i file mancanti...");
+    if (! coveringScreen && isScreenFilled != nullptr) m.addItem (53, isScreenFilled() ? "Finestra piccola" : "Finestra grande");
+    if (onFullScreen != nullptr) m.addItem (52, coveringScreen ? "Esci da tutto schermo" : "Tutto schermo");
+    m.addItem (4, "Impostazioni...");
 
     juce::Component::SafePointer<MainComponent> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (menuButton), [safe] (int r)
@@ -1704,8 +1707,9 @@ void MainComponent::updateWelcome()
     }
     for (juce::Component* c : { (juce::Component*) &sectionBar, (juce::Component*) &timeline, (juce::Component*) &mixer, (juce::Component*) &timelineButton })
         c->setVisible (! show);
-    for (auto* b : { &editButton, &keyButton })
+    for (auto* b : { &editButton, &keyButton, &keyMapButton, &midiMapButton })
         b->setVisible (! show);
+    refreshMapMode();
     if (show != wasWelcome)
     {
         wasWelcome = show;
@@ -2805,6 +2809,10 @@ void MainComponent::saveAppSettings()
     o->setProperty ("midiClockVirtual", settings.midiClockVirtual);
     o->setProperty ("midiClockOffsetMs", settings.midiClockOffsetMs);
     o->setProperty ("midiClockReceiverBuffer", settings.midiClockReceiverBuffer);
+    o->setProperty ("surfaceId", settings.surfaceId);
+    o->setProperty ("surfaceName", settings.surfaceName);
+    o->setProperty ("pickUp", settings.pickUp);
+    o->setProperty ("controls", controls.toVar());
     o->setProperty ("localCopies", settings.localCopies);
     o->setProperty ("lastBpm", settings.lastBpm);
     o->setProperty ("setlist", setlistPanel.currentSetlistId());
@@ -2867,6 +2875,11 @@ void MainComponent::loadAppSettings()
         if (! (bool) get ("clickBaseChosen", false))
             settings.clickSound = pbc::ClickBase; // the recorded click is the sound to start from (once: then it is your choice)
         setlistPanel.setSort ((int) get ("librarySort", 0));
+        settings.surfaceId = get ("surfaceId", "").toString();
+        settings.surfaceName = get ("surfaceName", "").toString();
+        settings.pickUp = (bool) get ("pickUp", true);
+        controls.fromVar (get ("controls", {}));
+        surface.choose (settings.surfaceId, settings.surfaceName);
         settings.voiceOn = (bool) get ("voiceOn", false);
         settings.voiceMic = get ("voiceMic", "").toString();
         settings.voicePedal = get ("voicePedal", "").toString();
@@ -4369,6 +4382,7 @@ void MainComponent::setSkin (int skin)
     {
         const bool b = ui::board();
         for (auto* x : { &menuButton, &editButton, &padButton, &keyButton }) x->setFontSize (b ? ui::even (14.0f) : 12.0f);
+        for (auto* x : { &keyMapButton, &midiMapButton }) x->setFontSize (b ? ui::even (14.0f) : 10.0f);
         menuButton.setIcon (b ? ui::IconButton::Icon::None : ui::IconButton::Icon::Menu);
         menuButton.setText (b ? "Menu" : "");
         playButton.setMain (true);

@@ -658,7 +658,7 @@ int main (int argc, char** argv)
             for (int k = 0; k < ui::skinCount; ++k)
             {
                 mc->setSkin (k);
-                for (int p = 0; p < 7; ++p)
+                for (int p = 0; p < 8; ++p)
                 {
                     showSettingsWindow (*mc, (SettingsPage) p);
                     pump (300);
@@ -1170,6 +1170,91 @@ int main (int argc, char** argv)
                     check (lib.rootFolder().getChildFile ("Unite").getNumberOfChildFiles (juce::File::findFiles) == 1, "the copy is kept aside");
 
                     {
+                        // Key and MIDI, as in Live
+                        using MM = MainComponent::MapMode;
+                        auto& ctl = mc->controls;
+                        ctl.all.clear();
+                        const auto wasPick = mc->settings.pickUp;
+                        auto cc = [&] (int n, int v, int ch = 1) { mc->mapMidi (juce::MidiMessage::controllerEvent (ch, n, v)); };
+                        auto note = [&] (int n) { mc->mapMidi (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100)); mc->mapMidi (juce::MidiMessage::noteOff (1, n)); };
+                        const juce::KeyPress keyQ ('q', {}, 'q'), keyL ('l', {}, 'l');
+                        mc->keyMapButton.click();
+                        check (mc->mapMode == MM::Key && mc->mapOverlay != nullptr && ! mc->setlistPanel.isVisible(), "Key: the commands light up");
+                        int faders = 0; bool play = false;
+                        for (const auto& t : mc->mapTargets()) { faders += t.fader; play |= t.id == "play" && t.area == mc->playButton.getBounds(); }
+                        check (play && faders == 0, "a key can be given to Play, not to a fader");
+                        check (! mc->mapOverlay->hitTest (mc->keyMapButton.getBounds().getCentreX(), mc->keyMapButton.getBounds().getCentreY()), "the Key button itself stays free");
+                        mc->pickTarget ("t1.mute");
+                        mc->keyPressed (keyQ);
+                        mc->pickTarget ("t2.mute");
+                        mc->keyPressed (keyQ);
+                        mc->pickTarget ("timeline");
+                        mc->keyPressed (keyL); // L repeats a part, until it is given to something else
+                        pump (100);
+                        for (int sk : { 0, 3, 4 }) { mc->setSkin (sk); mc->setSize (1440, 860); pump (300); shot (*mc, pics.getChildFile ("mappa-key-" + juce::String (sk) + ".png")); }
+                        mc->setSize (1100, 600); pump (200);
+                        targets (*mc, "with Key and MIDI, small window");
+                        check (mc->mapOverlay->getBounds() == mc->getLocalBounds(), "the light follows the window");
+                        mc->setSize (1440, 860);
+                        const bool m1 = mc->engine.isStemMuted (0);
+                        mc->pickTarget ({});
+                        mc->keyPressed (keyQ);
+                        check (mc->engine.isStemMuted (0) == m1, "while mapping nothing is done");
+                        mc->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+                        check (mc->mapMode == MM::Off && mc->setlistPanel.isVisible(), "Esc leaves");
+                        const bool m2 = mc->engine.isStemMuted (1), hid = mc->settings.timelineHidden;
+                        mc->keyPressed (keyQ); mc->heldKey = 0;
+                        check (mc->engine.isStemMuted (0) != m1 && mc->engine.isStemMuted (1) != m2, "one key, two commands");
+                        mc->keyPressed (keyQ); mc->heldKey = 0;
+                        mc->keyPressed (keyL); mc->heldKey = 0;
+                        check (mc->settings.timelineHidden != hid, "a key given by hand wins over the usual one");
+                        mc->keyPressed (keyL); mc->heldKey = 0;
+
+                        mc->midiMapButton.click();
+                        mc->pickTarget ("t1.gain"); note (36);
+                        check (ctl.find ("t1.gain", true) == nullptr, "a note does not learn a fader");
+                        cc (7, 100); cc (7, 101);
+                        mc->pickTarget ("t2.solo"); note (36);
+                        mc->pickTarget ("fade"); cc (64, 127);
+                        mc->pickTarget ("master.gain"); cc (8, 3);
+                        mc->pickTarget ("pad.cutoff"); cc (9, 3);
+                        pump (100);
+                        for (int sk : { 0, 3 }) { mc->setSkin (sk); pump (300); shot (*mc, pics.getChildFile ("mappa-midi-" + juce::String (sk) + ".png")); }
+                        mc->midiMapButton.click();
+                        check (mc->mapMode == MM::Off && ctl.find ("t1.gain", true) != nullptr, "the MIDI button again leaves");
+                        mc->settings.pickUp = true;
+                        const float before = mc->engine.stemGainDb (0);
+                        cc (7, 0); cc (7, 10);
+                        check (std::abs (mc->engine.stemGainDb (0) - before) < 0.01f, "a far fader does not make the volume jump");
+                        cc (7, 127); cc (7, 0);
+                        check (mc->engine.stemGainDb (0) < -59.0f, "it takes over when it passes there");
+                        cc (7, 127);
+                        check (std::abs (mc->engine.stemGainDb (0) - 6.0f) < 0.05f, "and holds it");
+                        cc (7, 30, 2);
+                        check (std::abs (mc->engine.stemGainDb (0) - 6.0f) < 0.05f, "another channel is another control");
+                        mc->settings.pickUp = false;
+                        ctl.find ("t1.gain", true)->hi = ui::Fader::dbToPos (0.0f);
+                        cc (7, 127);
+                        check (std::abs (mc->engine.stemGainDb (0)) < 0.05f, "the range is kept");
+                        const bool solo = mc->engine.isStemSolo (1);
+                        note (36);
+                        check (mc->engine.isStemSolo (1) != solo, "a note presses a button, its release does not");
+                        note (36);
+                        const auto saved = ctl.toVar();
+                        ControlMap again;
+                        again.fromVar (juce::JSON::parse (juce::JSON::toString (saved)));
+                        check (again.all.size() == ctl.all.size() && juce::JSON::toString (again.toVar()) == juce::JSON::toString (saved), "the map comes back as it was");
+                        Mapping pedal; pedal.midi = pedal.cc = true;
+                        auto press = [&] (int v, juce::uint32 ms) { return ControlMap::isPress (pedal, juce::MidiMessage::controllerEvent (1, 64, v), ms); };
+                        const bool a1 = press (127, 1000), a2 = press (0, 1100), a3 = press (127, 1200), a4 = press (127, 2000), a5 = press (127, 2050);
+                        check (a1 && ! a2 && a3 && a4 && ! a5, "every kind of pedal: one press, one command");
+                        ctl.all.clear();
+                        mc->settings.pickUp = wasPick;
+                        mc->engine.setStemGainDb (0, before);
+                        mc->mixer.rebuild();
+                        pump (100);
+                    }
+                    {
                         // the pad's arrow: one click opens, the next one closes (also when its press is eaten by the panel)
                         auto up = [&]
                         {
@@ -1178,7 +1263,7 @@ int main (int argc, char** argv)
                             return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { 8.0f, 8.0f }, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &b, &b, now, { 8.0f, 8.0f }, now, 1, false);
                         };
                         mc->padMoreButton.mouseDown (up()); mc->padMoreButton.mouseUp (up());
-                        pump (400);
+                        pump (120); // (JUCE closes it by itself where the window manager is slow to give the focus)
                         check (mc->padCallout != nullptr, "the pad's arrow opens the panel");
                         shot (*mc, pics.getChildFile ("pad-aperto.png"));
                         if (mc->padCallout != nullptr) mc->padCallout->dismiss(); // what the panel does with the press
@@ -1300,7 +1385,7 @@ int main (int argc, char** argv)
                 mc->setSkin (k);
                 mc->engine.requestBlockJump (3);
                 show (*mc, "skin" + juce::String (k));
-                for (int p = 0; p < 7; ++p)
+                for (int p = 0; p < 8; ++p)
                 {
                     showSettingsWindow (*mc, (SettingsPage) p);
                     pump (250);

@@ -30,6 +30,7 @@ Pad in tutte le tonalita', click e voce guida inglese sono dentro l'app. In Impo
   - `AudioEngine`: prende le tracce da `Disk`, le manda alle uscite, salta con dissolvenza, passa da una canzone all'altra al campione.
   - `MainComponent`: la finestra. `SettingsView`: impostazioni e scheda della canzone.
   - `SectionBar`, `TimelineComponent`, `MixerComponent`, `SetlistPanel`: le quattro zone dello schermo.
+  - `Controls`, `MapMode`: tasti e controlli MIDI assegnati a mano (Key e MIDI), la superficie MIDI scelta.
   - `Peaks`: forma d'onda e volume di ogni traccia, calcolati una volta e tenuti in "Onde" nella cartella dell'app.
   - `GuideAnalyzer`: riconosce le parti dalla guida (Whisper, sul computer). `MidiClock`: clock per MainStage e pedaliere.
 - `tests/` - `test_main` (core), `engine_test` (il motore con una scheda finta), `ui_bench` (l'app intera: consumi, schermate, uso).

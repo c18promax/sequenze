@@ -3,6 +3,8 @@
 #include <map>
 #include "AudioEngine.h"
 #include "MidiClock.h"
+#include "Controls.h"
+#include "MapMode.h"
 #include "GuideAnalyzer.h"
 #include "Keys.h"
 #include "SongInfo.h"
@@ -55,6 +57,8 @@ struct AppSettings
     int voiceChannel = 0;
     bool voiceSave = false;             // keep every take in a folder (to teach it, to understand mistakes)
     bool monoPerTrack = true;           // every multitrack: one mono output per track (unless chosen by hand)
+    juce::String surfaceId, surfaceName; // the one MIDI input that commands the app ("" = none)
+    bool pickUp = true;                  // a fader takes over only when it gets where the volume is
     int monoLastOutput = 0;             // up to this output (0 = the card's last): the others stay free, e.g. for MainStage
 };
 
@@ -97,6 +101,29 @@ public:
     MidiClock midiClock;
     void applyMidiClock() { midiClock.setOutputs (settings.midiClockOuts, settings.midiClockVirtual); }
     void updateMidiClock();
+
+    // ---- keys and MIDI controls given by hand (MapMode.cpp) ----
+    enum class MapMode { Off, Key, Midi };
+    struct MapTarget { juce::String id, name; juce::Rectangle<int> area; bool fader; };
+    MapMode mapMode = MapMode::Off;
+    juce::String mapSelected;
+    ControlMap controls;
+    ControlSurface surface;
+    std::unique_ptr<MapPanel> mapPanel;
+    std::unique_ptr<MapOverlay> mapOverlay;
+    int heldKey = 0;
+    void setMapMode (MapMode m);        // the mode that is on already: off
+    void refreshMapMode();
+    void pickTarget (const juce::String& id);
+    void chooseSurface (const juce::String& id, const juce::String& name);
+    std::vector<MapTarget> mapTargets();
+    juce::String mapName (const juce::String& id);
+    bool mapKey (const juce::KeyPress&);
+    void mapMidi (const juce::MidiMessage&);
+    static bool isFaderTarget (const juce::String& id);
+    float faderTarget (const juce::String& id);         // where it is (0-1), -1: not in this song
+    void moveTarget (const juce::String& id, float pos);
+    void pressTarget (const juce::String& id);
     void drawFrame();                  // with the screen's refresh: one area of the window at a time
     bool tickClock();
     int nextArea = 0, frameCount = 0;
@@ -196,6 +223,8 @@ private:
     juce::Rectangle<int> infoArea;           // title: a click opens the song's window
     // ---- pads by key ----
     friend class MenuBar;
+    friend class MapOverlay;
+    friend class MapPanel;
     friend class PadPanel;
     friend class WelcomePanel;
     friend class SettingsView;
@@ -376,6 +405,7 @@ private:
     ui::IconButton playButton { ui::IconButton::Icon::Play };
     ui::IconButton fadeButton { ui::IconButton::Icon::Fade };
     ui::IconButton editButton { ui::IconButton::Icon::None, "Edit" };
+    ui::IconButton keyMapButton { ui::IconButton::Icon::None, "Key" }, midiMapButton { ui::IconButton::Icon::None, "MIDI" };
     ui::IconButton timelineButton { ui::IconButton::Icon::TriDown, "Timeline" };
     void setTimelineHidden (bool hidden);
     ui::IconButton menuButton { ui::IconButton::Icon::Menu };

@@ -291,6 +291,7 @@ public:
         followAccent = (c == col::accent);
         if (onColour != c) { onColour = c; repaint(); }
     }
+    void setKeepColour (bool b) { keepColour = b; } // board: on in its own colour, not the accent
     void setFontSize (float s) { if (fontSize != s) { fontSize = s; repaint(); } }
 
     void setBare (bool b) { bare = b; repaint(); } // text only, no box (tabs, small tools)
@@ -302,6 +303,7 @@ public:
     void enablementChanged() override { repaint(); }
 
     std::function<void()> onClick;
+    void click() { if (toggleable) setOn (! on); if (onClick) onClick(); } // from outside: as if pressed
 
     void paint (juce::Graphics& g) override
     {
@@ -432,7 +434,7 @@ private:
     bool toggleable = false, on = false, down = false, hover = false, bare = false, alignLeft = false;
     bool onPress = false, solidOn = false, mainOne = false, outlined = false, triAfter = false;
     juce::Colour onColour = col::accent;
-    bool followAccent = true;
+    bool followAccent = true, keepColour = false;
     float fontSize = 12.0f;
 };
 

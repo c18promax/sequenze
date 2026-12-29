@@ -4,6 +4,9 @@ La prima volta il Mac la blocca, perche' non e' registrata presso Apple: Imposta
 **Windows** 10 o 11: il file `.zip`. Se appare "PC protetto da Windows": Ulteriori informazioni, **Esegui comunque**.
 
 ### Novita'
+- Key e MIDI, come in Ableton Live: accendi, clicca un comando, premi un tasto o muovi un controllo. Fader compresi, con minimo e massimo.
+- Impostazioni, Controllo: una sola superficie MIDI comanda l'app.
+- Menu piu' stretto, senza scorciatoie.
 - In fondo alla scaletta: numero di brani e tempo totale. I tempi seguono l'arrangiamento scelto.
 - La freccia del pad apre e chiude il pannello, e si gira.
 - Canzoni su un disco esterno lento: la finestra non si ferma piu' mentre si aprono, le tracce non restano senza suono, i salti arrivano a tempo.

@@ -107,7 +107,7 @@ class SettingsView : public juce::Component, private juce::Timer, private juce::
 public:
     SettingsView (MainComponent& o, SettingsPage first) : owner (o)
     {
-        static const char* const names[] = { "Audio", "Click e guida", "Pad", "MIDI e timecode", "Aspetto", "Libreria", "Voce" };
+        static const char* const names[] = { "Audio", "Click e guida", "Pad", "MIDI e timecode", "Controllo", "Aspetto", "Libreria", "Voce" };
         for (int i = 0; i < (int) std::size (names); ++i)
         {
             auto* b = tabs.add (new ui::IconButton (ui::IconButton::Icon::None, names[i]));
@@ -183,6 +183,7 @@ private:
             case SettingsPage::Click:   return std::make_unique<ClickPage> (owner);
             case SettingsPage::Pad:     return std::make_unique<PadPage> (owner);
             case SettingsPage::Midi:    return std::make_unique<MidiPage> (owner);
+            case SettingsPage::Control: return std::make_unique<ControlPage> (owner);
             case SettingsPage::Look:    return std::make_unique<LookPage> (owner);
             case SettingsPage::Library: return std::make_unique<LibraryPage> (owner);
             case SettingsPage::Voice:   return std::make_unique<VoicePage> (owner);
@@ -456,6 +457,76 @@ private:
         juce::OwnedArray<ui::Switch> outs;
         juce::ComboBox receiver, ltc, fps;
         juce::Slider offset;
+    };
+
+    // ---- the MIDI surface that commands the app ----
+    struct ControlPage : public Page
+    {
+        explicit ControlPage (MainComponent& o) : Page (o)
+        {
+            row ("Superficie MIDI", surface);
+            note ("Solo questa comanda Sequenze: le altre tastiere e pedaliere sono ignorate.");
+            surface.onChange = [this]
+            {
+                const int i = surface.getSelectedId() - 2;
+                if (i < 0) owner.chooseSurface ({}, {});
+                else if (i < (int) shown.size() && shown[(size_t) i].identifier != owner.settings.surfaceId) owner.chooseSurface (shown[(size_t) i].identifier, shown[(size_t) i].name);
+            };
+            row ("Aggancio dei fader", pickUp);
+            note ("Il volume si muove solo quando il fader fisico lo raggiunge: niente salti cambiando canzone.");
+            pickUp.setOn (owner.settings.pickUp);
+            pickUp.onChange = [this] (bool on) { owner.settings.pickUp = on; owner.saveAppSettings(); };
+            row ("Assegnazioni", clear);
+            note ("Si danno con i tasti Key e MIDI, in basso accanto a Menu.");
+            clear.setText ("Cancella tutte");
+            clear.onClick = [this]
+            {
+                juce::Component::SafePointer<ControlPage> safe (this);
+                juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("Cancellare tutte le assegnazioni?").withMessage ("Tasti e MIDI.")
+                                                  .withButton ("Elimina").withButton ("Annulla").withAssociatedComponent (this), [safe] (int b)
+                {
+                    if (safe == nullptr || b != 1) return;
+                    safe->owner.controls.all.clear();
+                    safe->owner.saveAppSettings();
+                    safe->owner.refreshMapMode();
+                });
+            };
+            refresh();
+        }
+        void refresh() override
+        {
+            clear.setEnabled (! owner.controls.all.empty());
+            auto now = juce::MidiInput::getAvailableDevices();
+            juce::String key = owner.settings.surfaceId;
+            for (const auto& d : now) key << "|" << d.identifier;
+            if (key == lastKey && surface.getNumItems() > 0) return;
+            lastKey = key;
+            shown.assign (now.begin(), now.end());
+            surface.clear (juce::dontSendNotification);
+            surface.addItem ("Nessuna", 1);
+            int picked = 1;
+            for (size_t i = 0; i < shown.size(); ++i)
+            {
+                surface.addItem (shown[i].name, (int) i + 2);
+                if (shown[i].identifier == owner.settings.surfaceId) picked = (int) i + 2;
+            }
+            if (picked == 1 && owner.settings.surfaceId.isNotEmpty()) // chosen, not plugged in now (or in another socket)
+            {
+                for (size_t i = 0; i < shown.size(); ++i) if (shown[i].name == owner.settings.surfaceName) { picked = (int) i + 2; break; }
+                if (picked == 1)
+                {
+                    shown.push_back ({ owner.settings.surfaceName, owner.settings.surfaceId });
+                    picked = (int) shown.size() + 1;
+                    surface.addItem (owner.settings.surfaceName + "  (scollegata)", picked);
+                }
+            }
+            surface.setSelectedId (picked, juce::dontSendNotification);
+        }
+        juce::ComboBox surface;
+        ui::Switch pickUp;
+        ui::IconButton clear;
+        std::vector<juce::MidiDeviceInfo> shown;
+        juce::String lastKey;
     };
 
     struct LookPage : public Page

@@ -50,6 +50,14 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     float getDb() const { return fader.getDb(); }
+    // commanded from outside (Key / MIDI)
+    void moveTo (float db) { fader.setDb (db, true); }
+    bool hasMute() const { return cfg.hasMute; }
+    bool hasSolo() const { return cfg.hasSolo; }
+    const juce::String& name() const { return cfg.name; }
+    ui::Fader& faderPart() { return fader; }
+    ui::IconButton& mutePart() { return muteButton; }
+    ui::IconButton& soloPart() { return soloButton; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -95,6 +103,19 @@ public:
     void resized() override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void paint (juce::Graphics&) override;
+
+    // every strip with its name for the Key / MIDI map: the tracks by their place ("t1"), the app's own by name
+    struct StripRef { juce::String id, name; MixerStrip* strip; juce::Rectangle<int> within; };
+    std::vector<StripRef> strips() const
+    {
+        std::vector<StripRef> r;
+        const auto view = viewport.getBounds();
+        for (int i = 0; i < stemStrips.size(); ++i) r.push_back ({ "t" + juce::String (i + 1), stemStrips[i]->name(), stemStrips[i], view });
+        for (int i = 0; i < loopStrips.size(); ++i) r.push_back ({ "l" + juce::String (i + 1), loopStrips[i]->name(), loopStrips[i], view });
+        for (const auto& [id, s] : { std::pair<const char*, MixerStrip*> { "click", clickStrip.get() }, { "guide", guideStrip.get() }, { "pad", padStrip.get() }, { "master", masterStrip.get() } })
+            if (s != nullptr) r.push_back ({ id, s->name(), s, getLocalBounds() });
+        return r;
+    }
 
     static constexpr int preferredHeight = 262;
 

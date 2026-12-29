@@ -29,6 +29,9 @@ public:
     void mouseMove (const juce::MouseEvent& e) override { setHover (chipIndexAt (e.x)); }
     void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
 
+    juce::Rectangle<int> blocksArea() const { return juce::Rectangle<int>::leftTopRightBottom (cardW + 12, 0, chipsRight(), getHeight()); }
+    juce::Rectangle<int> blockBounds (int i) const { return juce::Rectangle<float> (chipX (i), 0.0f, (float) chipW, (float) getHeight()).toNearestInt().reduced (0, ui::board() ? 8 : 4); }
+
     static constexpr int preferredHeight = 62;
 
 private:

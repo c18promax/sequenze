@@ -46,7 +46,7 @@ void IconButton::paintBoard (juce::Graphics& g)
     juce::Colour inkNow = bare ? (on ? col::accent : hover ? col::text : col::textDim) : col::text;
     if (lit)
     {
-        auto fill = muted ? col::hot : onColour == col::accent.brighter (0.6f) ? onColour : col::accent; // (brighter: the beat of the click alone)
+        auto fill = muted ? col::hot : keepColour || onColour == col::accent.brighter (0.6f) ? onColour : col::accent; // (brighter: the beat of the click alone)
         if (down) fill = fill.darker (0.12f); else if (hover) fill = fill.brighter (0.15f);
         g.setColour (fill.withMultipliedAlpha (dim));
         g.fillRoundedRectangle (r, rad);
@@ -209,7 +209,7 @@ void LookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool isSe
 {
     if (isSeparator) { w = 50; h = 9; return; }
     h = juce::jlimit (30, 34, standardHeight);
-    w = juce::GlyphArrangement::getStringWidthInt (getPopupMenuFont(), text) + 76;
+    w = juce::GlyphArrangement::getStringWidthInt (getPopupMenuFont(), text) + 58;
 }
 
 void LookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked,

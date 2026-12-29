@@ -25,7 +25,7 @@ private:
         undo, redo, cut, copy, paste, selectAll, edit,
         play, toStart, fade, loopPart, clickFirst, pad, nextSong, previousSong,
         timeline, setlist, library, zoomIn, zoomOut, zoomReset, bold,
-        minimise, fillScreen, fullScreen,
+        keyMap, midiMap, minimise, fillScreen, fullScreen,
         shortcuts, releases, diagnosis,
         lastCommand = diagnosis,
         firstSkin = 100

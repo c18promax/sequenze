@@ -63,7 +63,7 @@ juce::PopupMenu MenuBar::getMenuForIndex (int index, const juce::String&)
     switch (index)
     {
         case 0: add ({ newSong, newEmpty, addTracks, 0, newSetlist, 0, songInfo, relink, 0, showFolder }); break;
-        case 1: add ({ undo, redo, 0, cut, copy, paste, selectAll, 0, edit }); break;
+        case 1: add ({ undo, redo, 0, cut, copy, paste, selectAll, 0, edit, keyMap, midiMap }); break;
         case 2: add ({ play, toStart, fade, loopPart, 0, clickFirst, pad, 0, nextSong, previousSong }); break;
         case 3:
         {
@@ -149,7 +149,9 @@ void MenuBar::getCommandInfo (juce::CommandID id, juce::ApplicationCommandInfo& 
         case zoomReset:    set ("Dimensioni reali"); key ('0', cmd); break;
         case bold:         set ("Testi in grassetto", true, main.settings.boldText); break;
 
-        case minimise:     set ("Contrai", ! main.coveringScreen); key ('m', cmd); break;
+        case minimise:     set ("Contrai", ! main.coveringScreen); break; // (Cmd M is the MIDI map, as in Live)
+        case keyMap:       set ("Mappatura tasti", song, main.mapMode == MainComponent::MapMode::Key); key ('k', cmd); break;
+        case midiMap:      set ("Mappatura MIDI", song, main.mapMode == MainComponent::MapMode::Midi); key ('m', cmd); break;
         case fillScreen:   set (main.isScreenFilled != nullptr && main.isScreenFilled() ? "Finestra piccola" : "Finestra grande", ! main.coveringScreen); break;
         case fullScreen:   set (main.coveringScreen ? "Esci da tutto schermo" : "Tutto schermo"); key ('f', cmd | ctrl); break;
 
@@ -217,6 +219,8 @@ bool MenuBar::perform (const InvocationInfo& info)
         case zoomOut:      zoom (-1); break;
         case zoomReset:    zoom (0); break;
         case bold:         main.setBoldText (! main.settings.boldText); main.saveAppSettings(); break;
+        case keyMap:       main.setMapMode (MainComponent::MapMode::Key); break;
+        case midiMap:      main.setMapMode (MainComponent::MapMode::Midi); break;
         case minimise:     window.setMinimised (true); break;
         case fillScreen:   if (main.onFillScreen) main.onFillScreen(); break;
         case fullScreen:   coverScreen(); break;
@@ -266,7 +270,7 @@ struct ShortcutCard : juce::Component
        #endif
         static const std::vector<Line> l { { "Play / pausa", "Spazio" }, { "Torna all'inizio", PBC_HOME }, { "Apri / chiudi la timeline", "Tab" }, { "Vai a una parte", "1 - 9" }, { "Ripeti questa parte", "L" },
                                            { "Canzone dopo / prima", PBC_PAGE }, { "Comando a voce", "V" }, { "Annulla / ripeti", PBC_CMD "Z / " PBC_CMD "Y" },
-                                           { "Zoom", PBC_CMD "+ / - / 0" }, { "In Edit: batti l'uno", "T" }, { "In Edit: nuova parte", "P" }, { "In Edit: sposta la griglia", "Frecce" } };
+                                           { "Zoom", PBC_CMD "+ / - / 0" }, { "Mappatura tasti / MIDI", PBC_CMD "K / " PBC_CMD "M" }, { "In Edit: batti l'uno", "T" }, { "In Edit: nuova parte", "P" }, { "In Edit: sposta la griglia", "Frecce" } };
         return l;
     }
     ShortcutCard() { setSize (380, (int) lines().size() * row); }
