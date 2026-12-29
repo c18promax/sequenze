@@ -39,6 +39,8 @@ public:
     // opened once opens again without reading its tracks: a song change costs nothing during a service.
     PeakBuilder (juce::StringArray filePaths, Callback onDone, juce::File cacheFolder = {});
     ~PeakBuilder() override;
+    // what is known so far (null: not yet), first all that was already kept, then track by track: set it before starting
+    Callback onProgress;
 
     void run() override;
 
@@ -47,7 +49,7 @@ private:
     juce::File cacheFileFor (const juce::File& audio) const; // the name changes if the file changes
     static bool readCache (const juce::File&, Entry&);
     static void writeCache (const juce::File&, const Entry&);
-    bool analyse (juce::AudioFormatManager&, const juce::File&, Entry&); // false: asked to stop
+    bool analyse (const juce::File&, Entry&); // false: asked to stop
     void trimCache() const;
 
     juce::StringArray files;

@@ -2,27 +2,6 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "Resampler.h"
 
-// Stands in for a file that is not there (a disk left at home): the song plays without that track.
-class SilentReader : public juce::AudioFormatReader
-{
-public:
-    explicit SilentReader (double rate) : juce::AudioFormatReader (nullptr, "silent")
-    {
-        sampleRate = rate;
-        bitsPerSample = 32;
-        usesFloatingPointData = true;
-        numChannels = 1;
-        lengthInSamples = (juce::int64) rate; // not 0: a stream with no length is never "ready", and jumps would wait for it
-    }
-    bool readSamples (int* const* dest, int numDest, int offset, juce::int64, int n) override
-    {
-        for (int ch = 0; ch < numDest; ++ch)
-            if (dest[ch] != nullptr)
-                juce::zeromem (dest[ch] + offset, (size_t) n * sizeof (int));
-        return true;
-    }
-};
-
 // Reads an audio file (any format JUCE can open) and delivers it at the sample rate the device
 // is running at. Positions and lengths are expressed in OUTPUT samples, so the rest of the engine
 // never needs to know the file's own rate. When the rates already match it is a plain pass-through.
@@ -31,6 +10,8 @@ class ResamplingSource : public juce::PositionableAudioSource
 public:
     ResamplingSource (juce::AudioFormatReader* readerToOwn, int channelsWanted)
         : reader (readerToOwn), numCh (channelsWanted), fileRate (readerToOwn->sampleRate) {}
+    ResamplingSource (std::shared_ptr<juce::AudioFormatReader> shared, int channelsWanted) // several positions in one open file
+        : reader (std::move (shared)), numCh (channelsWanted), fileRate (reader->sampleRate) {}
 
     double fileSampleRate() const { return fileRate; }
 
@@ -103,7 +84,7 @@ private:
                                                tmp.getReadPointer (juce::jmin (ch, fileCh - 1)), avail);
     }
 
-    std::unique_ptr<juce::AudioFormatReader> reader;
+    std::shared_ptr<juce::AudioFormatReader> reader;
     int numCh;
     double fileRate;
     double destRate = 0.0;

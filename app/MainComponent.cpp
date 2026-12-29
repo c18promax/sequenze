@@ -108,10 +108,7 @@ MainComponent::MainComponent()
         if (padButton.isOn() && ! engine.hasPad())
         {
             padButton.setOn (false);
-            if (padSounds.empty())
-                choosePad(); // no pad yet: pick one first
-            else
-                showPadPanel(); // e.g. a minor key or an empty song: pick the key
+            showPadPanel(); // e.g. a minor key or an empty song: pick the key
             return;
         }
         engine.setPadPlaying (padButton.isOn());
@@ -259,6 +256,9 @@ MainComponent::MainComponent()
     setlistPanel.onSetlistSwitched = [this] { saveAppSettings(); };
     setlistPanel.onSortChanged = [this] { saveAppSettings(); };
 
+    AudioEngine::cacheFolder = Library::appDataFolder().getChildFile ("Onde");
+    disk::Copies::get().open (Library::appDataFolder().getChildFile ("Copie"));
+    setPadSounds ({}); // the app's own pad is there from the first launch
     library.loadAll();
     sidecars.load();
     loadAppSettings();
@@ -278,6 +278,8 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     vblank.reset();
+    opening.reset();
+    deckOpening.reset();
     voice.reset();
     if (padCallout != nullptr)
         delete padCallout.getComponent(); // the pad panel talks to this component
@@ -1241,8 +1243,10 @@ void MainComponent::togglePlay()
             engine.pause();
         return;
     }
-    if (engine.isPlaying())
+    if (engine.isPlaying() || engine.isStarting())
         engine.pause();
+    else if (opening != nullptr) // the song chosen last is still opening: it starts as soon as it can (again: no)
+        playWhenOpen = ! playWhenOpen;
     else if (engine.isClickFirst())
     {
         if (engine.clickFirstArmed())
@@ -1368,6 +1372,8 @@ void MainComponent::timerCallback()
 
     if (! engine.isPlaying() && ! deckAudible())
     {
+        if (opening != nullptr && opening->done.wait (0))
+            loadSongById (juce::String (opening->id));
         if (queuedSongId.isNotEmpty())
         {
             const auto q = queuedSongId;
@@ -1417,12 +1423,14 @@ void MainComponent::timerCallback()
     {
         lastSaveMs = now;
         logAudioHealth();
+        updateCopies();
         if (! sounding) updateWelcome();
         syncCurrentSong();
         saveAppSettings();
     }
-    setlistPanel.setCurrent (currentSongId, queuedSongId);
-    playButton.setIcon (sounding ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
+    setlistPanel.setCurrent (currentSongId, opening != nullptr ? opening->id : queuedSongId);
+    const bool waiting = engine.isStarting() || (opening != nullptr && playWhenOpen); // Play pressed, the disk is not ready
+    playButton.setIcon (sounding || waiting ? ui::IconButton::Icon::Pause : ui::IconButton::Icon::Play);
     {
         // click first: its button pulses on the beat; Play blinks while it waits for the downbeat
         const bool cf = engine.isClickFirst();
@@ -1430,7 +1438,7 @@ void MainComponent::timerCallback()
         const bool onBeat = cf && ph - std::floor (ph) < 0.2;
         clickFirstButton.setOn (cf);
         clickFirstButton.setOnColour (onBeat ? ui::col::accent.brighter (0.6f) : ui::col::accent);
-        playButton.setOn (sounding || (cf && engine.clickFirstArmed() && onBeat));
+        playButton.setOn (sounding || (waiting && now % 500 < 250) || (cf && engine.clickFirstArmed() && onBeat));
     }
 
     // the header only when it changes (the clock: see drawFrame)
@@ -1455,7 +1463,7 @@ void MainComponent::timerCallback()
     }
 
     // nothing sounds and nothing moves: a slower timer (the click, the band and the screen don't need more)
-    if (sounding || engine.isClickFirst() || engine.isPadPlaying() || transposer != nullptr || analyzer != nullptr || draggingBpm || mixer.moving())
+    if (sounding || opening != nullptr || engine.isStarting() || engine.isClickFirst() || engine.isPadPlaying() || transposer != nullptr || analyzer != nullptr || draggingBpm || mixer.moving())
         lastBusyMs = now;
     if (const bool slow = now - lastBusyMs > 1500; slow != slowTimer)
     {
@@ -1928,13 +1936,11 @@ pbc::Song MainComponent::songFromFiles (const juce::Array<juce::File>& files, co
     song.album = album.trim().toStdString();
     song.cover = songinfo::saveCover (library, cover);
 
-    juce::AudioFormatManager fm;
-    fm.registerBasicFormats();
     for (const auto& f : files)
     {
         song.tracks.push_back (trackFromFile (f));
 
-        if (std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (f) })
+        if (const auto r = disk::openReader (f))
             song.lengthSeconds = juce::jmax (song.lengthSeconds, (double) r->lengthInSamples / r->sampleRate);
     }
     // stems in a sensible order: click and guide first (like the original app)
@@ -2134,16 +2140,44 @@ void MainComponent::loadSongById (const juce::String& id)
     if (id == currentSongId)
     {
         queuedSongId.clear();
+        opening.reset();
         if (wanted != -2 && wanted != engine.getSong().activeVersion && pendingKeyVersion == -2) selectKeyVersion (wanted); // from another setlist
         return;
     }
     if (engine.isPlaying() || (deckAudible() && id != deckSongId))
     {
-        queuedSongId = id; // loads as soon as the current song stops
+        queuedSongId = id; // loads as soon as the current song stops: its files are opened meanwhile, behind what plays
+        if (auto next = ls->song; ! next.isEmpty())
+        {
+            if (wanted != -2) next.activeVersion = wanted;
+            if (opening == nullptr || opening->id != id || opening->version != next.activeVersion) opening = openFiles (id, next);
+        }
+        else opening.reset();
         transientStatus = "Prossima: " + juce::String (ls->song.title) + " (parte quando fermi)";
         setlistPanel.setCurrent (currentSongId, queuedSongId);
         return;
     }
+
+    pbc::Song song = ls->song;
+    song.dropEmptyFirstBar();
+    if (wanted != -2) song.activeVersion = wanted;
+    // The files are opened in the background: on an external disk that takes from half a second to many (asleep).
+    // When it is quick, as for songs kept on this computer, it is done before anyone notices.
+    if (! song.isEmpty())
+    {
+        if (opening == nullptr || opening->id != id || opening->version != song.activeVersion) opening = openFiles (id, song);
+        if (! opening->done.wait (opening->waited ? 0 : 40))
+        {
+            opening->waited = true;
+            queuedSongId.clear();
+            transientStatus = "Apro " + juce::String (song.title) + "...";
+            setlistPanel.setCurrent (currentSongId, id);
+            wake();
+            return; // timerCallback() comes back here
+        }
+    }
+    const auto opened = std::move (opening); // open until the engine has them
+    const bool playNow = std::exchange (playWhenOpen, false);
 
     if (pendingKeyVersion != -2) // chosen while it played: it belongs to that song, not to the next one
     {
@@ -2154,9 +2188,6 @@ void MainComponent::loadSongById (const juce::String& id)
     pendingAnalysis.reset();
     peakBuilder.reset();
 
-    pbc::Song song = ls->song;
-    song.dropEmptyFirstBar();
-    if (wanted != -2) song.activeVersion = wanted;
     if (settings.monoPerTrack) song.spreadOutputs (outputsForTracks());
     const auto result = engine.loadSong (song, lastFolder);
     currentSongId = id;
@@ -2189,6 +2220,64 @@ void MainComponent::loadSongById (const juce::String& id)
 
     if (! song.analysed && ! song.isEmpty())
         startAnalysis (id);
+    if (playNow && result.ok) // Play was pressed while it was opening
+        engine.play();
+}
+
+std::shared_ptr<MainComponent::Opening> MainComponent::openFiles (const juce::String& id, const pbc::Song& song)
+{
+    auto o = std::make_shared<Opening>();
+    o->id = id;
+    o->version = song.activeVersion;
+    std::vector<juce::File> list;
+    for (size_t i = 0; i < song.tracks.size(); ++i)
+        if (song.tracks[i].active)
+            list.push_back (resolveSongPath (song.fileForTrack (i)));
+    // (if nobody wants it any more, the job lets go at the next file)
+    filePool.addJob ([list, w = std::weak_ptr<Opening> (o)]
+    {
+        for (const auto& f : list)
+        {
+            const auto keep = w.lock();
+            if (keep == nullptr) return;
+            disk::giveWay ([&] { return keep.use_count() == 1; });
+            keep->files.push_back (disk::AudioFile::open (f));
+        }
+        if (const auto keep = w.lock()) keep->done.signal();
+    });
+    return o;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The songs of the setlist, kept on this computer too
+// ---------------------------------------------------------------------------------------------
+void MainComponent::updateCopies()
+{
+    auto& copies = disk::Copies::get();
+    copies.setHeld (engine.isPlaying() || deckAudible() || engine.isClickFirst() || opening != nullptr);
+    if (engine.isPlaying() || deckAudible()) return;
+    std::vector<juce::File> list;
+    if (settings.localCopies)
+    {
+        auto add = [&] (const juce::File& f) { if (f != juce::File() && disk::isExternal (f) && std::find (list.begin(), list.end(), f) == list.end()) list.push_back (f); };
+        auto addSong = [&] (const juce::String& id, const juce::String& code)
+        {
+            const auto* ls = library.findSong (id);
+            if (ls == nullptr) return;
+            auto song = ls->song; // the key this setlist asks for
+            if (code.isNotEmpty())
+                if (const int v = pbc::versionForCode (song, code.toStdString()); v != -2) song.activeVersion = v;
+            for (size_t i = 0; i < song.tracks.size(); ++i)
+                if (song.tracks[i].active) add (resolveSongPath (song.fileForTrack (i)));
+            for (const auto& lane : song.loopLanes) add (resolveSongPath (lane.file));
+            juce::File pad;
+            int pitch = -1;
+            if (resolveSongPad (song, pad, pitch) == PadPick::File) add (pad);
+        };
+        if (const auto* sl = library.findSetlist (setlistPanel.currentSetlistId()))
+            for (const auto& id : sl->songIds) addSong (id, sl->keyOf (id));
+    }
+    copies.want (list);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2518,8 +2607,8 @@ void MainComponent::startAnalysis (const juce::String& songId, bool force)
     {
         const auto role = (pbc::TrackRole) song.tracks[i].role;
         const juce::File f (juce::String (song.tracks[i].file)); // the original key
-        if (role == pbc::TrackRole::Click && ! click.existsAsFile()) click = f;
-        if (role == pbc::TrackRole::Guide && ! guide.existsAsFile()) guide = f;
+        if (role == pbc::TrackRole::Click && ! disk::Copies::get().available (click)) click = f;
+        if (role == pbc::TrackRole::Guide && ! disk::Copies::get().available (guide)) guide = f;
     }
 
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -2708,6 +2797,7 @@ void MainComponent::saveAppSettings()
     o->setProperty ("midiClockVirtual", settings.midiClockVirtual);
     o->setProperty ("midiClockOffsetMs", settings.midiClockOffsetMs);
     o->setProperty ("midiClockReceiverBuffer", settings.midiClockReceiverBuffer);
+    o->setProperty ("localCopies", settings.localCopies);
     o->setProperty ("lastBpm", settings.lastBpm);
     o->setProperty ("setlist", setlistPanel.currentSetlistId());
     o->setProperty ("song", currentSongId);
@@ -2780,6 +2870,7 @@ void MainComponent::loadAppSettings()
         settings.midiClockOuts.removeEmptyStrings();
         settings.midiClockVirtual = (bool) get ("midiClockVirtual", settings.midiClockVirtual);
         settings.midiClockOffsetMs = (int) get ("midiClockOffsetMs", settings.midiClockOffsetMs);
+        settings.localCopies = (bool) get ("localCopies", true);
         settings.midiClockReceiverBuffer = (int) get ("midiClockReceiverBuffer", settings.midiClockReceiverBuffer);
         applyClickLevels();
         engine.setGuideChannel (settings.guideChannel);
@@ -2860,18 +2951,22 @@ void MainComponent::startPeaks (const pbc::Song& song)
     const int serial = songSerial;
 
     juce::Component::SafePointer<MainComponent> safe (this);
-    peakBuilder = std::make_unique<PeakBuilder> (paths, [safe, trackIndexes, serial] (StemPeaks data, std::vector<StemLoudness> loud)
+    auto show = [safe, trackIndexes, serial] (StemPeaks data, std::vector<StemLoudness> loud)
     {
         juce::MessageManager::callAsync ([safe, data = std::move (data), loud = std::move (loud), trackIndexes, serial]() mutable
         {
             if (safe == nullptr || safe->songSerial != serial)
                 return;
             for (size_t k = 0; k < loud.size() && k < trackIndexes.size(); ++k)
-                safe->engine.setTrackLoudness (trackIndexes[k], loud[k].lufs, loud[k].truePeak);
+                if (data[k] != nullptr)
+                    safe->engine.setTrackLoudness (trackIndexes[k], loud[k].lufs, loud[k].truePeak);
             safe->mixer.refreshLabels();
-            safe->timeline.setStemPeaks (std::move (data));
+            safe->timeline.updateStemPeaks (std::move (data));
         });
-    }, Library::appDataFolder().getChildFile ("Onde"));
+    };
+    peakBuilder = std::make_unique<PeakBuilder> (paths, [show] (StemPeaks d, std::vector<StemLoudness> l) { show (std::move (d), std::move (l)); },
+                                                 AudioEngine::cacheFolder);
+    peakBuilder->onProgress = [show] (StemPeaks d, std::vector<StemLoudness> l) { show (std::move (d), std::move (l)); };
     peakBuilder->startThread (juce::Thread::Priority::low);
 }
 
@@ -2949,12 +3044,18 @@ void MainComponent::updateTransitions()
             if (! linked || deckFailedFor == currentSongId + ">" + nextId)
                 break;
             // load the next song on the second engine, now that this one is in place
-            auto deck = std::make_unique<AudioEngine> (deviceManager);
-            deck->copySettingsFrom (engine);
             auto ns = library.findSong (nextId)->song;
             if (const auto* sl = library.findSetlist (setlistPanel.currentSetlistId()); sl != nullptr && sl->keyOf (nextId).isNotEmpty())
                 if (const int v = pbc::versionForCode (ns, sl->keyOf (nextId).toStdString()); v != -2) ns.activeVersion = v;
             if (settings.monoPerTrack) ns.spreadOutputs (outputsForTracks());
+            if (! ns.isEmpty())
+            {
+                if (deckOpening == nullptr || deckOpening->id != nextId || deckOpening->version != ns.activeVersion) deckOpening = openFiles (nextId, ns);
+                if (! deckOpening->done.wait (0)) break; // in a moment
+            }
+            const auto opened = std::move (deckOpening);
+            auto deck = std::make_unique<AudioEngine> (deviceManager);
+            deck->copySettingsFrom (engine);
             const auto r = deck->loadSong (ns, lastFolder);
             if (! r.ok)
             {
@@ -3138,8 +3239,6 @@ void MainComponent::addTracks (const juce::Array<juce::File>& files)
     if (transposer != nullptr && transposeSongId == currentSongId) { transientStatus = "Aspetta che la tonalita' sia pronta"; return; }
     const auto before = engine.getSong();
     auto song = before;
-    juce::AudioFormatManager fm;
-    fm.registerBasicFormats();
     auto hasRole = [&before] (int role) { return std::any_of (before.tracks.begin(), before.tracks.end(), [role] (const pbc::Track& t) { return t.active && t.role == role; }); };
     int added = 0, there = 0, unreadable = 0;
     bool second = false, tuned = false, otherLength = false;
@@ -3147,7 +3246,7 @@ void MainComponent::addTracks (const juce::Array<juce::File>& files)
     {
         auto t = trackFromFile (f);
         if (std::any_of (song.tracks.begin(), song.tracks.end(), [&t] (const pbc::Track& x) { return x.file == t.file; })) { ++there; continue; }
-        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+        const auto r = disk::openReader (f);
         if (r == nullptr || r->lengthInSamples <= 0) { ++unreadable; continue; }
         const double seconds = (double) r->lengthInSamples / r->sampleRate;
         otherLength |= std::abs (seconds - before.lengthSeconds) > 1.0;
@@ -3543,13 +3642,11 @@ static bool isAudioFile (const juce::File& f)
     return f.hasFileExtension ("wav;mp3;aif;aiff;flac;m4a;ogg");
 }
 
-void MainComponent::scanPadFolder()
+// One folder per key, the same numbered sounds in each. (Any thread.)
+static MainComponent::PadSounds readPadFolder (const juce::File& root)
 {
-    padSounds.clear();
-    const juce::File root (settings.padFolder);
-    if (settings.padFolder.isEmpty() || ! root.isDirectory())
-        return;
-
+    MainComponent::PadSounds found;
+    if (! root.isDirectory()) return found;
     for (const auto& dir : root.findChildFiles (juce::File::findDirectories, false))
     {
         bool minor = false;
@@ -3561,17 +3658,77 @@ void MainComponent::scanPadFolder()
             if (! isAudioFile (f))
                 continue;
             const int n = pbc::padSoundNumber (f.getFileName().toStdString());
-            if (n <= 0)
+            if (n <= 0 || n == MainComponent::basePadSound)
                 continue;
-            auto& ps = padSounds[n];
+            auto& ps = found[n];
             if (ps.files[(size_t) pitch] == juce::File())
                 ps.files[(size_t) pitch] = f;
             if (ps.label.isEmpty())
                 ps.label = juce::String (pbc::padSoundLabel (f.getFileName().toStdString()));
         }
     }
-    if (! padSounds.empty() && padSounds.count (settings.padDefault) == 0)
-        settings.padDefault = padSounds.begin()->first;
+    return found;
+}
+
+static juce::File padListFile() { return Library::appDataFolder().getChildFile ("pad.json"); }
+
+// The folder may be on a disk that is asleep, or not here: what was found last time is used at once, then it is looked at again
+// in the background.
+void MainComponent::scanPadFolder()
+{
+    PadSounds known;
+    if (const auto v = juce::JSON::parse (padListFile()); v["folder"].toString() == settings.padFolder && settings.padFolder.isNotEmpty())
+        if (const auto* list = v["sounds"].getArray())
+            for (const auto& x : *list)
+            {
+                auto& ps = known[(int) x["number"]];
+                ps.label = x["label"].toString();
+                for (int k = 0; k < 12; ++k)
+                    if (const auto path = x["files"][k].toString(); path.isNotEmpty()) ps.files[(size_t) k] = juce::File (path);
+            }
+    setPadSounds (std::move (known));
+    if (settings.padFolder.isEmpty()) return;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    filePool.addJob ([safe, path = settings.padFolder]
+    {
+        auto found = readPadFolder (juce::File (path));
+        if (found.empty()) return; // not here now: what is known stays
+        juce::MessageManager::callAsync ([safe, path, found = std::move (found)]() mutable
+        {
+            if (safe == nullptr || safe->settings.padFolder != path) return;
+            safe->keepPadSounds (found);
+            safe->setPadSounds (std::move (found));
+            safe->applySongPad();
+        });
+    });
+}
+
+void MainComponent::keepPadSounds (const PadSounds& sounds) const
+{
+    juce::Array<juce::var> list;
+    for (const auto& [n, ps] : sounds)
+    {
+        auto* x = new juce::DynamicObject();
+        x->setProperty ("number", n);
+        x->setProperty ("label", ps.label);
+        juce::Array<juce::var> files;
+        for (const auto& f : ps.files) files.add (f.getFullPathName());
+        x->setProperty ("files", files);
+        list.add (juce::var (x));
+    }
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("folder", settings.padFolder);
+    o->setProperty ("sounds", list);
+    const auto text = juce::JSON::toString (juce::var (o), false);
+    if (padListFile().loadFileAsString() != text) padListFile().replaceWithText (text);
+}
+
+void MainComponent::setPadSounds (PadSounds sounds)
+{
+    padSounds = std::move (sounds);
+    auto& own = padSounds[basePadSound]; // always there, also without a folder
+    own.label = "Sequenze";
+    for (int k = 0; k < 12; ++k) own.files[(size_t) k] = AudioEngine::basePad (k);
 }
 
 juce::String MainComponent::padSoundName (int sound) const
@@ -3579,7 +3736,7 @@ juce::String MainComponent::padSoundName (int sound) const
     const auto it = padSounds.find (sound);
     if (it == padSounds.end())
         return {};
-    return juce::String (sound).paddedLeft ('0', 2) + "  " + it->second.label;
+    return sound == basePadSound ? it->second.label : juce::String (sound).paddedLeft ('0', 2) + "  " + it->second.label;
 }
 
 void MainComponent::choosePadFolder()
@@ -3592,17 +3749,17 @@ void MainComponent::choosePadFolder()
         const auto folder = fc.getResult();
         if (! folder.isDirectory())
             return;
-        const auto previous = settings.padFolder;
-        settings.padFolder = folder.getFullPathName();
-        scanPadFolder();
-        if (padSounds.empty())
+        auto found = readPadFolder (folder);
+        if (found.empty())
         {
-            settings.padFolder = previous;
-            scanPadFolder();
             transientStatus = "Nessun pad trovato: servono cartelle C, C#, D... con file numerati (01, 02...)";
             return;
         }
-        transientStatus = "Pad: " + juce::String ((int) padSounds.size()) + " suoni in 12 tonalita'";
+        settings.padFolder = folder.getFullPathName();
+        if (found.count (settings.padDefault) == 0) settings.padDefault = found.begin()->first;
+        transientStatus = "Pad: " + juce::String ((int) found.size()) + " suoni in 12 tonalita'";
+        keepPadSounds (found);
+        setPadSounds (std::move (found));
         saveAppSettings();
         applySongPad();
     });
@@ -3614,11 +3771,9 @@ MainComponent::PadPick MainComponent::resolveSongPad (const pbc::Song& song, juc
     if (! song.padFile.empty())
     {
         file = juce::File (juce::String (song.padFile));
-        if (file.existsAsFile())
+        if (disk::Copies::get().available (file))
             return PadPick::File;
     }
-    if (padSounds.empty())
-        return song.padSound < 0 ? PadPick::None : PadPick::Keep; // no folder: the pad loaded by hand stays
     if (song.padSound < 0)
         return PadPick::None;
 
@@ -3642,7 +3797,7 @@ MainComponent::PadPick MainComponent::resolveSongPad (const pbc::Song& song, juc
     if (it == padSounds.end())
         it = padSounds.begin();
     file = it->second.files[(size_t) pitch];
-    return file.existsAsFile() ? PadPick::File : PadPick::None;
+    return file != juce::File() ? PadPick::File : PadPick::None; // (as found in the folder: the disk is not asked here)
 }
 
 void MainComponent::applySongPad()
@@ -3971,7 +4126,7 @@ int MainComponent::countMissingFiles (const pbc::Song& song) const
     auto copy = song;
     copy.relinkFiles ([&] (const std::string& path)
     {
-        if (! resolveSongPath (path).existsAsFile())
+        if (! disk::Copies::get().available (resolveSongPath (path)))
             ++missing;
         return std::string();
     });

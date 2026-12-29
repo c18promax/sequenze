@@ -36,6 +36,7 @@ struct AppSettings
     juce::StringArray midiClockOuts; // MIDI outputs that get the clock (identifiers)
     bool midiClockVirtual = false;   // Mac: the virtual port "Sequenze" (MainStage...)
     int midiClockOffsetMs = 0;       // manual correction of the MIDI clock (+ later, - earlier)
+    bool localCopies = true;  // the songs of the setlist that live on another disk are kept on this computer too
     int midiClockReceiverBuffer = 128; // the buffer of the app that follows the clock (MainStage)
     double lastBpm = 100.0;
     double lastFirstBar = 0.0;
@@ -199,8 +200,14 @@ private:
     friend class WelcomePanel;
     friend class SettingsView;
     friend class SongView;
-    struct PadSound { juce::String label; std::array<juce::File, 12> files; };
-    std::map<int, PadSound> padSounds;    // sound number -> label and one file per key (C = 0)
+public:
+    struct PadSound { juce::String label; std::array<juce::File, 12> files; bool operator== (const PadSound& o) const { return label == o.label && files == o.files; } };
+    using PadSounds = std::map<int, PadSound>;
+    static constexpr int basePadSound = 90; // the pad that comes with the app
+private:
+    PadSounds padSounds;                  // sound number -> label and one file per key (C = 0)
+    void setPadSounds (PadSounds);
+    void keepPadSounds (const PadSounds&) const;
     void scanPadFolder();
     void choosePadFolder();
     enum class PadPick { Keep, None, File };
@@ -340,6 +347,20 @@ private:
     void chooseGuideKit();
     bool lastGuideStrip = false;
     void showClickOptions (juce::Component& target);
+    // The files of a song being opened in the background (see loadSongById)
+    struct Opening
+    {
+        juce::String id;
+        int version = -1;
+        std::vector<std::shared_ptr<disk::AudioFile>> files;
+        juce::WaitableEvent done { true };
+        bool waited = false;
+    };
+    std::shared_ptr<Opening> openFiles (const juce::String& id, const pbc::Song&);
+    std::shared_ptr<Opening> opening, deckOpening; // the song chosen, the one that follows in a transition
+    bool playWhenOpen = false;
+    juce::ThreadPool filePool { juce::ThreadPoolOptions{}.withThreadName ("Sequenze files").withNumberOfThreads (2) };
+    void updateCopies();
     int songSerial = 0;
     void finishTranspose (bool ok, const juce::String& message, const juce::StringArray& outputs,
                           int serial, int semitones, const juce::File& folder);

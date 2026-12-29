@@ -21,6 +21,7 @@
 #include "MenuBar.h"
 #include "MainComponent.cpp"
 #undef private
+#include <dlfcn.h>
 #include <sys/resource.h>
 #include <time.h>
 
@@ -64,6 +65,7 @@ public:
     int getInputLatencyInSamples() override { return 0; }
 
     static inline std::atomic<double> worstBlockMs { 0.0 }, audioCpuMs { 0.0 };
+    static inline std::atomic<int> watch { 0 }, gaps { 0 }; // outputs 3..watch: a block of nothing is a gap
 
 private:
     void run() override
@@ -75,6 +77,8 @@ private:
             const double t0 = threadCpuMs();
             cb->audioDeviceIOCallbackWithContext (nullptr, 0, out.getArrayOfWritePointers(), 20, 512, {});
             const double ms = threadCpuMs() - t0;
+            for (int ch = 2; ch < watch.load(); ++ch)
+                if (juce::approximatelyEqual (out.getMagnitude (ch, 0, 512), 0.0f)) ++gaps;
             if (ms > worstBlockMs.load()) worstBlockMs = ms;
             audioCpuMs = audioCpuMs.load() + ms;
             next += 512.0 * 1000.0 / 48000.0;
@@ -159,6 +163,94 @@ void shot (juce::Component& c, const juce::File& f)
     juce::PNGImageFormat().writeImageToStream (img, o);
 }
 
+// Songs on a (pretend) spinning disk: how long the window is stuck, how soon it plays, what goes missing
+void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
+{
+    auto drop = (void (*)()) dlsym (RTLD_DEFAULT, "hdd_drop");
+    auto stats = (void (*) (double*, long*, long*, double*, long*)) dlsym (RTLD_DEFAULT, "hdd_stats");
+    auto report = [&] (const char* what, double extra)
+    {
+        double ui = 0, mb = 0; long calls = 0, seeks = 0, opens = 0;
+        if (stats != nullptr) stats (&ui, &calls, &seeks, &mb, &opens);
+        std::printf ("   %-34s %7.0f ms | finestra ferma al massimo %5.0f ms | la finestra ha aspettato il disco %5.0f ms | salti %5ld, letti %5.0f MB, aperture %ld\n", what, extra, w.take(), ui, seeks, mb, opens);
+        std::fflush (stdout);
+    };
+    auto dirs = root.findChildFiles (juce::File::findDirectories, false);
+    dirs.sort();
+    mc.engine.setLeveller (false, -18.0f, -1.0f);
+    juce::StringArray ids;
+    for (const auto& d : dirs)
+    {
+        auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav;*.mp3");
+        files.sort();
+        auto song = mc.songFromFiles (files, d.getFileName(), 120.0, 0.0, "C", pbc::TimeSignature { 4, 4 }, {}, {}, {});
+        song.analysed = true;
+        song.sections.clear();
+        for (int k = 0; k < 30; ++k)
+        {
+            pbc::Section sc; sc.startBar = k * 4; sc.lengthBars = 4;
+            song.sections.push_back (sc);
+            pbc::setSectionPart (song, k, k % 3 == 0 ? pbc::Strofa : k % 3 == 1 ? pbc::Ritornello : pbc::Bridge);
+        }
+        song.syncArrangements();
+        song.newArrangementFromCurrent ("prova"); // 26 blocks, none after its neighbour
+        auto& bl = song.arrangements.back().blocks;
+        const auto copy = bl;
+        bl.clear();
+        for (int k = 0; k < 26; ++k) bl.push_back (copy[(size_t) ((k * 7) % 30)]);
+        song.activeArrangement = 0;
+        ids.add (mc.addToLibrary (song));
+    }
+    for (int pass = 0; pass < 2; ++pass) // the first time (waves to make), then again with a cold disk
+        for (int s = 0; s < ids.size(); ++s)
+        {
+            if (drop != nullptr) drop();
+            pump (300);
+            w.take();
+            std::printf ("%s, %s\n", dirs[s].getFileName().toRawUTF8(), pass == 0 ? "prima volta" : "disco freddo");
+            double t0 = juce::Time::getMillisecondCounterHiRes();
+            mc.loadSongById (ids[s]);
+            while (mc.currentSongId != ids[s] && juce::Time::getMillisecondCounterHiRes() - t0 < 60000.0) pump (5);
+            const double chosen = juce::Time::getMillisecondCounterHiRes() - t0;
+            pump (20);
+            report ("scelta della canzone", chosen);
+            t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto from = mc.engine.positionNow();
+            mc.togglePlay();
+            while (mc.engine.positionNow() <= from && juce::Time::getMillisecondCounterHiRes() - t0 < 60000.0) pump (5);
+            const double sound = juce::Time::getMillisecondCounterHiRes() - t0;
+            pump (20);
+            report ("da Play al suono", sound);
+            BenchDevice::gaps = 0;
+            BenchDevice::watch = juce::jmin (16, mc.engine.numStems());
+            pump (6000);
+            const int early = BenchDevice::gaps.load();
+            report ("suona 6 s", 0);
+            double worst = 0.0; // parts chosen by hand: when does the jump happen, against the next bar line
+            for (int j = 0; j < 4; ++j)
+            {
+                const int target = (mc.engine.currentBlock() + 5 + j) % 26;
+                const double bar = mc.engine.getSong().tempo.secondsToBar (mc.engine.positionSeconds());
+                const double wait = (std::ceil (bar + 1.0e-6) - bar) * 2000.0;
+                const double r0 = juce::Time::getMillisecondCounterHiRes();
+                mc.engine.requestBlockJump (target);
+                while ((mc.engine.currentBlock() != target || mc.engine.pendingJumpBlock() >= 0) && juce::Time::getMillisecondCounterHiRes() - r0 < 8000.0) pump (5);
+                worst = juce::jmax (worst, juce::Time::getMillisecondCounterHiRes() - r0 - wait);
+                pump (700);
+            }
+            report ("salti: ritardo oltre la battuta", worst);
+            pump (4000);
+            BenchDevice::watch = 0;
+            std::printf ("   buchi nell'audio: %d nei primi 6 s, %d in tutto (blocchi vuoti x traccia)\n", early, BenchDevice::gaps.load());
+            mc.engine.stop();
+            pump (100);
+            w.take();
+            t0 = juce::Time::getMillisecondCounterHiRes();
+            for (int t = 0; t < 2400 && mc.peakBuilder != nullptr && mc.peakBuilder->isThreadRunning(); ++t) pump (25);
+            report ("onde pronte dopo lo stop", juce::Time::getMillisecondCounterHiRes() - t0);
+        }
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -186,6 +278,11 @@ int main (int argc, char** argv)
         pump (1500);
         measure ("empty app", 5000, w);
 
+        if (argc > 3 && juce::String (argv[3]) == "disco") // a slow disk: LD_PRELOAD=libhdd.so ui_bench <folder of folders> <pics> disco
+        {
+            diskTrial (*mc, stems, w);
+            return 0;
+        }
         if (argc > 3 && juce::String (argv[3]) == "tavole") // pictures of every skin: SKINS=0,1,2
         {
             for (int k = 0; k < ui::skinCount; ++k)

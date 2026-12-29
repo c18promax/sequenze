@@ -1,4 +1,5 @@
 #include "GuideAnalyzer.h"
+#include "Disk.h"
 #include "Library.h"
 #include "Resampler.h"
 
@@ -11,9 +12,7 @@ namespace
 // whole file as mono at its own rate
 bool readMono (const juce::File& f, std::vector<float>& out, double& rate)
 {
-    juce::AudioFormatManager fm;
-    fm.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+    auto r = disk::openReader (f, 2 << 20);
     if (r == nullptr || r->lengthInSamples <= 0)
         return false;
     rate = r->sampleRate;
@@ -67,7 +66,7 @@ void GuideAnalyzer::run()
     r.songId = id;
 
     // ---- 1. grid from the click ----
-    if (click.existsAsFile())
+    if (disk::Copies::get().available (click))
     {
         setStage ("Griglia dal click");
         std::vector<float> mono;
@@ -88,7 +87,7 @@ void GuideAnalyzer::run()
     if (threadShouldExit()) return;
 
     // ---- 2. structure from the guide ----
-    if (! guide.existsAsFile())
+    if (! disk::Copies::get().available (guide))
         r.note << (r.note.isEmpty() ? "" : ", ") << "nessuna traccia guida";
     else if (! speechRecognitionAvailable())
         r.note << (r.note.isEmpty() ? "" : ", ") << "riconoscimento vocale non incluso in questa build";

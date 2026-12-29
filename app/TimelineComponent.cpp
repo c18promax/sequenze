@@ -45,6 +45,12 @@ void TimelineComponent::setStemPeaks (StemPeaks p)
     zoomToFit();
 }
 
+void TimelineComponent::updateStemPeaks (StemPeaks p) // some more are ready: the view stays
+{
+    peaks = std::move (p);
+    repaint();
+}
+
 void TimelineComponent::songChanged()
 {
     selected = -1;
@@ -555,9 +561,10 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
     }
 
     // waveforms: bucket range per visible column (shared by all lanes), then lane by lane
-    if (! song().isEmpty() && n > 0 && ! peaks.empty() && peaks[0] != nullptr)
+    const auto known = std::find_if (peaks.begin(), peaks.end(), [] (const auto& p) { return p != nullptr && ! p->minimum.empty(); });
+    if (! song().isEmpty() && n > 0 && known != peaks.end())
     {
-        const auto& ref = *peaks[0];
+        const auto& ref = **known;
         double bucketsPerSecond = ref.sampleRate / (double) ref.samplesPerBucket;
         const bool wide = bucketsPerSecond * (song().tempo.barToSeconds (1.0) - song().tempo.barToSeconds (0.0)) / pxPerBar > 2.0 * PeakData::coarse;
         if (wide) bucketsPerSecond /= PeakData::coarse; // many buckets in a pixel: the reduced copy is enough
@@ -587,13 +594,16 @@ void TimelineComponent::paintLanes (juce::Graphics& g, juce::Rectangle<int> clip
             const auto& lows = wide ? p->coarseMin : p->minimum;
             const auto& highs = wide ? p->coarseMax : p->maximum;
             const juce::int64 count = (juce::int64) lows.size();
+            const double own = p->sampleRate / ref.sampleRate; // files of different rates in one song
             const bool audible = engine.isStemAudible (lane);
             if (ui::board()) g.setColour ((ui::glass ? juce::Colour (0xffaab2c0) : juce::Colour (0xff8f8f86)).withAlpha (audible ? 0.72f : 0.25f));
             else g.setColour (audible ? juce::Colour (0xffb9c2cd).withAlpha (0.78f) : juce::Colour (0xff4a5058).withAlpha (0.7f));
 
             for (int x = x0; x < x1; ++x)
             {
-                const auto rg = ranges[(size_t) (x - x0)];
+                auto rg = ranges[(size_t) (x - x0)];
+                if (std::abs (own - 1.0) > 1.0e-6 && rg.b >= rg.a)
+                    rg = { (juce::int64) ((double) rg.a * own), juce::jmax ((juce::int64) ((double) rg.a * own), (juce::int64) std::ceil ((double) (rg.b + 1) * own) - 1) };
                 const juce::int64 b1 = juce::jmin (count - 1, rg.b);
                 if (rg.a > b1)
                     continue;

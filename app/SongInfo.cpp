@@ -132,7 +132,9 @@ juce::File folderOf (const pbc::Song& s)
     return {};
 }
 
-juce::String toSidecar (const Library& l, const pbc::Song& song, const juce::File& folder, juce::int64 stamp)
+juce::String toSidecar (const Library& l, const pbc::Song& song, const juce::File& folder, juce::int64 stamp) { return toSidecar (coversFolder (l), song, folder, stamp); }
+
+juce::String toSidecar (const juce::File& covers, const pbc::Song& song, const juce::File& folder, juce::int64 stamp)
 {
     auto s = song;
     // versions the app rendered stay on this computer: they are prepared again elsewhere
@@ -157,7 +159,7 @@ juce::String toSidecar (const Library& l, const pbc::Song& song, const juce::Fil
     if (! song.cover.empty())
     {
         juce::MemoryBlock b;
-        if (coversFolder (l).getChildFile (juce::File::createLegalFileName (juce::String (song.cover))).loadFileAsData (b))
+        if (covers.getChildFile (juce::File::createLegalFileName (juce::String (song.cover))).loadFileAsData (b))
             o->setProperty ("coverData", juce::Base64::toBase64 (b.getData(), b.getSize()));
     }
     return juce::JSON::toString (v, false);
@@ -254,17 +256,46 @@ juce::File Writer::fileFor (const juce::String& id) const { const auto it = link
 
 void Writer::tick()
 {
+    finish();
+    if (working) return; // one at a time
     const auto now = juce::Time::getMillisecondCounter();
     for (const auto& [id, when] : waiting)
         if (now - when > 3000)
         {
-            write (juce::String (id)); // (a copy: the entry goes away)
+            Job job;
+            const juce::String which (id); // (a copy: the entry goes away)
+            if (! prepare (which, job)) return;
+            working = true;
+            pool.addJob ([this, job = std::move (job)]
+            {
+                Link made;
+                if (perform (job, made))
+                {
+                    const std::lock_guard<std::mutex> l (resultLock);
+                    results.push_back ({ job.id, made });
+                }
+                working = false;
+            });
             return;
         }
 }
 
+void Writer::finish()
+{
+    std::vector<std::pair<juce::String, Link>> done;
+    {
+        const std::lock_guard<std::mutex> l (resultLock);
+        done.swap (results);
+    }
+    for (const auto& [id, l] : done) if (library.findSong (id) != nullptr) links[id] = l;
+    if (! done.empty()) saveLinks();
+}
+
 void Writer::flush()
 {
+    pool.removeAllJobs (false, 20000); // the one being written ends
+    working = false;
+    finish();
     std::vector<juce::String> ids;
     for (const auto& w : waiting) ids.push_back (w.first);
     for (const auto& id : ids) write (id);
@@ -272,25 +303,48 @@ void Writer::flush()
 
 bool Writer::write (const juce::String& id)
 {
+    while (working) juce::Thread::sleep (2);
+    finish();
+    Job job;
+    Link made;
+    if (! prepare (id, job) || ! perform (job, made)) return false;
+    links[id] = made;
+    saveLinks();
+    return true;
+}
+
+bool Writer::prepare (const juce::String& id, Job& job)
+{
     waiting.erase (id);
     auto* ls = library.findSong (id);
     if (ls == nullptr || ls->song.isEmpty() || ! ls->song.analysed) return false;
-    const auto folder = folderOf (ls->song);
-    if (folder == juce::File() || ! folder.isDirectory() || ! folder.hasWriteAccess()) return false; // a disk that is not here
+    job.id = id;
+    job.song = ls->song;
+    job.covers = coversFolder (library);
+    job.folder = folderOf (ls->song);
+    const auto title = juce::File::createLegalFileName (juce::String (ls->song.title)).trim();
+    job.base = title.isEmpty() ? juce::String ("Brano") : title;
+    for (const auto& [other, l] : links)
+        if (other != id && library.findSong (other) != nullptr) job.taken.push_back (l.path);
+    if (links.count (id) > 0) job.old = links[id];
+    return job.folder != juce::File();
+}
+
+bool Writer::perform (const Job& job, Link& made)
+{
+    const auto& folder = job.folder;
+    const auto& base = job.base;
+    const auto& old = job.old;
+    if (! folder.isDirectory() || ! folder.hasWriteAccess()) return false; // a disk that is not here
 
     // its name: the title, unless another song of the library already uses it
-    const auto title = juce::File::createLegalFileName (juce::String (ls->song.title)).trim();
-    const juce::String base = title.isEmpty() ? juce::String ("Brano") : title;
     juce::File target;
     for (int n = 1; n < 100; ++n)
     {
         target = folder.getChildFile (base + (n > 1 ? " " + juce::String (n) : juce::String()) + "." + extension);
-        bool taken = false;
-        for (const auto& [other, l] : links) taken = taken || (other != id && library.findSong (other) != nullptr && l.path == target.getFullPathName());
-        if (! taken) break;
+        if (std::find (job.taken.begin(), job.taken.end(), target.getFullPathName()) == job.taken.end()) break;
     }
 
-    const auto old = links.count (id) ? links[id] : Link();
     const auto there = parsed (target);
     if (target.existsAsFile())
     {
@@ -298,25 +352,28 @@ bool Writer::write (const juce::String& id)
         if (stamp != old.stamp || old.path != target.getFullPathName()) // written by another computer, or by a song that was here before
         {
             // the same work under another name of ours needs no copy
-            const auto ours = juce::JSON::parse (toSidecar (library, ls->song, folder, stamp));
+            const auto ours = juce::JSON::parse (toSidecar (job.covers, job.song, folder, stamp));
             if (juce::JSON::toString (ours, true) != juce::JSON::toString (there, true)
                 && ! target.moveFileTo (target.getSiblingFile (base + " (precedente)." + extension).getNonexistentSibling()))
                 return false;
         }
-        else if (juce::JSON::toString (juce::JSON::parse (toSidecar (library, ls->song, folder, stamp)), true) == juce::JSON::toString (there, true))
+        else if (juce::JSON::toString (juce::JSON::parse (toSidecar (job.covers, job.song, folder, stamp)), true) == juce::JSON::toString (there, true))
+        {
+            made = old;
             return true; // nothing new
+        }
     }
     const auto stamp = juce::Time::currentTimeMillis();
     {
         juce::TemporaryFile tmp (target);
-        if (! tmp.getFile().replaceWithText (toSidecar (library, ls->song, folder, stamp), false, false, "\n") || ! tmp.overwriteTargetFileWithTemporary())
+        if (! tmp.getFile().replaceWithText (toSidecar (job.covers, job.song, folder, stamp), false, false, "\n") || ! tmp.overwriteTargetFileWithTemporary())
             return false;
     }
     if (old.path.isNotEmpty() && old.path != target.getFullPathName()) // the title changed: the file under the old one goes
         if (const juce::File before (old.path); before.getParentDirectory() == folder && stampOf (before) == old.stamp && old.stamp != 0)
             before.deleteFile();
-    links[id] = { target.getFullPathName(), stamp };
-    saveLinks();
+    made.path = target.getFullPathName();
+    made.stamp = stamp;
     return true;
 }
 

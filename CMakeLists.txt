@@ -18,6 +18,7 @@ add_library(pbc_core STATIC
     core/Click.cpp
     core/ClickSamples.cpp
     core/Pad.cpp
+    core/BasePad.cpp
     core/Resampler.cpp
     core/Loudness.cpp
     core/GridDetect.cpp
@@ -175,6 +176,7 @@ if(PBC_BUILD_APP)
         app/SettingsView.cpp
         app/MenuBar.cpp
         app/AudioEngine.cpp
+        app/Disk.cpp
         app/Peaks.cpp
         app/TimelineComponent.cpp
         app/SectionBar.cpp
@@ -234,7 +236,7 @@ endif()
 # benchmark of the whole app (CPU per thread, stalls of the interface, screenshots).
 option(PBC_BUILD_ENGINE_TEST "Build the audio engine test" OFF)
 option(PBC_BUILD_BENCH "Build the benchmark" OFF)
-set(PBC_APP_SOURCES app/AudioEngine.cpp app/Peaks.cpp app/TimelineComponent.cpp app/SectionBar.cpp app/MixerComponent.cpp
+set(PBC_APP_SOURCES app/AudioEngine.cpp app/Disk.cpp app/Peaks.cpp app/TimelineComponent.cpp app/SectionBar.cpp app/MixerComponent.cpp
     app/Transposer.cpp app/Ui.cpp
         app/AppIcon.cpp app/Library.cpp app/SongInfo.cpp app/SetlistPanel.cpp app/MidiClock.cpp app/GuideAnalyzer.cpp
     app/VoiceRecognizer.cpp app/VoiceInput.cpp)
@@ -255,7 +257,7 @@ if(PBC_BUILD_APP AND PBC_BUILD_BENCH)
 endif()
 if(PBC_BUILD_APP AND PBC_BUILD_BENCH AND PBC_WITH_WHISPER)
     juce_add_console_app(pbc_guide_test PRODUCT_NAME "pbc_guide_test") # the parts found in a guide track
-    target_sources(pbc_guide_test PRIVATE tests/guide_test.cpp app/GuideAnalyzer.cpp app/Library.cpp)
+    target_sources(pbc_guide_test PRIVATE tests/guide_test.cpp app/GuideAnalyzer.cpp app/Disk.cpp app/Library.cpp)
     target_include_directories(pbc_guide_test PRIVATE app)
     target_compile_definitions(pbc_guide_test PRIVATE PBC_HAS_WHISPER=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
         JUCE_APPLICATION_NAME_STRING="Sequenze" JUCE_APPLICATION_VERSION_STRING="dev")
@@ -275,7 +277,7 @@ option(PBC_BUILD_LISTEN "Build Sequenze Ascolto" OFF)
 option(PBC_APPLE_SPEECH "Sequenze Ascolto: also the Mac's own speech recognition" ON)
 if(PBC_BUILD_APP AND PBC_BUILD_LISTEN AND PBC_WITH_WHISPER)
     set(PBC_LISTEN_SOURCES app/ascolto/Ascolto.cpp app/VoiceRecognizer.cpp app/Ui.cpp
-        app/AppIcon.cpp app/Library.cpp app/GuideAnalyzer.cpp)
+        app/AppIcon.cpp app/Library.cpp app/GuideAnalyzer.cpp app/Disk.cpp)
     if(APPLE AND PBC_APPLE_SPEECH)
         enable_language(OBJCXX)
         list(APPEND PBC_LISTEN_SOURCES app/ascolto/AppleSpeech.mm)

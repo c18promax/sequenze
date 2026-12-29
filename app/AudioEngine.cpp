@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "BasePad.h"
 #include "Parts.h"
 #include "ResamplingSource.h"
 #include "Transposer.h"
@@ -23,6 +24,8 @@ inline float peakOf (const float* data, int n)
 } // namespace
 
 std::atomic<juce::uint64> AudioEngine::deviceBlock { 0 };
+juce::File AudioEngine::cacheFolder;
+static constexpr double startMargin = 0.45; // seconds every track must have before it starts or a jump is armed
 
 AudioEngine::AudioEngine (juce::AudioDeviceManager& dm) : deviceManager (dm)
 {
@@ -35,17 +38,19 @@ AudioEngine::AudioEngine (juce::AudioDeviceManager& dm) : deviceManager (dm)
         loopPeak[i] = 0.0f;
     }
     formatManager.registerBasicFormats(); // WAV, AIFF, FLAC, MP3 (CoreAudio on Mac), ...
-    readThread.startThread (juce::Thread::Priority::high); // the disk must keep up even with MainStage busy
 }
 
 AudioEngine::~AudioEngine()
 {
     stopTimer();
+    ++announceRequest;
+    if (announcePool != nullptr)
+        announcePool->removeAllJobs (true, 10000);
+    ++clickMaskRequest;
     if (padPool != nullptr)
         padPool->removeAllJobs (true, 10000);
     deviceManager.removeAudioCallback (this);
     stems.clear();
-    readThread.stopThread (2000);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -55,6 +60,18 @@ AudioEngine::~AudioEngine()
 AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const juce::File& baseFolder)
 {
     stopTimer();
+    starting = false;
+    // the files first, while the old song is still in place: those already open are not opened again
+    std::vector<std::shared_ptr<disk::AudioFile>> files (newSong.tracks.size());
+    auto fileOf = [&] (size_t i)
+    {
+        const juce::String path (newSong.fileForTrack (i)); // the selected key version
+        return juce::File::isAbsolutePath (path) ? juce::File (path) : baseFolder.getChildFile (path);
+    };
+    for (size_t i = 0; i < newSong.tracks.size(); ++i)
+        if (newSong.tracks[i].active)
+            files[i] = disk::AudioFile::open (fileOf (i));
+
     const juce::SpinLock::ScopedLockType lock (songLock); // the audio thread renders only the pad meanwhile
     playing = false;
     disarmStart();
@@ -79,7 +96,6 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     rebuildBlocks();
 
     juce::StringArray missing;
-    constexpr int bufferSamples = 192000; // ~4 s per stream (~1.5 MB each): margin if the disk or CPU is busy
 
     for (size_t trackIndex = 0; trackIndex < song.tracks.size(); ++trackIndex)
     {
@@ -87,40 +103,31 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
         if (! track.active)
             continue;
 
-        const juce::String path (song.fileForTrack (trackIndex)); // the selected key version
-        const juce::File file = juce::File::isAbsolutePath (path) ? juce::File (path)
-                                                                  : baseFolder.getChildFile (path);
-
-        std::unique_ptr<juce::AudioFormatReader> first (formatManager.createReaderFor (file));
-        std::unique_ptr<juce::AudioFormatReader> second (formatManager.createReaderFor (file));
+        const juce::File file = fileOf (trackIndex);
+        const auto& open = files[trackIndex];
         auto stem = std::make_unique<Stem>();
-        if (first == nullptr || second == nullptr || first->numChannels < 1 || first->lengthInSamples <= 0)
+        if (open == nullptr)
         {
             // one file missing must not stop the service: that track is silent, the others play
             missing.add (file.getFileName());
             stem->missing = true;
-            first = std::make_unique<SilentReader> (sampleRate);
-            second = std::make_unique<SilentReader> (sampleRate);
         }
 
         stem->name = juce::String (track.name);
-        stem->numChannels = juce::jlimit (1, 2, (int) first->numChannels);
+        stem->numChannels = open != nullptr ? open->channels : 1;
         stem->outputPair = track.outputPair;
         stem->monoOutput = track.monoOutput;
         stem->gain = track.gainDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (track.gainDb);
         stem->pan = track.pan;
         stem->mute = track.muted;
-        stem->fileSampleRate = first->sampleRate;
+        stem->fileSampleRate = open != nullptr ? open->reader->sampleRate : sampleRate;
         stem->trackIndex = (int) trackIndex;
         stem->file = file;
         stem->role = track.role;
 
-        // positions are in device-rate samples: the source converts the file's rate on the fly
-        stem->source[0] = std::make_unique<ResamplingSource> (first.release(), stem->numChannels);
-        stem->source[1] = std::make_unique<ResamplingSource> (second.release(), stem->numChannels);
-        for (int b = 0; b < 2; ++b)
-            stem->stream[b] = std::make_unique<juce::BufferingAudioSource> (stem->source[b].get(), readThread, false,
-                                                                            bufferSamples, stem->numChannels, false);
+        // positions are in device-rate samples: the stream converts the file's rate on the fly
+        for (auto& st : stem->stream)
+            st = std::make_unique<disk::DiskStream> (open, stem->numChannels);
         stems.push_back (std::move (stem));
     }
     if (! stems.empty() && missing.size() == (int) stems.size()) // nothing to play at all
@@ -133,6 +140,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     applyLeveller();
     song.syncArrangements();
     loopFlags.clear();
+    guideWords = std::make_shared<GuideWords>();
     lastAnnounceKey = "-";
     rebuildBlocks();
     for (auto& g : loopApplied) g = 0.0f;
@@ -184,9 +192,26 @@ juce::String AudioEngine::deviceDescription() const
 
 void AudioEngine::seekAllBanks (int64_t samplePosition)
 {
+    const int bank = activeBank.load();
+    setBankUse (1 - bank, disk::DiskStream::parked); // the other one is filled when a jump asks for it
     for (auto& s : stems)
-        for (int b = 0; b < 2; ++b)
-            s->stream[b]->setNextReadPosition (samplePosition);
+        s->stream[bank]->seek (samplePosition);
+    setBankUse (bank, disk::DiskStream::idle);
+}
+
+void AudioEngine::setBankUse (int bank, disk::DiskStream::Use use)
+{
+    for (auto& s : stems)
+        s->stream[bank]->setUse (use);
+}
+
+bool AudioEngine::bankReady (int bank, double seconds) const
+{
+    const int n = (int) (seconds * sampleRate);
+    for (const auto& s : stems)
+        if (! s->stream[bank]->ready (n))
+            return false;
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -195,25 +220,35 @@ void AudioEngine::seekAllBanks (int64_t samplePosition)
 
 void AudioEngine::play()
 {
-    if (! songLoaded || playing.load())
+    if (! songLoaded || playing.load() || starting)
         return;
 
+    // Every track must have its first half second: usually it has been there since the song was loaded. If the disk
+    // is still busy (or waking up) the start waits for it, not the window.
+    const int bank = activeBank.load();
+    if (prepared && ! bankReady (bank, startMargin))
+    {
+        setBankUse (bank, disk::DiskStream::wanted);
+        for (int i = 0; i < 12 && ! bankReady (bank, startMargin); ++i)
+            juce::Thread::sleep (2);
+        if (! bankReady (bank, startMargin))
+        {
+            starting = true;
+            startAskedMs = juce::Time::getMillisecondCounter();
+            startTimerHz (200);
+            return;
+        }
+    }
+    begin();
+}
+
+void AudioEngine::begin()
+{
+    starting = false;
     fadeTarget = 1.0f;
     stopWhenFaded = false;
     fadeGain = 1.0f;
-
-    // let the disk readers fill the first buffers so the start is clean (waits at most 300 ms per stem)
-    if (prepared)
-    {
-        const int bank = activeBank.load();
-        for (auto& s : stems)
-        {
-            juce::AudioBuffer<float> view (probeScratch.getArrayOfWritePointers(), s->numChannels, probeSamples);
-            juce::AudioSourceChannelInfo info (&view, 0, probeSamples);
-            s->stream[bank]->waitForNextAudioBlockReady (info, 300);
-        }
-    }
-
+    setBankUse (activeBank.load(), disk::DiskStream::sounding);
     ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
     ltcLocatePending = true;
     ltcMuted = false;
@@ -222,11 +257,14 @@ void AudioEngine::play()
 
 void AudioEngine::pause()
 {
+    starting = false;
     playing = false;
+    setBankUse (activeBank.load(), disk::DiskStream::idle);
 }
 
 void AudioEngine::stop()
 {
+    starting = false;
     playing = false;
     fadeTarget = 1.0f;
     stopWhenFaded = false;
@@ -272,11 +310,13 @@ void AudioEngine::locate (int64_t samplePosition)
     if (playing.load())
         return;
 
+    const bool wasStarting = starting; // Play, then somewhere else before it could start: it starts there
     jumpState = 0;
     xfadeRemaining = 0;
     activeBank = 0;
     positionSamples = juce::jmax ((int64_t) 0, samplePosition);
     seekAllBanks (positionSamples.load());
+    if (wasStarting) setBankUse (0, disk::DiskStream::wanted);
 }
 
 void AudioEngine::notifyStructureChanged()
@@ -572,23 +612,26 @@ void AudioEngine::renderGuideVoice (int64_t pos, int chunk, juce::AudioBuffer<fl
         juce::FloatVectorOperations::add (mix.getWritePointer (ch), guideScratch.data(), chunk);
 }
 
-int64_t AudioEngine::speechBefore (Stem& stem, int64_t at, int64_t maxLength)
+namespace
 {
-    // length of the spoken cue that ends at `at`: going back until a pause longer than 4 s
-    // (the word and its count belong together; the previous part's cue is further away)
+// [start, start + n) of an open guide, at the card's rate
+juce::AudioBuffer<float> pieceOf (ResamplingSource& src, int channels, int64_t start, int n)
+{
+    juce::AudioBuffer<float> buf (channels, n);
+    src.setNextReadPosition (start);
+    src.getNextAudioBlock (juce::AudioSourceChannelInfo (&buf, 0, n));
+    return buf;
+}
+
+// length of the spoken cue that ends at `at`: going back until a pause longer than 4 s
+// (the word and its count belong together; the previous part's cue is further away)
+int64_t speechBefore (ResamplingSource& src, int channels, double sampleRate, int64_t at, int64_t maxLength)
+{
     const int64_t start = juce::jmax<int64_t> (0, at - maxLength);
     const int n = (int) (at - start);
     if (n <= 0)
         return 0;
-    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (stem.file));
-    if (reader == nullptr)
-        return 0;
-    juce::AudioBuffer<float> buf (stem.numChannels, n);
-    ResamplingSource src (reader.release(), stem.numChannels);
-    src.prepareToPlay (n, sampleRate);
-    src.setNextReadPosition (start);
-    juce::AudioSourceChannelInfo info (&buf, 0, n);
-    src.getNextAudioBlock (info);
+    const auto buf = pieceOf (src, channels, start, n);
 
     const int frame = juce::jmax (1, (int) (0.02 * sampleRate));
     const int frames = n / frame;
@@ -597,9 +640,12 @@ int64_t AudioEngine::speechBefore (Stem& stem, int64_t at, int64_t maxLength)
     for (int f = 0; f < frames; ++f)
     {
         double sum = 0.0;
-        for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-            for (int i = 0; i < frame; ++i) { const float v = buf.getSample (ch, f * frame + i); sum += (double) v * v; }
-        rms[(size_t) f] = (float) std::sqrt (sum / (frame * buf.getNumChannels()));
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            const float* v = buf.getReadPointer (ch, f * frame);
+            for (int i = 0; i < frame; ++i) sum += (double) v[i] * v[i];
+        }
+        rms[(size_t) f] = (float) std::sqrt (sum / (frame * channels));
         maxRms = juce::jmax (maxRms, rms[(size_t) f]);
     }
     if (maxRms < 0.003f)
@@ -614,6 +660,7 @@ int64_t AudioEngine::speechBefore (Stem& stem, int64_t at, int64_t maxLength)
     }
     return earliestVoiced < 0 ? 0 : (int64_t) (n - earliestVoiced * frame);
 }
+} // namespace
 
 // ---------------------------------------------------------------------------------------------
 // Loop lanes
@@ -868,60 +915,176 @@ void AudioEngine::rebuildAnnouncements()
         return;
     lastAnnounceKey = key;
 
-    auto plan = std::make_unique<AnnouncePlan>();
-    if (! guides.empty() && sampleRate > 0.0)
+    const int request = ++announceRequest;
+    if (guides.empty() || junctions.empty() || sampleRate <= 0.0 || guideWords == nullptr)
     {
-        for (auto [k, t] : junctions)
-        {
-            const auto& from = blocks[(size_t) k];
-            const auto& to = blocks[(size_t) t];
-            const auto& fromSec = song.sections[(size_t) from.section];
-            const auto& toSec = song.sections[(size_t) to.section];
-            // at least the last bar; more if the spoken cue (here or before the target) starts earlier.
-            // Guides often say the word two bars ahead and count "1 2 3 4" in the last bar, with pauses
-            // in between: look back up to ~10 s (never past the block) and keep the pauses inside the cue.
-            const int64_t oneBar = from.end - song.tempo.barToSample (fromSec.endBar() - 1, sampleRate);
-            const int64_t twoBars = from.end - song.tempo.barToSample (fromSec.endBar() - 2, sampleRate);
-            const int64_t lookBack = juce::jmin (from.end - from.start, juce::jmax (twoBars, (int64_t) (10.0 * sampleRate)));
-            int64_t want = oneBar;
-            for (int gi : guides)
-            {
-                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], from.end, lookBack)); // the cue we hide
-                want = juce::jmax (want, speechBefore (*stems[(size_t) gi], to.start, lookBack));  // the cue we play
-            }
-            const int length = (int) juce::jmin<int64_t> (juce::jmin (want, lookBack), from.end - from.start);
-            if (length <= 0)
-                continue;
-            juce::ignoreUnused (toSec);
-
-            Announce a;
-            a.block = k;
-            a.start = from.end - length; // aligned to the end: the announcement leads into the target
-            a.length = length;
-            for (int gi : guides)
-            {
-                auto& st = *stems[(size_t) gi];
-                auto audio = std::make_shared<juce::AudioBuffer<float>> (st.numChannels, length);
-                audio->clear();
-                const int64_t srcStart = to.start - length;
-                if (srcStart >= 0) // before the top of the file there is nothing to announce with: silence
-                    if (auto* reader = formatManager.createReaderFor (st.file))
-                    {
-                        ResamplingSource src (reader, st.numChannels);
-                        src.prepareToPlay (length, sampleRate);
-                        src.setNextReadPosition (srcStart);
-                        juce::AudioSourceChannelInfo info (audio.get(), 0, length);
-                        src.getNextAudioBlock (info);
-                    }
-                a.stems.push_back ({ gi, audio });
-            }
-            plan->entries.push_back (std::move (a));
-        }
+        publishPlan (std::make_unique<AnnouncePlan>());
+        return;
+    }
+    // what is needed, without the song: the message thread may change it meanwhile
+    struct Place { int block; int64_t end, start, target, oneBar, lookBack; };
+    struct Guide { int stem, channels; juce::File file; };
+    std::vector<Place> places;
+    std::vector<Guide> from;
+    for (int g : guides)
+        if (! stems[(size_t) g]->missing)
+            from.push_back ({ g, stems[(size_t) g]->numChannels, stems[(size_t) g]->file });
+    for (auto [k, t] : junctions)
+    {
+        const auto& a = blocks[(size_t) k];
+        const auto& sec = song.sections[(size_t) a.section];
+        // at least the last bar; more if the spoken cue (here or before the target) starts earlier.
+        // Guides often say the word two bars ahead and count "1 2 3 4" in the last bar, with pauses
+        // in between: look back up to ~10 s (never past the block) and keep the pauses inside the cue.
+        const int64_t oneBar = a.end - song.tempo.barToSample (sec.endBar() - 1, sampleRate);
+        const int64_t twoBars = a.end - song.tempo.barToSample (sec.endBar() - 2, sampleRate);
+        places.push_back ({ k, a.end, a.start, blocks[(size_t) t].start, oneBar, juce::jmin (a.end - a.start, juce::jmax (twoBars, (int64_t) (10.0 * sampleRate))) });
     }
 
+    if (announcePool == nullptr)
+        announcePool = std::make_unique<juce::ThreadPool> (juce::ThreadPoolOptions{}.withThreadName ("Sequenze guide").withNumberOfThreads (1));
+    announcePool->addJob ([this, request, places, from, words = guideWords, rate = sampleRate]
+    {
+        auto old = [this, request] { return announceRequest.load() != request; };
+        std::vector<int64_t> want (places.size());
+        for (size_t p = 0; p < places.size(); ++p) want[p] = places[p].oneBar;
+        std::vector<std::vector<std::shared_ptr<juce::AudioBuffer<float>>>> audio (places.size());
+
+        for (int gi = 0; gi < (int) from.size(); ++gi)
+        {
+            std::unique_ptr<ResamplingSource> src; // opened only if something is missing
+            auto open = [&]() -> ResamplingSource*
+            {
+                if (src == nullptr)
+                    if (auto r = disk::openReader (from[(size_t) gi].file, 512 * 1024))
+                    {
+                        src = std::make_unique<ResamplingSource> (r.release(), from[(size_t) gi].channels);
+                        src->prepareToPlay (0, rate);
+                    }
+                return src.get();
+            };
+            // in the order of the file: the head of the disk moves one way only
+            struct Look { int64_t at, back; size_t place; };
+            std::vector<Look> looks;
+            for (size_t p = 0; p < places.size(); ++p)
+            {
+                looks.push_back ({ places[p].end, places[p].lookBack, p });    // the cue we hide
+                looks.push_back ({ places[p].target, places[p].lookBack, p }); // the cue we play
+            }
+            std::sort (looks.begin(), looks.end(), [] (const Look& a, const Look& b) { return a.at < b.at; });
+            for (const auto& l : looks)
+            {
+                if (old()) return;
+                const std::pair<int, std::pair<int64_t, int64_t>> key { gi, { l.at, l.back } };
+                int64_t length = -1;
+                {
+                    const std::lock_guard<std::mutex> g (words->lock);
+                    if (const auto it = words->speech.find (key); it != words->speech.end()) length = it->second;
+                }
+                if (length < 0)
+                {
+                    disk::giveWay (old);
+                    auto* s = open();
+                    if (s == nullptr) break;
+                    length = speechBefore (*s, from[(size_t) gi].channels, rate, l.at, l.back);
+                    const std::lock_guard<std::mutex> g (words->lock);
+                    words->speech[key] = length;
+                }
+                want[l.place] = juce::jmax (want[l.place], length);
+            }
+        }
+
+        std::vector<size_t> order (places.size());
+        for (size_t p = 0; p < order.size(); ++p) order[p] = p;
+        std::sort (order.begin(), order.end(), [&] (size_t a, size_t b) { return places[a].target < places[b].target; });
+        for (int gi = 0; gi < (int) from.size(); ++gi)
+        {
+            std::unique_ptr<ResamplingSource> src;
+            for (size_t p : order)
+            {
+                if (old()) return;
+                const auto& pl = places[p];
+                const int length = (int) juce::jmin<int64_t> (juce::jmin (want[p], pl.lookBack), pl.end - pl.start);
+                if (length <= 0) continue;
+                const int64_t start = pl.target - length;
+                const std::pair<int, std::pair<int64_t, int>> key { gi, { start, length } };
+                std::shared_ptr<juce::AudioBuffer<float>> piece;
+                {
+                    const std::lock_guard<std::mutex> g (words->lock);
+                    if (const auto it = words->audio.find (key); it != words->audio.end()) piece = it->second;
+                }
+                if (piece == nullptr)
+                {
+                    piece = std::make_shared<juce::AudioBuffer<float>> (from[(size_t) gi].channels, length);
+                    piece->clear();
+                    if (start >= 0) // before the top of the file there is nothing to announce with: silence
+                    {
+                        disk::giveWay (old);
+                        if (src == nullptr)
+                            if (auto r = disk::openReader (from[(size_t) gi].file, 512 * 1024))
+                            {
+                                src = std::make_unique<ResamplingSource> (r.release(), from[(size_t) gi].channels);
+                                src->prepareToPlay (0, rate);
+                            }
+                        if (src != nullptr) *piece = pieceOf (*src, from[(size_t) gi].channels, start, length);
+                    }
+                    const std::lock_guard<std::mutex> g (words->lock);
+                    words->audio[key] = piece;
+                }
+                audio[p].push_back (piece);
+            }
+        }
+
+        auto plan = std::make_unique<AnnouncePlan>();
+        for (size_t p = 0; p < places.size(); ++p)
+        {
+            if (audio[p].size() != from.size() || audio[p].empty()) continue;
+            Announce a;
+            a.block = places[p].block;
+            a.length = audio[p][0]->getNumSamples();
+            a.start = places[p].end - a.length; // aligned to the end: the announcement leads into the target
+            for (size_t gi = 0; gi < from.size(); ++gi) a.stems.push_back ({ from[gi].stem, audio[p][gi] });
+            plan->entries.push_back (std::move (a));
+        }
+        {
+            const std::lock_guard<std::mutex> g (readyPlanLock);
+            if (old()) return;
+            readyPlan = std::move (plan);
+            readyPlanRequest = request;
+        }
+        planDone.signal();
+    });
+    // The numbers of the blocks may have changed: until the new plan is ready the guide says what is in the file.
+    // Usually it is a matter of milliseconds.
+    for (int i = 0; i < 4 && ! planReady (request); ++i)
+        planDone.wait (6);
+    installAnnouncements();
+    if (planInstalled != request) publishPlan (std::make_unique<AnnouncePlan>());
+}
+
+bool AudioEngine::planReady (int request)
+{
+    const std::lock_guard<std::mutex> g (readyPlanLock);
+    return readyPlan != nullptr && readyPlanRequest == request;
+}
+
+void AudioEngine::installAnnouncements()
+{
+    std::unique_ptr<AnnouncePlan> plan;
+    {
+        const std::lock_guard<std::mutex> g (readyPlanLock);
+        if (readyPlan == nullptr) return;
+        plan = std::move (readyPlan);
+        if (readyPlanRequest != announceRequest.load()) return; // about blocks that are no longer those
+    }
+    planInstalled = announceRequest.load();
+    publishPlan (std::move (plan));
+}
+
+void AudioEngine::publishPlan (std::unique_ptr<AnnouncePlan> plan)
+{
     // hand over to the audio thread; the old plan is freed a few seconds later
-    auto* raw = plan.get();
-    announcePlan = raw;
+    announcePlan = plan.get();
     if (announceOwned != nullptr)
         announceGraveyard.push_back ({ juce::Time::getMillisecondCounter(), std::move (announceOwned) });
     announceOwned = std::move (plan);
@@ -943,7 +1106,8 @@ void AudioEngine::startJump (int64_t target, int sectionIndex, int arrIndex, int
     // Start filling the standby bank at the target right now.
     const int standby = 1 - activeBank.load();
     for (auto& s : stems)
-        s->stream[standby]->setNextReadPosition (target);
+        s->stream[standby]->seek (target);
+    setBankUse (standby, disk::DiskStream::wanted);
 
     jumpSection = sectionIndex;
     jumpTargetStart = target;
@@ -1088,13 +1252,23 @@ void AudioEngine::arrangementTick()
 
 void AudioEngine::timerCallback()
 {
+    if (starting)
+    {
+        if (playing.load() || ! songLoaded) starting = false;
+        else if (bankReady (activeBank.load(), startMargin) || juce::Time::getMillisecondCounter() - startAskedMs > 15000) // (a disk that wakes up takes seconds)
+        {
+            stopTimer();
+            begin();
+        }
+        return;
+    }
     if (jumpState.load() != 1)
     {
         stopTimer();
         return;
     }
 
-    if (! playing.load() || juce::Time::getMillisecondCounter() - jumpRequestedAtMs > 3000)
+    if (! playing.load() || juce::Time::getMillisecondCounter() - jumpRequestedAtMs > 8000)
     {
         jumpState = 0; // gave up: disk too slow or playback stopped
         status = "Salto annullato: i dati non erano pronti";
@@ -1103,13 +1277,8 @@ void AudioEngine::timerCallback()
     }
 
     const int standby = 1 - activeBank.load();
-    for (auto& s : stems)
-    {
-        juce::AudioBuffer<float> view (probeScratch.getArrayOfWritePointers(), s->numChannels, probeSamples);
-        juce::AudioSourceChannelInfo info (&view, 0, probeSamples);
-        if (! s->stream[standby]->waitForNextAudioBlockReady (info, 0))
-            return; // not buffered yet, check again on the next tick
-    }
+    if (! bankReady (standby, startMargin))
+        return; // not buffered yet, check again on the next tick
 
     // Everything is buffered. Automatic jump: exactly at the end of the block (if there is still time).
     const int64_t fixed = jumpFixedBoundary.load();
@@ -1181,7 +1350,22 @@ double AudioEngine::pendingJumpBeatsRemaining() const
 void AudioEngine::housekeeping()
 {
     pad.collectGarbage();
+    installAnnouncements();
     const auto now = juce::Time::getMillisecondCounter();
+    if (swapCounter.load() != parkedSwaps) // a jump: the bank it left gives its memory back, once its last block is out
+    {
+        parkedSwaps = swapCounter.load();
+        restingSinceMs = now;
+    }
+    if (const auto u = playing.load() ? disk::DiskStream::sounding : disk::DiskStream::idle; true) // stopped or started by the audio thread
+        for (auto& s : stems)
+            if (auto& st = *s->stream[activeBank.load()]; (st.use() == disk::DiskStream::sounding) != (u == disk::DiskStream::sounding))
+                if (u == disk::DiskStream::sounding || st.use() == disk::DiskStream::sounding) st.setUse (u);
+    if (restingSinceMs != 0 && now - restingSinceMs > 500)
+    {
+        restingSinceMs = 0;
+        if (jumpState.load() == 0) setBankUse (1 - activeBank.load(), disk::DiskStream::parked);
+    }
     announceGraveyard.erase (std::remove_if (announceGraveyard.begin(), announceGraveyard.end(),
                                              [now] (const auto& e) { return now - e.first > 3000; }),
                              announceGraveyard.end());
@@ -1398,9 +1582,23 @@ void AudioEngine::setClick (bool enabled, float accent, float quarter, float eig
     clickOn = enabled;
 }
 
+juce::File AudioEngine::basePad (int pitchClass)
+{
+    static const char* const names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile (juce::String (names[juce::jlimit (0, 11, pitchClass)]) + ".sequenze-pad");
+}
+
 std::shared_ptr<pbc::PadBuffer> AudioEngine::buildPadBuffer (const juce::File& file, double rate, juce::String& error)
 {
-    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
+    if (isBasePad (file)) // the app's own: calculated, there is no file
+    {
+        auto made = std::make_shared<pbc::PadBuffer>();
+        bool minor = false;
+        if (! pbc::renderBasePad (pbc::keyPitchClass (file.getFileNameWithoutExtension().toStdString(), minor), rate, made->left, made->right))
+            return nullptr;
+        return made;
+    }
+    auto reader = disk::openReader (file);
     if (reader == nullptr || rate <= 0.0)
     {
         error = "Impossibile aprire il pad: " + file.getFileName();
@@ -1477,13 +1675,13 @@ struct ClickLevels
     double frameSeconds = 0.005;
 };
 
-std::shared_ptr<const ClickLevels> readClickLevels (juce::AudioFormatManager& formats, const juce::File& file,
-                                                    const std::function<bool()>& cancelled)
+std::shared_ptr<const ClickLevels> readClickLevels (const juce::File& file, const std::function<bool()>& cancelled)
 {
     static std::mutex lock;
     static std::map<juce::String, std::pair<juce::uint32, std::shared_ptr<const ClickLevels>>> known;
-    const juce::String key = file.getFullPathName() + "|" + juce::String (file.getSize()) + "|"
-                           + juce::String (file.getLastModificationTime().toMilliseconds());
+    juce::int64 size = 0, stamp = 0;
+    disk::Copies::get().identity (file, size, stamp);
+    const juce::String key = file.getFullPathName() + "|" + juce::String (size) + "|" + juce::String (stamp);
     {
         const std::lock_guard<std::mutex> l (lock);
         if (const auto it = known.find (key); it != known.end())
@@ -1493,10 +1691,37 @@ std::shared_ptr<const ClickLevels> readClickLevels (juce::AudioFormatManager& fo
         }
     }
 
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    auto levels = std::make_shared<ClickLevels>();
+    auto remember = [&]
+    {
+        const std::lock_guard<std::mutex> l (lock);
+        if (known.size() >= 16) // the one not used for the longest time
+            known.erase (std::min_element (known.begin(), known.end(), [] (const auto& x, const auto& y) { return x.second.first < y.second.first; }));
+        known[key] = { juce::Time::getMillisecondCounter(), levels };
+        return levels;
+    };
+    // and kept on this computer from one day to the next
+    const auto kept = AudioEngine::cacheFolder != juce::File() ? AudioEngine::cacheFolder.getChildFile (juce::String::toHexString (key.hashCode64()) + ".battiti") : juce::File();
+    if (kept.existsAsFile())
+    {
+        juce::FileInputStream in (kept);
+        if (in.openedOk() && in.readInt() == 0x31544250) // "PBT1"
+        {
+            levels->frameSeconds = in.readDouble();
+            const int count = in.readInt();
+            if (count >= 0 && in.getNumBytesRemaining() == (juce::int64) count * (juce::int64) sizeof (float) && levels->frameSeconds > 0.0)
+            {
+                levels->peaks.resize ((size_t) count);
+                if (in.read (levels->peaks.data(), count * (int) sizeof (float)) == count * (int) sizeof (float))
+                    return remember();
+            }
+        }
+        levels->peaks.clear();
+    }
+
+    auto reader = disk::openReader (file);
     if (reader == nullptr || reader->sampleRate < 1000.0)
         return {};
-    auto levels = std::make_shared<ClickLevels>();
     const int frame = juce::jmax (1, (int) std::lround (reader->sampleRate * 0.005));
     levels->frameSeconds = (double) frame / reader->sampleRate;
     levels->peaks.reserve ((size_t) (reader->lengthInSamples / frame + 1));
@@ -1504,6 +1729,7 @@ std::shared_ptr<const ClickLevels> readClickLevels (juce::AudioFormatManager& fo
     juce::AudioBuffer<float> buf (channels, frame * 100);
     for (juce::int64 pos = 0; pos < reader->lengthInSamples; pos += buf.getNumSamples())
     {
+        disk::giveWay (cancelled);
         if (cancelled())
             return {};
         const int n = (int) juce::jmin ((juce::int64) buf.getNumSamples(), reader->lengthInSamples - pos);
@@ -1517,11 +1743,18 @@ std::shared_ptr<const ClickLevels> readClickLevels (juce::AudioFormatManager& fo
         }
     }
 
-    const std::lock_guard<std::mutex> l (lock);
-    if (known.size() >= 16) // the one not used for the longest time
-        known.erase (std::min_element (known.begin(), known.end(), [] (const auto& x, const auto& y) { return x.second.first < y.second.first; }));
-    known[key] = { juce::Time::getMillisecondCounter(), levels };
-    return levels;
+    if (kept != juce::File() && kept.getParentDirectory().createDirectory())
+    {
+        juce::TemporaryFile temp (kept);
+        bool ok = false;
+        {
+            juce::FileOutputStream out (temp.getFile());
+            ok = out.openedOk() && out.writeInt (0x31544250) && out.writeDouble (levels->frameSeconds) && out.writeInt ((int) levels->peaks.size())
+                 && out.write (levels->peaks.data(), levels->peaks.size() * sizeof (float));
+        }
+        if (ok) temp.overwriteTargetFileWithTemporary();
+    }
+    return remember();
 }
 } // namespace
 
@@ -1539,13 +1772,13 @@ void AudioEngine::analyseSongClick()
             file = juce::File::isAbsolutePath (p) ? juce::File (p) : songBaseFolder.getChildFile (p);
             break;
         }
-    if (! file.existsAsFile())
+    if (! disk::Copies::get().available (file))
         return;
     songHasClick = true;
     const pbc::TempoMap tempo = song.tempo;
     backgroundPool().addJob ([this, file, tempo, request]
     {
-        const auto levels = readClickLevels (formatManager, file, [this, request] { return clickMaskRequest.load() != request; });
+        const auto levels = readClickLevels (file, [this, request] { return clickMaskRequest.load() != request; });
         if (clickMaskRequest.load() != request)
             return; // another song meanwhile
         if (levels == nullptr)
@@ -1651,33 +1884,11 @@ void AudioEngine::setLtc (int outputChannel, pbc::LtcRate rate, float amplitude)
 
 void AudioEngine::prepareStreams()
 {
-    // every stream waits 5 ms while it joins the disk thread: all together instead of one after the other
-    // (16 tracks: 32 streams, 160 ms of frozen window at every song change)
-    std::vector<juce::BufferingAudioSource*> todo;
+    const double ahead = stems.size() > 24 ? 6.0 : 8.0; // seconds kept in memory for each track that plays
     for (auto& s : stems)
-        for (int b = 0; b < 2; ++b)
-            todo.push_back (s->stream[b].get());
-    std::atomic<size_t> next { 0 };
-    auto work = [&]
-    {
-        for (size_t i; (i = next++) < todo.size();)
-            todo[i]->prepareToPlay (blockSize, sampleRate);
-    };
-    std::vector<std::thread> helpers;
-    for (size_t h = 0; h + 1 < juce::jmin ((size_t) 12, todo.size()); ++h)
-        helpers.emplace_back (work);
-    work();
-    for (auto& t : helpers)
-        t.join();
-
+        for (auto& st : s->stream)
+            st->prepare (sampleRate, ahead);
     seekAllBanks (positionSamples.load());
-}
-
-void AudioEngine::releaseStreams()
-{
-    for (auto& s : stems)
-        for (int b = 0; b < 2; ++b)
-            s->stream[b]->releaseResources();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1693,7 +1904,6 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
     const int numOut = juce::jmax (2, device->getActiveOutputChannels().getHighestBit() + 1);
     stemScratch.setSize (2, maxBlock);
-    probeScratch.setSize (2, probeSamples);
     mixA.setSize (numOut, maxBlock);
     mixB.setSize (numOut, maxBlock);
     ltcScratch.assign ((size_t) maxBlock, 0.0f);
@@ -1703,7 +1913,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     padR.assign ((size_t) maxBlock, 0.0f);
 
     pad.prepare (sampleRate, 2.0);
-    if (padFile.existsAsFile() && std::abs (padBufferRate - sampleRate) > 1.0)
+    if ((isBasePad (padFile) || padFile.existsAsFile()) && std::abs (padBufferRate - sampleRate) > 1.0)
         loadPad (padFile); // device rate changed: rebuild the pad at the new rate
     else if (padWanted && padBuffer != nullptr)
         pad.play (padBuffer);
@@ -1719,7 +1929,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 void AudioEngine::audioDeviceStopped()
 {
     playing = false;
-    releaseStreams();
+    starting = false;
     prepared = false;
 }
 
@@ -1793,8 +2003,7 @@ void AudioEngine::renderBank (int bank, juce::AudioBuffer<float>& dest, int n, i
     {
         auto& s = stems[(size_t) si];
         juce::AudioBuffer<float> view (stemScratch.getArrayOfWritePointers(), s->numChannels, n);
-        juce::AudioSourceChannelInfo info (&view, 0, n);
-        s->stream[bank]->getNextAudioBlock (info);
+        s->stream[bank]->read (view, n);
 
         if (ann != nullptr)
             for (const auto& [index, audio] : ann->stems)
@@ -1831,6 +2040,8 @@ void AudioEngine::performSwap()
     oldBank = previous;
     activeBank = 1 - previous;
     xfadeRemaining = crossfadeSamples;
+    setBankUse (1 - previous, disk::DiskStream::sounding);
+    setBankUse (previous, disk::DiskStream::resting);
 
     const int64_t target = jumpTargetStart.load();
     positionSamples = target;
@@ -1963,16 +2174,7 @@ void AudioEngine::armClickFirstStart()
     if (! prerollOn.load())
         return;
     // the disk readers fill their first buffers now, so the start on the downbeat is clean
-    if (prepared)
-    {
-        const int bank = activeBank.load();
-        for (auto& st : stems)
-        {
-            juce::AudioBuffer<float> view (probeScratch.getArrayOfWritePointers(), st->numChannels, probeSamples);
-            juce::AudioSourceChannelInfo info (&view, 0, probeSamples);
-            st->stream[bank]->waitForNextAudioBlockReady (info, 300);
-        }
-    }
+    if (prepared) setBankUse (activeBank.load(), disk::DiskStream::wanted);
     fadeTarget = 1.0f;
     stopWhenFaded = false;
     fadeGain = 1.0f;
@@ -2078,12 +2280,14 @@ void AudioEngine::startFromAudioThread()
     ltcMuted = false;
     ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
     ltcLocatePending = true;
+    setBankUse (activeBank.load(), disk::DiskStream::sounding);
     playing = true;
     ++startsFired;
 }
 
 void AudioEngine::armStartWith (AudioEngine* leader, int64_t leaderSample, int leaderBlock, bool allowPreviousBlock)
 {
+    if (prepared && ! playing.load()) setBankUse (activeBank.load(), disk::DiskStream::wanted);
     startLeaderBlock = leaderBlock;
     startAllowPrev = allowPreviousBlock;
     startLeader = leader;

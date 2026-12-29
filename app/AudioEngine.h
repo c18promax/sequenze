@@ -1,5 +1,6 @@
 #pragma once
 #include "Click.h"
+#include "Disk.h"
 #include "GuideCues.h"
 #include "Jump.h"
 #include "Ltc.h"
@@ -11,6 +12,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -51,6 +53,8 @@ public:
     bool setSongBpm (double bpm, bool refitLoops = true);
 
     bool isPlaying() const { return playing.load(); }
+    // Play was pressed and the disk is not ready yet: it starts by itself in a moment (never a frozen window).
+    bool isStarting() const { return starting; }
     bool isFading() const { return fadeTarget.load() < 1.0f; }
 
     // Fade of the sequence only (stems, loops, generated guide): the click, the pad and the LTC go on,
@@ -84,6 +88,7 @@ public:
     // One device block = one tick: a tiny callback registered on the device BEFORE any engine advances it,
     // so every engine knows whether another one has already rendered the current block.
     static std::atomic<juce::uint64> deviceBlock;
+    static juce::File cacheFolder; // what is worked out once per file (the level of the click)
     struct BlockClock : public juce::AudioIODeviceCallback
     {
         void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* out, int numOut, int n,
@@ -227,6 +232,8 @@ public:
     // place on the message thread (call it from a timer). The newest request wins.
     void loadPadAsync (const juce::File& file);
     bool installReadyPad();
+    static juce::File basePad (int pitchClass); // the pad that comes with the app: the name of a file that is never there
+    static bool isBasePad (const juce::File& f) { return f.hasFileExtension ("sequenze-pad"); }
     void clearPad();                       // no pad at all (stops it)
     bool padLoading() const { return padRequest.load() != padDone.load(); }
     const juce::File& currentPadFile() const { return padFile; }
@@ -257,8 +264,7 @@ private:
     struct Stem
     {
         juce::String name;
-        std::unique_ptr<ResamplingSource> source[2];
-        std::unique_ptr<juce::BufferingAudioSource> stream[2];
+        std::unique_ptr<disk::DiskStream> stream[2];
         int numChannels = 2;
         float pan = 0.0f;
         double fileSampleRate = 48000.0;
@@ -280,7 +286,12 @@ private:
 
     void timerCallback() override;
     void prepareStreams();
-    void releaseStreams();
+    bool bankReady (int bank, double seconds) const;       // every track has this much from its position
+    void setBankUse (int bank, disk::DiskStream::Use use);
+    bool starting = false;
+    juce::uint32 startAskedMs = 0, restingSinceMs = 0;
+    int parkedSwaps = 0;
+    void begin();                                         // the actual start of play()
     void renderBank (int bank, juce::AudioBuffer<float>& dest, int n, int64_t pos = -1);
     void mixStem (Stem& stem, const juce::AudioBuffer<float>& src, juce::AudioBuffer<float>& dest, int n, bool anySoloNow);
     void performSwap();
@@ -290,13 +301,11 @@ private:
     void applyLeveller();
 
     static constexpr int maxBlock = 8192;
-    static constexpr int probeSamples = 4096;
     static constexpr int crossfadeSamples = 128;
     static constexpr int safetyMarginSamples = 2048; // minimum distance between "armed" and the bar line
 
     juce::AudioDeviceManager& deviceManager;
     juce::AudioFormatManager formatManager;
-    juce::TimeSliceThread readThread { "pbc-disk-reader" }; // declared before stems: destroyed after them
     std::vector<std::unique_ptr<Stem>> stems;
     pbc::Song song;
     juce::String status;
@@ -308,7 +317,7 @@ private:
     float levellerTarget = -18.0f, levellerCeiling = -1.0f;
     bool songLoaded = false; // only written while the callback is detached
 
-    juce::AudioBuffer<float> stemScratch, probeScratch, mixA, mixB;
+    juce::AudioBuffer<float> stemScratch, mixA, mixB;
     std::vector<float> ltcScratch;
 
     // transport
@@ -348,7 +357,25 @@ private:
     std::unique_ptr<AnnouncePlan> announceOwned;
     juce::String lastAnnounceKey;
     void rebuildAnnouncements();
-    int64_t speechBefore (Stem& stem, int64_t at, int64_t maxLength);
+    // They are read in the background (an arrangement of 26 parts asks for some 70 places of the guide). What was
+    // already read is kept while the song is loaded.
+    struct GuideWords
+    {
+        std::mutex lock;
+        std::map<std::pair<int, std::pair<int64_t, int64_t>>, int64_t> speech;                                     // guide, end, look back
+        std::map<std::pair<int, std::pair<int64_t, int>>, std::shared_ptr<juce::AudioBuffer<float>>> audio;       // guide, start, length
+    };
+    std::shared_ptr<GuideWords> guideWords;
+    std::unique_ptr<juce::ThreadPool> announcePool;
+    std::atomic<int> announceRequest { 0 };
+    std::mutex readyPlanLock;
+    std::unique_ptr<AnnouncePlan> readyPlan;
+    int readyPlanRequest = 0;
+    juce::WaitableEvent planDone;
+    void installAnnouncements();
+    bool planReady (int request);
+    int planInstalled = 0;
+    void publishPlan (std::unique_ptr<AnnouncePlan> plan);
 
     struct GuideKitData
     {
