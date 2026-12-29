@@ -388,7 +388,7 @@ private:
         void refresh() override
         {
             const juce::File f (owner.settings.padFolder);
-            folder.setText (owner.padSounds.empty() ? juce::String ("Scegli...") : f.getFileName() + "  (" + juce::String ((int) owner.padSounds.size()) + " suoni)");
+            folder.setText (owner.settings.padFolder.isEmpty() ? juce::String ("Scegli...") : f.getFileName() + "  (" + juce::String ((int) owner.padSounds.size() - 1) + " suoni)");
             if ((int) owner.padSounds.size() == base.getNumItems()) return;
             base.clear (juce::dontSendNotification);
             for (const auto& [n, ps] : owner.padSounds)
@@ -499,7 +499,7 @@ private:
         ui::Switch bold;
     };
 
-    struct LibraryPage : public Page
+    struct LibraryPage : public Page, private juce::Timer
     {
         explicit LibraryPage (MainComponent& o) : Page (o)
         {
@@ -510,8 +510,36 @@ private:
             relink.setText ("Cerca in una cartella...");
             relink.onClick = [this] { owner.chooseRelinkFolder(); };
             note ("Ritrova per nome le tracce di tutte le canzoni dopo un cambio di disco o di cartella.", 2);
+            row (juce::SystemStats::getOperatingSystemType() & juce::SystemStats::MacOSX ? "Scaletta sul Mac" : "Scaletta sul computer", copies);
+            copies.setOn (owner.settings.localCopies);
+            copies.onChange = [this] (bool on)
+            {
+                owner.settings.localCopies = on;
+                owner.saveAppSettings();
+                if (! on) disk::Copies::get().clear();
+                owner.updateCopies();
+                refresh();
+            };
+            note ("Copia qui le canzoni della scaletta che stanno su un altro disco: partono subito, anche se lo dimentichi.", 2);
+            row ("", state, 260);
+            state.setBare (true);
+            state.setAlignLeft (true);
+            refresh();
+            startTimer (1000);
         }
-        ui::IconButton folder, relink;
+        void timerCallback() override { refresh(); }
+        void refresh() override
+        {
+            const auto s = disk::Copies::get().state();
+            const auto size = juce::File::descriptionOfSizeInBytes (s.bytes);
+            state.setText (! owner.settings.localCopies ? juce::String ("Spenta")
+                           : s.files == 0 ? juce::String ("Niente da copiare")
+                           : s.done >= s.files ? "Pronta (" + size + ")"
+                           : s.full ? juce::String (s.done) + " tracce su " + juce::String (s.files) + ": poco spazio"
+                                    : juce::String (s.done) + " tracce su " + juce::String (s.files) + "...");
+        }
+        ui::Switch copies;
+        ui::IconButton folder, relink, state;
     };
 
     struct VoicePage : public Page

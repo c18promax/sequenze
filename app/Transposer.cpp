@@ -1,4 +1,5 @@
 #include "Transposer.h"
+#include "Disk.h"
 #include <cmath>
 #include <rubberband/RubberBandStretcher.h>
 
@@ -14,9 +15,7 @@ bool Transposer::transposeFile (const juce::File& in, const juce::File& out, int
 {
     using RubberBand::RubberBandStretcher;
 
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (in));
+    auto reader = disk::openReader (in, 2 << 20);
     if (reader == nullptr || reader->lengthInSamples <= 0)
     {
         error = "impossibile leggere " + in.getFileName();
@@ -163,7 +162,7 @@ void Transposer::run()
     juce::StringArray outputs;
     int total = 0;
     for (auto& f : job.inputs)
-        total += f.existsAsFile() ? 1 : 0;
+        total += disk::Copies::get().available (f) ? 1 : 0;
 
     if (! job.outFolder.createDirectory())
     {
@@ -174,7 +173,7 @@ void Transposer::run()
     int finished = 0;
     for (int i = 0; i < job.inputs.size(); ++i)
     {
-        if (! job.inputs[i].existsAsFile())
+        if (! disk::Copies::get().available (job.inputs[i]))
         {
             outputs.add ({});
             continue;

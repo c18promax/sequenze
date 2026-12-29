@@ -1,4 +1,5 @@
 #include "Peaks.h"
+#include "Disk.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -33,10 +34,11 @@ PeakBuilder::~PeakBuilder()
 
 juce::File PeakBuilder::cacheFileFor (const juce::File& audio) const
 {
-    if (cache == juce::File() || ! audio.existsAsFile())
+    juce::int64 size = 0, stamp = 0;
+    if (cache == juce::File() || ! disk::Copies::get().identity (audio, size, stamp))
         return {};
-    const juce::String key = audio.getFullPathName() + "|" + juce::String (audio.getSize()) + "|"
-                           + juce::String (audio.getLastModificationTime().toMilliseconds()) + "|" + juce::String (cacheVersion);
+    const juce::String key = audio.getFullPathName() + "|" + juce::String (size) + "|"
+                           + juce::String (stamp) + "|" + juce::String (cacheVersion);
     return cache.getChildFile (juce::String::toHexString (key.hashCode64()) + ".onda");
 }
 
@@ -97,11 +99,11 @@ void PeakBuilder::writeCache (const juce::File& f, const Entry& e)
     temp.overwriteTargetFileWithTemporary();
 }
 
-bool PeakBuilder::analyse (juce::AudioFormatManager& formats, const juce::File& file, Entry& e)
+bool PeakBuilder::analyse (const juce::File& file, Entry& e)
 {
     e.peaks = std::make_shared<PeakData>();
     e.peaks->samplesPerBucket = bucket;
-    std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (file));
+    auto r = disk::openReader (file, 2 << 20);
     if (r == nullptr || r->lengthInSamples <= 0)
         return true;
 
@@ -118,6 +120,7 @@ bool PeakBuilder::analyse (juce::AudioFormatManager& formats, const juce::File& 
 
     for (juce::int64 pos = 0; pos < length; pos += block)
     {
+        disk::giveWay ([this] { return threadShouldExit(); }); // what plays reads first
         if (threadShouldExit())
             return false;
         const int n = (int) juce::jmin ((juce::int64) block, length - pos);
@@ -159,40 +162,48 @@ void PeakBuilder::trimCache() const
     if (cache == juce::File() || trimmed.exchange (true)) // once per run
         return;
     const auto old = juce::Time::getCurrentTime() - juce::RelativeTime::days (180);
-    for (const auto& f : cache.findChildFiles (juce::File::findFiles, false, "*.onda"))
+    for (const auto& f : cache.findChildFiles (juce::File::findFiles, false, "*.onda;*.battiti"))
         if (f.getLastModificationTime() < old)
             f.deleteFile();
 }
 
 void PeakBuilder::run()
 {
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-
-    StemPeaks result;
-    std::vector<StemLoudness> loudness;
-    for (const auto& path : files)
+    StemPeaks result ((size_t) files.size());
+    std::vector<StemLoudness> loudness ((size_t) files.size());
+    std::vector<int> toDo;
+    for (int i = 0; i < files.size(); ++i)
     {
         if (threadShouldExit())
             return;
-        const juce::File file (path);
+        const juce::File file (files[i]);
         const auto cached = cacheFileFor (file);
         Entry e;
-        if (cached != juce::File() && readCache (cached, e))
+        if (cached == juce::File() || ! readCache (cached, e))
         {
-            if (cached.getLastModificationTime() < juce::Time::getCurrentTime() - juce::RelativeTime::days (30))
-                cached.setLastModificationTime (juce::Time::getCurrentTime()); // still in use
+            toDo.push_back (i);
+            continue;
         }
-        else
-        {
-            if (! analyse (formats, file, e))
-                return;
-            if (! e.peaks->minimum.empty())
-                writeCache (cached, e);
-        }
+        if (cached.getLastModificationTime() < juce::Time::getCurrentTime() - juce::RelativeTime::days (30))
+            cached.setLastModificationTime (juce::Time::getCurrentTime()); // still in use
         e.peaks->makeCoarse();
-        loudness.push_back (e.loudness);
-        result.push_back (e.peaks);
+        loudness[(size_t) i] = e.loudness;
+        result[(size_t) i] = e.peaks;
+    }
+    if (onProgress && ! toDo.empty() && (int) toDo.size() < files.size()) onProgress (result, loudness);
+    for (size_t k = 0; k < toDo.size(); ++k)
+    {
+        const int i = toDo[k];
+        const juce::File file (files[i]);
+        Entry e;
+        if (! analyse (file, e))
+            return;
+        if (! e.peaks->minimum.empty())
+            writeCache (cacheFileFor (file), e);
+        e.peaks->makeCoarse();
+        loudness[(size_t) i] = e.loudness;
+        result[(size_t) i] = e.peaks;
+        if (onProgress && k + 1 < toDo.size()) onProgress (result, loudness);
     }
     if (! threadShouldExit() && done)
         done (std::move (result), std::move (loudness));

@@ -22,6 +22,7 @@ Found lookInFiles (const juce::Array<juce::File>& files);
 constexpr const char* extension = "sequenza";
 juce::File folderOf (const pbc::Song&);                               // where its tracks are; File() if there is none
 juce::String toSidecar (const Library&, const pbc::Song&, const juce::File& folder, juce::int64 stamp);
+juce::String toSidecar (const juce::File& covers, const pbc::Song&, const juce::File& folder, juce::int64 stamp);
 juce::int64 stampOf (const juce::File& sidecar);                      // 0: not one of ours
 std::optional<pbc::Song> fromSidecar (const Library&, const juce::File& sidecar); // the cover is put in the library
 // The sidecar in the files' folder that is about exactly these tracks (File() if none)
@@ -44,10 +45,19 @@ public:
 
 private:
     struct Link { juce::String path; juce::int64 stamp = 0; };
+    // Everything the writing needs, so that it can happen away from the window: the disk may be asleep
+    struct Job { juce::String id; pbc::Song song; juce::File folder, covers; juce::String base; std::vector<juce::String> taken; Link old; };
+    bool prepare (const juce::String& id, Job&);
+    static bool perform (const Job&, Link& made);
+    void finish();                                                    // takes the results of the background
     void saveLinks() const;
+    std::mutex resultLock;
+    std::vector<std::pair<juce::String, Link>> results;
+    std::atomic<bool> working { false };
     Library& library;
     std::map<juce::String, Link> links;
     std::map<juce::String, juce::uint32> waiting;                     // song -> when it changed
+    juce::ThreadPool pool { juce::ThreadPoolOptions{}.withThreadName ("Sequenze sidecars").withNumberOfThreads (1) }; // last: goes first
 };
 
 // The square with the cover: click or drop a picture; right click takes it away

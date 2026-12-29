@@ -2,6 +2,9 @@
 #include "MainComponent.h"
 #include "MenuBar.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#if JUCE_MAC || JUCE_LINUX
+ #include <sys/resource.h>
+#endif
 
 class PlaybackApplication : public juce::JUCEApplication
 {
@@ -12,6 +15,15 @@ public:
 
     void initialise (const juce::String& commandLine) override
     {
+       #if JUCE_MAC || JUCE_LINUX
+        // a Mac app may keep 256 files open: a song of 44 tracks with the next one ready is not far from it
+        rlimit limit {};
+        if (getrlimit (RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur < 4096)
+        {
+            limit.rlim_cur = limit.rlim_max == RLIM_INFINITY ? (rlim_t) 4096 : juce::jmin ((rlim_t) 4096, limit.rlim_max);
+            setrlimit (RLIMIT_NOFILE, &limit);
+        }
+       #endif
         juce::Desktop::getInstance().setScreenSaverEnabled (false); // no display sleep during a service
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
         // the lines that JUCE itself puts in the Mac's app menu

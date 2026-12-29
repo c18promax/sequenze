@@ -3,6 +3,8 @@
 // It writes small synthetic stems, plays them through the real callback and checks the output:
 // routing, gain, mute, solo, master, click, LTC and the bar-quantised section jump.
 #include "AudioEngine.h"
+#include "BasePad.h"
+#include <thread>
 #include "MidiClock.h"
 #include "Parts.h"
 #include "Transposer.h"
@@ -79,6 +81,13 @@ struct Capture
 };
 
 void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+
+// Play, and wait for the disk (on a slow machine the start is not immediate)
+void playNow (AudioEngine& e)
+{
+    e.play();
+    for (int i = 0; i < 400 && e.isStarting(); ++i) pump (5);
+}
 
 void render (AudioEngine& e, Capture& cap, double seconds)
 {
@@ -184,7 +193,163 @@ int main()
     juce::AudioDeviceManager dm; // no device opened: the engine is driven by hand
     FakeDevice device;
 
-    // ---- 1. mixer ---------------------------------------------------------------------------------
+// ---- 0. the disk: every sample in its place, copies identical, songs that play with the disk unplugged ----
+    {
+        const auto away = dir.getChildFile ("hdd").getChildFile ("Canzone"); // (a path with /hdd/ counts as another disk)
+        away.createDirectory();
+        // a file where the value says the position (24 bit: 8 million steps)
+        const auto ramp = away.getChildFile ("Rampa.wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (ramp), sr, 2, 24, {}, 0));
+            const int total = (int) sr * 60;
+            juce::AudioBuffer<float> b (2, 4096);
+            for (int p = 0; p < total; p += 4096)
+            {
+                const int n = juce::jmin (4096, total - p);
+                for (int i = 0; i < n; ++i) { b.setSample (0, i, (float) (p + i) / 8388608.0f); b.setSample (1, i, -(float) (p + i) / 8388608.0f); }
+                w->writeFromAudioSampleBuffer (b, 0, n);
+            }
+        }
+        auto wrongAt = [&] (const juce::AudioBuffer<float>& b, juce::int64 p, int n, bool silenceAllowed)
+        {
+            int wrong = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const float v = b.getSample (0, i), want = p + i < (juce::int64) sr * 60 ? (float) (p + i) / 8388608.0f : 0.0f;
+                if (std::abs (v - want) > 1.0e-7f && ! (silenceAllowed && v == 0.0f)) ++wrong;
+                if (std::abs (v + b.getSample (1, i)) > 1.0e-7f) ++wrong;
+            }
+            return wrong;
+        };
+        {
+            // reads and jumps at random while another thread asks for new positions
+            auto file = disk::AudioFile::open (ramp);
+            CHECK (file != nullptr && disk::AudioFile::open (ramp) == file); // opened once
+            disk::DiskStream st (file, 2);
+            st.prepare (sr, 2.0);
+            juce::Random rnd (7);
+            juce::AudioBuffer<float> b (2, 1024);
+            int wrong = 0, late = 0, blocks = 0;
+            for (int j = 0; j < 60; ++j)
+            {
+                const auto at = (juce::int64) (rnd.nextFloat() * (float) sr * 61.0f);
+                st.seek (at);
+                st.setUse (disk::DiskStream::wanted);
+                for (int t = 0; t < 400 && ! st.ready (20000); ++t) juce::Thread::sleep (1);
+                CHECK (st.ready (20000));
+                st.setUse (disk::DiskStream::sounding);
+                const int before = disk::DiskStream::missed.load();
+                for (int k = 0; k < 300; ++k)
+                {
+                    const int n = 1 + rnd.nextInt (1024);
+                    const auto p = st.position();
+                    st.read (b, n);
+                    wrong += wrongAt (b, p, n, true);
+                    ++blocks;
+                    if (k % 4 == 0) juce::Thread::sleep (1);
+                }
+                late += disk::DiskStream::missed.load() - before;
+                if (j % 5 == 0) { st.setUse (disk::DiskStream::parked); juce::Thread::sleep (3); st.read (b, 512); }
+            }
+            CHECK (wrong == 0);
+            std::printf ("disk: %d blocks at random places, %d wrong samples, %d late\n", blocks, wrong, late);
+            // moved under the reader's feet
+            std::atomic<bool> stop { false };
+            std::thread mover ([&] { juce::Random r2 (3); while (! stop) { st.seek ((juce::int64) (r2.nextFloat() * (float) sr * 58.0f)); st.setUse (r2.nextInt (10) == 0 ? disk::DiskStream::parked : disk::DiskStream::sounding); std::this_thread::sleep_for (std::chrono::microseconds (r2.nextInt (3000))); } });
+            int torn = 0;
+            for (int k = 0; k < 20000; ++k)
+            {
+                st.read (b, 256);
+                // whatever it gives must be one stretch of the file, or silence
+                int start = 0;
+                while (start < 256 && b.getSample (0, start) == 0.0f) ++start;
+                for (int i = start + 1; i < 256; ++i)
+                    if (b.getSample (0, i) != 0.0f && std::abs (b.getSample (0, i) - b.getSample (0, i - 1) - 1.0f / 8388608.0f) > 1.0e-7f) { ++torn; break; }
+                if (k % 8 == 0) std::this_thread::sleep_for (std::chrono::microseconds (200));
+            }
+            stop = true;
+            mover.join();
+            CHECK (torn == 0);
+        }
+        // copies
+        auto& copies = disk::Copies::get();
+        const auto here = dir.getChildFile ("Copie");
+        copies.open (here);
+        CHECK (disk::isExternal (ramp) && ! disk::isExternal (fileA));
+        CHECK (copies.readable (ramp) == ramp);
+        const auto small = away.getChildFile ("Piccola.wav");
+        writeWav (small, 12.0, [] (double t) { return t < 6.0 ? 0.3f : 0.1f; }, 44100.0);
+        copies.want ({ ramp, small, away.getChildFile ("Non c'e'.wav") });
+        for (int t = 0; t < 400 && copies.state().done < 2; ++t) pump (25);
+        CHECK (copies.state().done == 2);
+        const auto copy = copies.readable (ramp);
+        CHECK (copy != ramp && copy.hasFileExtension ("flac") && copy.getSize() < ramp.getSize());
+        {
+            auto a = disk::openReader (ramp);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> o (wav.createReaderFor (ramp.createInputStream().release(), true));
+            CHECK (a != nullptr && o != nullptr && a->lengthInSamples == o->lengthInSamples && a->sampleRate == o->sampleRate);
+            juce::AudioBuffer<float> x (2, 65536), y (2, 65536);
+            int different = 0;
+            for (juce::int64 p = 0; p + 65536 < o->lengthInSamples; p += 65536 * 3)
+            {
+                a->read (&x, 0, 65536, p, true, true);
+                o->read (&y, 0, 65536, p, true, true);
+                for (int i = 0; i < 65536; ++i) different += x.getSample (0, i) != y.getSample (0, i) || x.getSample (1, i) != y.getSample (1, i);
+            }
+            CHECK (different == 0);
+        }
+        // the disk is unplugged
+        auto song = makeSong ({ small }, { 0 });
+        CHECK (away.getParentDirectory().moveFileTo (dir.getChildFile ("staccato")));
+        CHECK (! small.existsAsFile() && copies.available (small));
+        {
+            AudioEngine e (dm);
+            const auto r = e.loadSong (song, dir);
+            CHECK (r.ok && r.missing == 0);
+            e.audioDeviceAboutToStart (&device);
+            pump (200);
+            e.setMasterGainDb (0.0f);
+            playNow (e);
+            Capture c;
+            render (e, c, 0.5);
+            CHECK_NEAR (meanAbs (c.ch[0], 4000, 20000), 0.3, 0.01);
+        }
+        // back, and changed: the original again
+        CHECK (dir.getChildFile ("staccato").moveFileTo (away.getParentDirectory()));
+        writeWav (small, 9.0, [] (double) { return 0.45f; });
+        CHECK (copies.readable (small) == small);
+        // from one day to the next
+        copies.open (here);
+        CHECK (copies.readable (ramp) == copy);
+        copies.clear();
+        CHECK (copies.readable (ramp) == ramp && ! copy.existsAsFile());
+        // no room: nothing is copied, nothing breaks
+        const auto keep = copies.keepFree;
+        copies.keepFree = std::numeric_limits<juce::int64>::max() / 2;
+        copies.want ({ ramp });
+        pump (400);
+        CHECK (copies.state().done == 0 && copies.state().full);
+        copies.keepFree = keep;
+        copies.want ({});
+    }
+
+    // the pad that comes with the app: the key it says, no seam, the same level in every key
+    for (int k = 0; k < 12; k += 5)
+    {
+        std::vector<float> l, r;
+        CHECK (pbc::renderBasePad (k, sr, l, r) && l.size() == r.size() && l.size() > (size_t) (sr * 30.0));
+        double sum = 0.0, step = 0.0;
+        for (size_t i = 0; i < l.size(); ++i) { sum += (double) l[i] * l[i]; if (i > 0) step = std::max (step, (double) std::abs (l[i] - l[i - 1])); }
+        CHECK_NEAR (std::sqrt (sum / (double) l.size()), 0.158, 0.04);
+        CHECK (std::abs (l.front() - l.back()) <= step);
+        auto level = [&] (double f) { double re = 0, im = 0; for (size_t i = 0; i < l.size(); ++i) { re += l[i] * std::cos (2 * M_PI * f * (double) i / sr); im += l[i] * std::sin (2 * M_PI * f * (double) i / sr); } return std::hypot (re, im); };
+        const double root = 440.0 * std::pow (2.0, (48 + k - 69) / 12.0);
+        CHECK (level (std::round (root * (double) l.size() / sr) * sr / (double) l.size()) > 20.0 * level (std::round (root * std::pow (2.0, 1.0 / 12.0) * (double) l.size() / sr) * sr / (double) l.size()));
+    }
+
+        // ---- 1. mixer ---------------------------------------------------------------------------------
     {
         AudioEngine e (dm);
         const auto r = e.loadSong (makeSong ({ fileA, fileB }, { 0, 1 }), dir);
@@ -192,7 +357,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (700); // let the readers fill their buffers
         e.setMasterGainDb (0.0f);
-        e.play();
+        playNow (e);
 
         Capture c;
         render (e, c, 0.5);
@@ -257,7 +422,7 @@ int main()
         e.setClickChannel (5);      // output 6 only
         e.setClickEnabled (true);
         e.setLtc (7, pbc::LtcRate::Fps25, 0.5f); // output 8
-        e.play();
+        playNow (e);
 
         Capture c;
         render (e, c, 2.2);
@@ -292,7 +457,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (700);
         e.setLtc (7, pbc::LtcRate::Fps25, 0.5f);
-        e.play();
+        playNow (e);
 
         Capture c;
         render (e, c, 2.5);               // now at ~2.5 s: inside bar 2 of section 0 (value 0.1)
@@ -351,7 +516,7 @@ int main()
         e.loadSong (makeSong ({ fileA }, { 0 }), dir);
         e.audioDeviceAboutToStart (&device);
         pump (500);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 0.3);
         e.fadeOutAndStop (1.0);
@@ -384,7 +549,7 @@ int main()
             e.audioDeviceAboutToStart (&device);
             pump (700);
             e.locate ((int64_t) (7.0 * sr)); // 1 s before the 8 s marker change
-            e.play();
+            playNow (e);
             Capture c;
             render (e, c, 2.0);
             CHECK_NEAR (meanAbs (c.ch[0], (size_t) (0.2 * sr), (size_t) (0.9 * sr)), 0.1, 0.002);
@@ -404,7 +569,7 @@ int main()
             CHECK (r.ok);
             e.audioDeviceAboutToStart (&device);
             pump (700);
-            e.play();
+            playNow (e);
             Capture c;
             render (e, c, 2.0);
             double sq = 0.0;
@@ -454,7 +619,7 @@ int main()
 
         e.audioDeviceAboutToStart (&device);
         pump (500);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 1.0);
         auto rms = [&] (int ch) { double q = 0; size_t a = (size_t) (0.3 * sr), b = c.size(); for (size_t i = a; i < b; ++i) q += (double) c.ch[(size_t) ch][i] * c.ch[(size_t) ch][i]; return std::sqrt (q / (double) (b - a)); };
@@ -603,7 +768,7 @@ int main()
         e.setStemMonoOutput (0, 3);
         e.audioDeviceAboutToStart (&device);
         pump (500);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 1.0);
         const auto a = (size_t) (0.3 * sr), b = (size_t) (0.9 * sr);
@@ -637,7 +802,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (600);
         CHECK (e.playBlocks().size() == 4);
-        e.play();
+        playNow (e);
 
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
@@ -679,7 +844,7 @@ int main()
         e.audioDeviceAboutToStart (&device);
         pump (600);
         e.toggleBlockLoop (1);           // B in loop, set before starting
-        e.play();
+        playNow (e);
 
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
@@ -727,7 +892,7 @@ int main()
         e.loadSong (song, dir);
         e.audioDeviceAboutToStart (&device);
         pump (600);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -774,7 +939,7 @@ int main()
         e.loadSong (song, dir);
         e.audioDeviceAboutToStart (&device);
         pump (600);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -822,7 +987,7 @@ int main()
         pump (600);
         e.locate ((int64_t) (14.0 * sr));
         pump (100);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -869,7 +1034,7 @@ int main()
         e.setGuideChannel (3);
         pump (300);
         e.housekeeping();
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -914,7 +1079,7 @@ int main()
         e.setClickChannel (2);
         e.audioDeviceAboutToStart (&device);
         pump (600);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -958,7 +1123,7 @@ int main()
         e.toggleLoopCell (1, 0);       // only in the second section (bars 2-3 = 4..8 s)
         e.setLoopOutput (0, 3, 0);     // mono on output 4
         pump (300);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 10.0);
         auto lvl = [&] (double a, double b) { return meanAbs (c.ch[3], (size_t) (a * sr), (size_t) (b * sr)); };
@@ -1008,7 +1173,7 @@ int main()
         e.housekeeping();
         CHECK (e.generatedGuideActive());
         pump (300);
-        e.play();
+        playNow (e);
         Capture c;
         std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
         float* ptrs[numOut];
@@ -1046,7 +1211,7 @@ int main()
         e.setClickChannel (2);
         e.setClickLevels (1.0f, 0.7f, 0.0f, 0.0f);
         e.setClickEnabled (true);
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 3.0);                                  // bar 1.5
         const double barBefore = e.getSong().tempo.secondsToBar (e.positionSeconds());
@@ -1089,7 +1254,7 @@ int main()
         pump (400);
         const int64_t trigger = (int64_t) (4.0 * sr) + 77; // not on a block boundary on purpose
         eb.armStartWith (&ea, trigger, -1, false);
-        ea.play();
+        playNow (ea);
 
         std::vector<float> outv;
         std::vector<std::vector<float>> bufA (numOut, std::vector<float> ((size_t) blockSize)), bufB = bufA, bufC = bufA;
@@ -1148,7 +1313,7 @@ int main()
         eb.armStartWith (&ea, end, (int) ea.playBlocks().size() - 1, false);
         ea.locate ((int64_t) (4.5 * sr));
         pump (200);
-        ea.play();
+        playNow (ea);
         std::vector<float> outv;
         std::vector<std::vector<float>> bufA (numOut, std::vector<float> ((size_t) blockSize)), bufB = bufA;
         float* pa[numOut]; float* pb[numOut];
@@ -1351,7 +1516,7 @@ int main()
         e.setClickEnabled (true);
         for (int i = 0; i < 200 && ! e.clickMaskReady(); ++i) pump (10);
         CHECK (e.clickMaskReady());
-        e.play();
+        playNow (e);
         Capture c;
         render (e, c, 7.5);
         auto peak = [&] (double from, double to) { double p = 0; for (size_t i = (size_t) (from * sr); i < (size_t) (to * sr); ++i) p = std::max (p, (double) std::abs (c.ch[5][i])); return p; };
@@ -1362,7 +1527,7 @@ int main()
         // the option off: the app's click everywhere
         e.setClickAuto (false);
         e.stop();
-        e.play();
+        playNow (e);
         Capture c2;
         render (e, c2, 2.0);
         double p2 = 0; for (size_t i = 0; i < c2.size(); ++i) p2 = std::max (p2, (double) std::abs (c2.ch[5][i]));
@@ -1396,7 +1561,7 @@ int main()
             e.setClickChannel (5);
             e.setClickEnabled (round != 2);
             for (int i = 0; i < 200 && ! e.clickMaskReady(); ++i) pump (10);
-            e.play();
+            playNow (e);
             Capture c;
             render (e, c, 11.5);
             auto peak = [&] (int ch, double from, double to) { double p = 0; for (size_t i = (size_t) (from * sr); i < (size_t) (to * sr); ++i) p = std::max (p, (double) std::abs (c.ch[(size_t) ch][i])); return p; };
@@ -1432,7 +1597,7 @@ int main()
         CHECK (! e.isStemMissing (0) && e.isStemMissing (1) && ! e.isStemMissing (2));
         e.audioDeviceAboutToStart (&device);
         e.setClickEnabled (false);
-        e.play();
+        playNow (e);
         Capture cap;
         render (e, cap, 1.0);
         CHECK_NEAR (meanAbs (cap.ch[0], 24000, 40000), 0.25, 0.01);

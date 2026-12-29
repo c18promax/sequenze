@@ -21,6 +21,7 @@ public:
     static int lanesTopFixed() { return ui::metrics.rulerH + ui::metrics.sectionH; } // ruler + arrangement row: the folded timeline
     explicit TimelineComponent (AudioEngine& e);
 
+    void updateStemPeaks (StemPeaks p);
     void setStemPeaks (StemPeaks p);
     void songChanged();              // new song or replaced structure: refit and repaint
     void arrangementChanged();       // blocks added / removed / another arrangement chosen

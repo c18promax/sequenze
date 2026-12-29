@@ -264,7 +264,7 @@ struct ShortcutCard : juce::Component
         #define PBC_HOME "Home"
         #define PBC_PAGE "Pag giu' / su"
        #endif
-        static const std::vector<Line> l { { "Play / pausa", "Spazio" }, { "Torna all'inizio", PBC_HOME }, { "Vai a una parte", "1 - 9" }, { "Ripeti questa parte", "L" },
+        static const std::vector<Line> l { { "Play / pausa", "Spazio" }, { "Torna all'inizio", PBC_HOME }, { "Apri / chiudi la timeline", "Tab" }, { "Vai a una parte", "1 - 9" }, { "Ripeti questa parte", "L" },
                                            { "Canzone dopo / prima", PBC_PAGE }, { "Comando a voce", "V" }, { "Annulla / ripeti", PBC_CMD "Z / " PBC_CMD "Y" },
                                            { "Zoom", PBC_CMD "+ / - / 0" }, { "In Edit: batti l'uno", "T" }, { "In Edit: nuova parte", "P" }, { "In Edit: sposta la griglia", "Frecce" } };
         return l;
