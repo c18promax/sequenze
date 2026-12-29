@@ -204,6 +204,10 @@ if(PBC_BUILD_APP)
         JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:PlaybackCustom,JUCE_PRODUCT_NAME>"
         JUCE_APPLICATION_VERSION_STRING="${PBC_VERSION}")
 
+    # Mac: only the small areas that changed are drawn (the default way draws the rectangle around all of them:
+    # while playing that is most of the window, at every frame)
+    target_compile_definitions(PlaybackCustom PRIVATE $<$<PLATFORM_ID:Darwin>:JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1>)
+
     option(PBC_SELFTEST "The app covers the screen by itself, writes what it did and quits (for GitHub's Macs)" OFF)
     if(PBC_SELFTEST)
         target_compile_definitions(PlaybackCustom PRIVATE PBC_SELFTEST=1)
@@ -245,7 +249,8 @@ function(pbc_dev_target name) # the same flags for both, so the compiler cache b
     target_sources(${name} PRIVATE ${ARGN} ${PBC_APP_SOURCES})
     target_include_directories(${name} PRIVATE app)
     target_compile_definitions(${name} PRIVATE PBC_HAS_WHISPER=$<BOOL:${PBC_WITH_WHISPER}> JUCE_MODAL_LOOPS_PERMITTED=1
-        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_APPLICATION_NAME_STRING="Sequenze" JUCE_APPLICATION_VERSION_STRING="dev")
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_APPLICATION_NAME_STRING="Sequenze" JUCE_APPLICATION_VERSION_STRING="dev"
+        $<$<PLATFORM_ID:Darwin>:JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1>)
     target_link_libraries(${name} PRIVATE pbc_core pbc_rubberband pbc_fonts pbc_guidekit $<$<BOOL:${PBC_WITH_WHISPER}>:whisper>
         juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats juce::juce_events juce::juce_gui_basics)
 endfunction()
