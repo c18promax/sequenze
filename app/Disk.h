@@ -16,6 +16,20 @@
 namespace disk
 {
 // ---------------------------------------------------------------------------------------------
+// A small file kept in memory for as long as someone reads it, shared by all of them. For MP3: the decoder walks
+// through all of it anyway (macOS twice, only to know how long it is), and after that the disk is left alone.
+// Null: too big, or enough is kept already.
+// ---------------------------------------------------------------------------------------------
+struct WholeFile
+{
+    static std::shared_ptr<const WholeFile> get (const juce::File&, bool onlyIfThere = false); // any thread
+    ~WholeFile() { kept -= size; }
+    juce::HeapBlock<char> data;
+    juce::int64 size = 0;
+    static std::atomic<juce::int64> kept; // bytes, all together
+};
+
+// ---------------------------------------------------------------------------------------------
 // A file read in pieces of `window` bytes, whatever the size the decoder asks for
 // ---------------------------------------------------------------------------------------------
 class BulkInput : public juce::InputStream
@@ -25,6 +39,7 @@ public:
     bool ok() const { return in.openedOk(); }
     void setWindow (int bytes) { window = juce::jmax (4096, bytes); }
     void forget();                         // gives the memory of the window back
+    void keep (std::shared_ptr<const WholeFile> w) { if (w != nullptr && w->size == length) { whole = std::move (w); forget(); } }
     juce::int64 getTotalLength() override { return length; }
     juce::int64 getPosition() override { return pos; }
     bool setPosition (juce::int64 p) override { pos = juce::jlimit ((juce::int64) 0, length, p); return true; }
@@ -39,6 +54,7 @@ private:
     int window, have = 0;
     juce::HeapBlock<char> data;
     int room = 0;
+    std::shared_ptr<const WholeFile> whole; // then the disk is not needed
 };
 
 // A reader for the file (its copy on this computer, if there is one). Null if it cannot be read. Any thread.
