@@ -26,8 +26,6 @@
 #include <time.h>
 
 // with gperftools preloaded (LD_PRELOAD=libprofiler.so.0 PROF=folder) every measure also writes a profile
-extern "C" int ProfilerStart (const char*) __attribute__ ((weak));
-extern "C" void ProfilerStop() __attribute__ ((weak));
 
 namespace
 {
@@ -135,11 +133,13 @@ void measure (const char* what, int ms, StallWatch& w)
     const auto a = cpuNow();
     const double audio0 = BenchDevice::audioCpuMs.load();
     const double t0 = juce::Time::getMillisecondCounterHiRes();
-    const char* prof = getenv ("PROF");
-    if (prof != nullptr && ProfilerStart != nullptr)
-        ProfilerStart ((juce::String (prof) + "/" + juce::String (what).retainCharacters ("abcdefghijklmnopqrstuvwxyz") + ".prof").toRawUTF8());
+    const char* prof = getenv ("PROF"); // with libprofiler.so preloaded
+    const auto profilerStart = (int (*) (const char*)) dlsym (RTLD_DEFAULT, "ProfilerStart");
+    const auto profilerStop = (void (*)()) dlsym (RTLD_DEFAULT, "ProfilerStop");
+    if (prof != nullptr && profilerStart != nullptr)
+        profilerStart ((juce::String (prof) + "/" + juce::String (what).retainCharacters ("abcdefghijklmnopqrstuvwxyz") + ".prof").toRawUTF8());
     pump (ms);
-    if (prof != nullptr && ProfilerStop != nullptr) ProfilerStop();
+    if (prof != nullptr && profilerStop != nullptr) profilerStop();
     const double sec = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
     const auto b = cpuNow();
     const double audio = BenchDevice::audioCpuMs.load() - audio0;
