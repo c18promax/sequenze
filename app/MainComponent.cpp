@@ -1158,6 +1158,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         togglePlay();
         return true;
     }
+    if (k == juce::KeyPress::tabKey && dynamic_cast<juce::TextEditor*> (getCurrentlyFocusedComponent()) == nullptr)
+    {
+        if (timelineButton.isVisible()) timelineButton.onClick(); // opens and folds the timeline
+        return true;                                              // (never a walk from button to button)
+    }
     if (k == juce::KeyPress::homeKey)
     {
         engine.stop();

@@ -692,6 +692,27 @@ int main (int argc, char** argv)
                     if (std::abs (ui::Fader::posToDb (ui::Fader::dbToPos (d)) - d) > 0.01f) check (false, "fader: there and back");
                 check (ui::Fader::dbToPos (0.0f) - ui::Fader::dbToPos (-18.0f) > 0.5f, "fader: half of the travel between 0 and -18");
                 {
+                    // Tab, as the window gets it: the timeline folds and opens; not while one writes
+                    const bool hid = mc->settings.timelineHidden;
+                    mc->grabKeyboardFocus();
+                    pump (100);
+                    auto* peer = mc->getPeer();
+                    peer->handleKeyPress (juce::KeyPress (juce::KeyPress::tabKey));
+                    check (mc->settings.timelineHidden != hid, "Tab folds the timeline");
+                    peer->handleKeyPress (juce::KeyPress (juce::KeyPress::tabKey));
+                    check (mc->settings.timelineHidden == hid, "Tab opens it again");
+                    juce::TextEditor field;
+                    mc->addAndMakeVisible (field);
+                    field.setBounds (0, 0, 100, 24);
+                    field.grabKeyboardFocus();
+                    pump (100);
+                    check (field.hasKeyboardFocus (true), "the field has the focus");
+                    mc->keyPressed (juce::KeyPress (juce::KeyPress::tabKey));
+                    check (mc->settings.timelineHidden == hid, "Tab in a field leaves the timeline alone");
+                    mc->removeChildComponent (&field);
+                    mc->grabKeyboardFocus();
+                }
+                {
                     // the menus at the top of the screen
                     juce::DocumentWindow dw ("prova", juce::Colours::black, 0);
                     MenuBar bar (*mc, dw, [] {});
