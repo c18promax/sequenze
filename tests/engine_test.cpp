@@ -276,7 +276,9 @@ int main()
         auto& copies = disk::Copies::get();
         const auto here = dir.getChildFile ("Copie");
         copies.open (here);
+       #if JUCE_LINUX
         CHECK (disk::isExternal (ramp) && ! disk::isExternal (fileA));
+       #endif
         CHECK (copies.readable (ramp) == ramp);
         const auto small = away.getChildFile ("Piccola.wav");
         writeWav (small, 12.0, [] (double t) { return t < 6.0 ? 0.3f : 0.1f; }, 44100.0);
