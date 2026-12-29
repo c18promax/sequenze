@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+# just enough of ffmpeg for the tests: -i in.wav -b:a 192k out.mp3
+import sys, wave, lameenc, numpy as np
+a = sys.argv[1:]; src = a[a.index('-i') + 1]; out = a[-1]; kb = int(a[a.index('-b:a') + 1][:-1]) if '-b:a' in a else 192
+w = wave.open(src); n = w.getnframes(); ch = w.getnchannels(); sw = w.getsampwidth(); raw = np.frombuffer(w.readframes(n), np.uint8).reshape(-1, sw)
+x = (raw[:, -2].astype(np.int32) | (raw[:, -1].astype(np.int8).astype(np.int32) << 8)).astype(np.int16)
+e = lameenc.Encoder(); e.set_bit_rate(kb); e.set_in_sample_rate(w.getframerate()); e.set_channels(ch); e.set_quality(7); e.silence()
+open(out, 'wb').write(bytes(e.encode(x.tobytes())) + bytes(e.flush()))

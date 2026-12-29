@@ -7,17 +7,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-latest, macos-26]
+        os: [macos-15-intel, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: brew install ffmpeg >/dev/null; pip3 install --break-system-packages numpy; sysctl -n machdep.cpu.brand_string
+      - run: pip3 install --break-system-packages numpy lameenc | tail -1; echo "$PWD/prova" >> $GITHUB_PATH; sysctl -n machdep.cpu.brand_string
       - run: cmake -S . -B build -DPBC_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release -DPBC_BUILD_ENGINE_TEST=ON -DPBC_BUILD_BENCH=ON -DPBC_WITH_WHISPER=OFF
       - run: cmake --build build --config Release --target pbc_engine_test pbc_ui_bench pbc_tests -j4
       - run: |
           python3 tests/make_song.py /tmp/s/wav 300 44100
           mkdir -p /tmp/s/mp3 /tmp/s/m4a
-          for f in /tmp/s/wav/*.wav; do b=$(basename "$f" .wav); ffmpeg -loglevel error -i "$f" -b:a 320k "/tmp/s/mp3/$b.mp3"; ffmpeg -loglevel error -i "$f" -b:a 256k "/tmp/s/m4a/$b.m4a"; done
+          for f in /tmp/s/wav/*.wav; do b=$(basename "$f" .wav); ffmpeg -loglevel error -i "$f" -b:a 320k "/tmp/s/mp3/$b.mp3"; afconvert -f m4af -d aac -b 256000 "$f" "/tmp/s/m4a/$b.m4a"; done
           sudo purge
           B=$(ls -d build/pbc_ui_bench_artefacts/Release/pbc_ui_bench* | head -1); [ -d "$B" ] && B="$B/Contents/MacOS/pbc_ui_bench"
           mkdir -p /tmp/p; perl -e 'alarm 420; exec @ARGV' "$B" /tmp/s /tmp/p disco 2>&1 | grep -v ALSA | cut -c1-190
