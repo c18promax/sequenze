@@ -26,7 +26,9 @@ void SectionBar::resized()
         arrW = getWidth() < 900 ? 100 : 130;
         arrangementButton.setFontSize (13.0f);
         arrangementButton.setTriAfter (true);
-        arrangementButton.setBounds (getWidth() - 96, getHeight() / 2 - 17, 96, 34);
+        // in the middle of what is left between the blocks and the edge of the card (16 px further right)
+        const int half = getWidth() - (chipsRight() + getWidth() + 16) / 2;
+        arrangementButton.setBounds (getWidth() - 2 * half, getHeight() / 2 - 17, 2 * half, 34);
         clampScroll();
         return;
     }
@@ -241,12 +243,18 @@ void SectionBar::paintBoard (juce::Graphics& g)
     const int current = engine.currentBlock(), pending = engine.pendingJumpBlock();
     const auto clip = g.getClipBounds();
     const float h = (float) getHeight(), rad = 14.0f, tk = juce::jmin (k, 1.7f);
+    auto paintChips = [&] (juce::Rectangle<int> part, const juce::Image* mask)
     {
+        if (! part.intersects (clip)) return;
         const juce::Graphics::ScopedSaveState saved (g);
-        g.reduceClipRegion (cardW + 12, 0, chipsRight() - cardW - 12, getHeight());
+        g.reduceClipRegion (part);
+        if (mask != nullptr)
+            g.reduceClipRegion (*mask, juce::AffineTransform::scale ((float) part.getWidth() / (float) mask->getWidth(), (float) part.getHeight() / (float) mask->getHeight())
+                                                             .translated ((float) part.getX(), (float) part.getY()));
         for (int i = 0; i <= (int) blocks.size(); ++i)
         {
             const float x = chipX (i);
+            if (x > (float) part.getRight() + 8.0f || x + (float) chipW < (float) part.getX() - 8.0f) continue;
             if (x > (float) clip.getRight() + 8.0f || x + (float) chipW < (float) clip.getX() - 8.0f) continue;
             const auto r = juce::Rectangle<float> (x, 8.0f, (float) chipW, h - 16.0f);
             if (i == (int) blocks.size())
@@ -324,6 +332,26 @@ void SectionBar::paintBoard (juce::Graphics& g)
             g.setColour (ui::col::accent);
             g.fillRect (chipX (dropAt) - (float) gap * 0.5f - 1.5f, 4.0f, 3.0f, h - 8.0f);
         }
+    };
+    {
+        // where the row goes on, the blocks fade out instead of being cut
+        static const auto ramp = [] (bool toRight)
+        {
+            juce::Image m (juce::Image::ARGB, 64, 4, true);
+            for (int x = 0; x < 64; ++x)
+            {
+                const float t = ((float) (toRight ? 63 - x : x) + 0.5f) / 64.0f;
+                for (int y = 0; y < 4; ++y) m.setPixelAt (x, y, juce::Colours::white.withAlpha (t * t * (3.0f - 2.0f * t)));
+            }
+            return m;
+        };
+        static const juce::Image out = ramp (true), in = ramp (false);
+        auto row = juce::Rectangle<int> (cardW + 12, 0, chipsRight() - cardW - 12, getHeight());
+        constexpr int soft = 56;
+        const float content = (float) (((int) blocks.size() + 1) * (chipW + gap));
+        if (scrollX > 0.5f) paintChips (row.removeFromLeft (soft), &in);
+        if (content - scrollX > (float) row.getRight() - (float) (cardW + 12) + 0.5f) paintChips (row.removeFromRight (soft), &out);
+        paintChips (row, nullptr);
     }
     if (clip.getX() > cardW + 8) return;
     // what plays, what comes next
