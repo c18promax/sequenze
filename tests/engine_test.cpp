@@ -344,7 +344,7 @@ int main()
         for (size_t i = 0; i < l.size(); ++i) { sum += (double) l[i] * l[i]; if (i > 0) step = std::max (step, (double) std::abs (l[i] - l[i - 1])); }
         CHECK_NEAR (std::sqrt (sum / (double) l.size()), 0.158, 0.04);
         CHECK (std::abs (l.front() - l.back()) <= step);
-        auto level = [&] (double f) { double re = 0, im = 0; for (size_t i = 0; i < l.size(); ++i) { re += l[i] * std::cos (2 * M_PI * f * (double) i / sr); im += l[i] * std::sin (2 * M_PI * f * (double) i / sr); } return std::hypot (re, im); };
+        auto level = [&] (double f) { double re = 0, im = 0; for (size_t i = 0; i < l.size(); ++i) { re += l[i] * std::cos (2 * juce::MathConstants<double>::pi * f * (double) i / sr); im += l[i] * std::sin (2 * juce::MathConstants<double>::pi * f * (double) i / sr); } return std::hypot (re, im); };
         const double root = 440.0 * std::pow (2.0, (48 + k - 69) / 12.0);
         CHECK (level (std::round (root * (double) l.size() / sr) * sr / (double) l.size()) > 20.0 * level (std::round (root * std::pow (2.0, 1.0 / 12.0) * (double) l.size() / sr) * sr / (double) l.size()));
     }
