@@ -26,6 +26,7 @@ juce::StringArray monoNames (int numOut)
 MixerStrip::MixerStrip (const Config& c) : cfg (c)
 {
     addAndMakeVisible (fader);
+    fader.setBufferedToImage (true); // drawn again only when it moves, not every time the meter beside it does
     addAndMakeVisible (meter);
     if (cfg.hasMoreButton)
     {

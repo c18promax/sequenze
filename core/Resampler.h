@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace pbc
@@ -31,6 +32,6 @@ private:
     double ratio_;
     int half_ = 32;
     int taps_ = 64;
-    std::vector<float> table_; // (phases + 1) rows of taps_ coefficients
+    std::shared_ptr<const std::vector<float>> table_; // (phases + 1) rows of taps_ coefficients; one for all with this ratio
 };
 } // namespace pbc
