@@ -3,6 +3,8 @@
 // It writes small synthetic stems, plays them through the real callback and checks the output:
 // routing, gain, mute, solo, master, click, LTC and the bar-quantised section jump.
 #include "AudioEngine.h"
+#include "BasePad.h"
+#include <thread>
 #include "MidiClock.h"
 #include "Parts.h"
 #include "Transposer.h"
@@ -184,7 +186,163 @@ int main()
     juce::AudioDeviceManager dm; // no device opened: the engine is driven by hand
     FakeDevice device;
 
-    // ---- 1. mixer ---------------------------------------------------------------------------------
+// ---- 0. the disk: every sample in its place, copies identical, songs that play with the disk unplugged ----
+    {
+        const auto away = dir.getChildFile ("hdd").getChildFile ("Canzone"); // (a path with /hdd/ counts as another disk)
+        away.createDirectory();
+        // a file where the value says the position (24 bit: 8 million steps)
+        const auto ramp = away.getChildFile ("Rampa.wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (ramp), sr, 2, 24, {}, 0));
+            const int total = (int) sr * 60;
+            juce::AudioBuffer<float> b (2, 4096);
+            for (int p = 0; p < total; p += 4096)
+            {
+                const int n = juce::jmin (4096, total - p);
+                for (int i = 0; i < n; ++i) { b.setSample (0, i, (float) (p + i) / 8388608.0f); b.setSample (1, i, -(float) (p + i) / 8388608.0f); }
+                w->writeFromAudioSampleBuffer (b, 0, n);
+            }
+        }
+        auto wrongAt = [&] (const juce::AudioBuffer<float>& b, juce::int64 p, int n, bool silenceAllowed)
+        {
+            int wrong = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const float v = b.getSample (0, i), want = p + i < (juce::int64) sr * 60 ? (float) (p + i) / 8388608.0f : 0.0f;
+                if (std::abs (v - want) > 1.0e-7f && ! (silenceAllowed && v == 0.0f)) ++wrong;
+                if (std::abs (v + b.getSample (1, i)) > 1.0e-7f) ++wrong;
+            }
+            return wrong;
+        };
+        {
+            // reads and jumps at random while another thread asks for new positions
+            auto file = disk::AudioFile::open (ramp);
+            CHECK (file != nullptr && disk::AudioFile::open (ramp) == file); // opened once
+            disk::DiskStream st (file, 2);
+            st.prepare (sr, 2.0);
+            juce::Random rnd (7);
+            juce::AudioBuffer<float> b (2, 1024);
+            int wrong = 0, late = 0, blocks = 0;
+            for (int j = 0; j < 60; ++j)
+            {
+                const auto at = (juce::int64) (rnd.nextFloat() * (float) sr * 61.0f);
+                st.seek (at);
+                st.setUse (disk::DiskStream::wanted);
+                for (int t = 0; t < 400 && ! st.ready (20000); ++t) juce::Thread::sleep (1);
+                CHECK (st.ready (20000));
+                st.setUse (disk::DiskStream::sounding);
+                const int before = disk::DiskStream::missed.load();
+                for (int k = 0; k < 300; ++k)
+                {
+                    const int n = 1 + rnd.nextInt (1024);
+                    const auto p = st.position();
+                    st.read (b, n);
+                    wrong += wrongAt (b, p, n, true);
+                    ++blocks;
+                    if (k % 4 == 0) juce::Thread::sleep (1);
+                }
+                late += disk::DiskStream::missed.load() - before;
+                if (j % 5 == 0) { st.setUse (disk::DiskStream::parked); juce::Thread::sleep (3); st.read (b, 512); }
+            }
+            CHECK (wrong == 0);
+            std::printf ("disk: %d blocks at random places, %d wrong samples, %d late\n", blocks, wrong, late);
+            // moved under the reader's feet
+            std::atomic<bool> stop { false };
+            std::thread mover ([&] { juce::Random r2 (3); while (! stop) { st.seek ((juce::int64) (r2.nextFloat() * (float) sr * 58.0f)); st.setUse (r2.nextInt (10) == 0 ? disk::DiskStream::parked : disk::DiskStream::sounding); std::this_thread::sleep_for (std::chrono::microseconds (r2.nextInt (3000))); } });
+            int torn = 0;
+            for (int k = 0; k < 20000; ++k)
+            {
+                st.read (b, 256);
+                // whatever it gives must be one stretch of the file, or silence
+                int start = 0;
+                while (start < 256 && b.getSample (0, start) == 0.0f) ++start;
+                for (int i = start + 1; i < 256; ++i)
+                    if (b.getSample (0, i) != 0.0f && std::abs (b.getSample (0, i) - b.getSample (0, i - 1) - 1.0f / 8388608.0f) > 1.0e-7f) { ++torn; break; }
+                if (k % 8 == 0) std::this_thread::sleep_for (std::chrono::microseconds (200));
+            }
+            stop = true;
+            mover.join();
+            CHECK (torn == 0);
+        }
+        // copies
+        auto& copies = disk::Copies::get();
+        const auto here = dir.getChildFile ("Copie");
+        copies.open (here);
+        CHECK (disk::isExternal (ramp) && ! disk::isExternal (fileA));
+        CHECK (copies.readable (ramp) == ramp);
+        const auto small = away.getChildFile ("Piccola.wav");
+        writeWav (small, 12.0, [] (double t) { return t < 6.0 ? 0.3f : 0.1f; }, 44100.0);
+        copies.want ({ ramp, small, away.getChildFile ("Non c'e'.wav") });
+        for (int t = 0; t < 400 && copies.state().done < 2; ++t) pump (25);
+        CHECK (copies.state().done == 2);
+        const auto copy = copies.readable (ramp);
+        CHECK (copy != ramp && copy.hasFileExtension ("flac") && copy.getSize() < ramp.getSize());
+        {
+            auto a = disk::openReader (ramp);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> o (wav.createReaderFor (ramp.createInputStream().release(), true));
+            CHECK (a != nullptr && o != nullptr && a->lengthInSamples == o->lengthInSamples && a->sampleRate == o->sampleRate);
+            juce::AudioBuffer<float> x (2, 65536), y (2, 65536);
+            int different = 0;
+            for (juce::int64 p = 0; p + 65536 < o->lengthInSamples; p += 65536 * 3)
+            {
+                a->read (&x, 0, 65536, p, true, true);
+                o->read (&y, 0, 65536, p, true, true);
+                for (int i = 0; i < 65536; ++i) different += x.getSample (0, i) != y.getSample (0, i) || x.getSample (1, i) != y.getSample (1, i);
+            }
+            CHECK (different == 0);
+        }
+        // the disk is unplugged
+        auto song = makeSong ({ small }, { 0 });
+        CHECK (away.getParentDirectory().moveFileTo (dir.getChildFile ("staccato")));
+        CHECK (! small.existsAsFile() && copies.available (small));
+        {
+            AudioEngine e (dm);
+            const auto r = e.loadSong (song, dir);
+            CHECK (r.ok && r.missing == 0);
+            e.audioDeviceAboutToStart (&device);
+            pump (200);
+            e.setMasterGainDb (0.0f);
+            e.play();
+            Capture c;
+            render (e, c, 0.5);
+            CHECK_NEAR (meanAbs (c.ch[0], 4000, 20000), 0.3, 0.01);
+        }
+        // back, and changed: the original again
+        CHECK (dir.getChildFile ("staccato").moveFileTo (away.getParentDirectory()));
+        writeWav (small, 9.0, [] (double) { return 0.45f; });
+        CHECK (copies.readable (small) == small);
+        // from one day to the next
+        copies.open (here);
+        CHECK (copies.readable (ramp) == copy);
+        copies.clear();
+        CHECK (copies.readable (ramp) == ramp && ! copy.existsAsFile());
+        // no room: nothing is copied, nothing breaks
+        const auto keep = copies.keepFree;
+        copies.keepFree = std::numeric_limits<juce::int64>::max() / 2;
+        copies.want ({ ramp });
+        pump (400);
+        CHECK (copies.state().done == 0 && copies.state().full);
+        copies.keepFree = keep;
+        copies.want ({});
+    }
+
+    // the pad that comes with the app: the key it says, no seam, the same level in every key
+    for (int k = 0; k < 12; k += 5)
+    {
+        std::vector<float> l, r;
+        CHECK (pbc::renderBasePad (k, sr, l, r) && l.size() == r.size() && l.size() > (size_t) (sr * 30.0));
+        double sum = 0.0, step = 0.0;
+        for (size_t i = 0; i < l.size(); ++i) { sum += (double) l[i] * l[i]; if (i > 0) step = std::max (step, (double) std::abs (l[i] - l[i - 1])); }
+        CHECK_NEAR (std::sqrt (sum / (double) l.size()), 0.158, 0.04);
+        CHECK (std::abs (l.front() - l.back()) <= step);
+        auto level = [&] (double f) { double re = 0, im = 0; for (size_t i = 0; i < l.size(); ++i) { re += l[i] * std::cos (2 * M_PI * f * (double) i / sr); im += l[i] * std::sin (2 * M_PI * f * (double) i / sr); } return std::hypot (re, im); };
+        const double root = 440.0 * std::pow (2.0, (48 + k - 69) / 12.0);
+        CHECK (level (std::round (root * (double) l.size() / sr) * sr / (double) l.size()) > 20.0 * level (std::round (root * std::pow (2.0, 1.0 / 12.0) * (double) l.size() / sr) * sr / (double) l.size()));
+    }
+
+        // ---- 1. mixer ---------------------------------------------------------------------------------
     {
         AudioEngine e (dm);
         const auto r = e.loadSong (makeSong ({ fileA, fileB }, { 0, 1 }), dir);
