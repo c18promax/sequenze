@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,8 +21,9 @@ jobs:
           sudo purge
           B=$(ls -d build/pbc_ui_bench_artefacts/Release/pbc_ui_bench* | head -1); [ -d "$B" ] && B="$B/Contents/MacOS/pbc_ui_bench"
           mkdir -p /tmp/p; perl -e 'alarm 420; exec @ARGV' "$B" /tmp/s /tmp/p disco 2>&1 | grep -v ALSA | cut -c1-190
-          SKINS=3 perl -e 'alarm 200; exec @ARGV' "$B" /tmp/s/wav /tmp/p fluido 2>&1 || true
+          mkdir -p /tmp/prof; SAMPLE=/tmp/prof SKINS=0,3 perl -e 'alarm 260; exec @ARGV' "$B" /tmp/s/wav /tmp/p fluido 2>&1 || true
+          for f in /tmp/prof/suona*; do echo "#### $f"; grep -n "Sort by top of stack" -A45 "$f" | cut -c1-150; grep -E "paint|tick|Repaint|CA::|draw" "$f" | sed 's/^[ +!:|]*//' | sort -rn | awk '!s[$2$3$4]++' | head -70 | cut -c1-170; done
         timeout-minutes: 14
       - run: |
-          E=$(find build/pbc_engine_test_artefacts -name pbc_engine_test -type f | head -1); perl -e 'alarm 500; exec @ARGV' "$E" 2>&1 | grep -E "FAIL|disk:|passed|failed"
+          E=$(find build/pbc_engine_test_artefacts -name pbc_engine_test -type f | head -1); perl -e 'alarm 500; exec @ARGV' "$E" 2>&1 | tail -30
         timeout-minutes: 10

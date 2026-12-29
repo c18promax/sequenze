@@ -2133,6 +2133,7 @@ void MainComponent::syncCurrentSong()
 
 void MainComponent::loadSongById (const juce::String& id)
 {
+    double T0_ = juce::Time::getMillisecondCounterHiRes(); auto T = [&] (const char* w) { const double n = juce::Time::getMillisecondCounterHiRes(); if (n - T0_ > 8.0) std::printf ("   LENTO %s %.0f ms\n", w, n - T0_); T0_ = n; };
     auto* ls = library.findSong (id);
     if (ls == nullptr)
         return;
@@ -2179,6 +2180,7 @@ void MainComponent::loadSongById (const juce::String& id)
             return; // timerCallback() comes back here
         }
     }
+    T ("wait");
     const auto opened = std::move (opening); // open until the engine has them
     const bool playNow = std::exchange (playWhenOpen, false);
 
@@ -2191,8 +2193,10 @@ void MainComponent::loadSongById (const juce::String& id)
     pendingAnalysis.reset();
     peakBuilder.reset();
 
+    T ("peakreset");
     if (settings.monoPerTrack) song.spreadOutputs (outputsForTracks());
     const auto result = engine.loadSong (song, lastFolder);
+    T ("engineload");
     currentSongId = id;
     queuedSongId.clear();
     ++songSerial;
@@ -2207,22 +2211,26 @@ void MainComponent::loadSongById (const juce::String& id)
     }
     engine.setClickEnabled (song.clickEnabledByDefault()); // multitracks carry their own click: opt in from the mixer (saved per song)
     afterSongLoaded (result.message, result.ok, song.isEmpty());
+    T ("aftersong");
     taps.clear();
     engine.setClickHeld (false);
     giveHitsToTimeline();
     timeline.setGridLocked (true);
     if (timeline.isEditMode()) scanRhythm();
+    T ("grid");
     resetUndo();
     updateWelcome();
     if (result.ok && ! song.isEmpty())
         startPeaks (engine.getSong());
     if (code.isNotEmpty() && wanted == -2 && ! song.isEmpty())
         transientStatus = juce::String (song.title) + ": la tonalita' " + juce::String (pbc::keyNameForCode (song, code.toStdString())) + " non e' pronta, suona in " + juce::String (song.currentKey());
+    T ("peaks");
     setlistPanel.setCurrent (currentSongId, queuedSongId);
     saveAppSettings();
 
     if (! song.analysed && ! song.isEmpty())
         startAnalysis (id);
+    T ("save");
     if (playNow && result.ok) // Play was pressed while it was opening
         engine.play();
 }
@@ -2925,16 +2933,23 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void MainComponent::afterSongLoaded (const juce::String&, bool ok, bool)
 {
+    double T0_ = juce::Time::getMillisecondCounterHiRes(); auto T = [&] (const char* w) { const double n = juce::Time::getMillisecondCounterHiRes(); if (n - T0_ > 5.0) std::printf ("     lento %s %.0f ms\n", w, n - T0_); T0_ = n; };
     juce::ignoreUnused (ok);
     applyLtcSettings();
     applyClickLevels();
     engine.setLeveller (settings.levellerOn, settings.levellerTarget, settings.levellerCeiling);
+    T ("prima ditimeline-setStemPeaks");
     timeline.setStemPeaks ({});
     timeline.songChanged();
+    T ("prima disectionBar-songChanged");
     sectionBar.songChanged();
+    T ("prima di       mixer-rebuild");
     mixer.rebuild();
+    T ("prima di        applySongPad");
     applySongPad();
+    T ("prima di             repaint");
     repaint();
+    T ("fine");
 }
 
 void MainComponent::startPeaks (const pbc::Song& song)
