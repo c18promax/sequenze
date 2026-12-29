@@ -370,6 +370,44 @@ int main (int argc, char** argv)
             diskTrial (*mc, stems, w);
             return 0;
         }
+        if (argc > 3 && juce::String (argv[3]) == "scelte") // one song after the other: how long is the window stuck each time
+        {
+            juce::StringArray ids;
+            for (const auto& d : stems.findChildFiles (juce::File::findDirectories, false))
+            {
+                auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav;*.mp3;*.m4a");
+                files.sort();
+                auto song = mc->songFromFiles (files, d.getFileName(), 120.0, 0.0, "C", pbc::TimeSignature { 4, 4 }, {}, {}, {});
+                song.analysed = true;
+                ids.add (mc->addToLibrary (song));
+            }
+            auto turn = [&] (int times)
+            {
+                std::vector<double> stuck;
+                for (int k = 0; k < times; ++k)
+                {
+                    const auto id = ids[k % ids.size()];
+                    double most = 0.0;
+                    for (bool first = true; mc->currentSongId != id; first = false)
+                    {
+                        const double t0 = juce::Time::getMillisecondCounterHiRes();
+                        if (first) mc->loadSongById (id); else mc->timerCallback();
+                        most = juce::jmax (most, juce::Time::getMillisecondCounterHiRes() - t0);
+                        if (mc->currentSongId != id) juce::Thread::sleep (5);
+                    }
+                    stuck.push_back (most);
+                    pump (60);
+                }
+                std::sort (stuck.begin(), stuck.end());
+                std::printf ("%d scelte: ferma %.0f ms di solito, %.0f al massimo\n", times, stuck[stuck.size() / 2], stuck.back());
+            };
+            turn (12); // the waves, the first time
+            for (int t = 0; t < 3000 && mc->peakBuilder != nullptr && mc->peakBuilder->isThreadRunning(); ++t) pump (100);
+            turn (12);
+            measure ("scelte profilo", 1, w);
+            turn (30);
+            return 0;
+        }
         if (argc > 3 && juce::String (argv[3]) == "fluido") // the heaviest song he has: 44 tracks, 30 blocks, playing in each skin
         {
             auto files = stems.findChildFiles (juce::File::findFiles, false, "*.wav;*.mp3;*.flac");
@@ -400,6 +438,7 @@ int main (int argc, char** argv)
                     mc->engine.play();
                     pump (1000);
                     measure (("suona " + n).toRawUTF8(), 8000, w);
+                    screen (pics.getChildFile ("schermo-" + n.replaceCharacter (' ', '-') + ".png"));
                     mc->engine.stop();
                     pump (300);
                 }
