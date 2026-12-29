@@ -9,6 +9,7 @@ juce::String lengthText (double seconds)
 {
     if (seconds <= 0.0) return {};
     const int s = (int) std::round (seconds);
+    if (s >= 3600) return juce::String (s / 3600) + ":" + juce::String (s / 60 % 60).paddedLeft ('0', 2) + ":" + juce::String (s % 60).paddedLeft ('0', 2);
     return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2);
 }
 
@@ -26,7 +27,7 @@ juce::String songDetails (const pbc::Song& s)
     if (s.activeArrangement >= 0 && (size_t) s.activeArrangement < s.arrangements.size())
         parts.add (juce::String (s.arrangements[(size_t) s.activeArrangement].name));
     if (s.isEmpty()) parts.add (s.generatedGuide && ! s.sections.empty() ? "click + guida" : "click + pad");
-    else if (s.lengthSeconds > 0.0) parts.add (lengthText (s.lengthSeconds));
+    else if (s.playingSeconds() > 0.0) parts.add (lengthText (s.playingSeconds()));
     return parts.joinIntoString ("  \xc2\xb7  ");
 }
 juce::String libraryDetails (const pbc::Song& s)
@@ -137,11 +138,21 @@ public:
     void update()
     {
         ids = owner.visibleIds();
-        setSize (getWidth(), ids.isEmpty() ? 90 : rowY (ids.size()) + 8);
+        setSize (getWidth(), ids.isEmpty() ? 90 : rowY (ids.size()) + (owner.showingLibrary ? 8 : totalH));
         repaint();
     }
 
-    static constexpr int headH = 30;
+    static constexpr int headH = 30, totalH = 44;
+
+    // under the last song: how many they are and how long they last together
+    juce::String totalText() const
+    {
+        double sum = 0.0;
+        int songs = 0;
+        for (const auto& id : ids)
+            if (const auto* ls = owner.library.findSong (id)) { ++songs; sum += ls->song.playingSeconds(); }
+        return juce::String (songs) + (songs == 1 ? " brano" : " brani") + (sum > 0.0 ? "    " + lengthText (sum) : juce::String());
+    }
     bool isHead (int i) const { return i >= 0 && i < ids.size() && ids[i].startsWithChar ('#'); }
     int rowY (int row) const
     {
@@ -260,6 +271,14 @@ public:
             g.drawText (inSetlist ? songDetails (ls->song) : libraryDetails (ls->song), r.withTrimmedTop (1), juce::Justification::topLeft, true);
         }
 
+        if (! owner.showingLibrary && ! ids.isEmpty())
+        {
+            g.setColour (ui::col::textDim);
+            g.setFont (ui::board() ? ui::px (14.0f, 700) : ui::font (12.5f, true));
+            const int x = ui::board() ? 46 : 18;
+            g.drawText (totalText(), x, y + 12, getWidth() - x - 20, 20, juce::Justification::centredLeft, true);
+        }
+
         if (ids.isEmpty())
         {
             g.setColour (ui::col::textFaint);
@@ -371,7 +390,7 @@ public:
         g.setColour (queued ? ui::col::warn : ui::col::textDim);
         juce::String rest = bpmText (ls.song.tempo.initialBpm());
         if (ls.song.isEmpty()) rest << "    " << (ls.song.generatedGuide && ! ls.song.sections.empty() ? "click + guida" : "click + pad");
-        else if (ls.song.lengthSeconds > 0.0) rest << "    " << lengthText (ls.song.lengthSeconds);
+        else if (const double t = inSetlist ? ls.song.playingSeconds() : ls.song.lengthSeconds; t > 0.0) rest << "    " << lengthText (t);
         if (queued) rest << "    Prossima";
         else if (inSetlist && ls.song.activeArrangement >= 0 && (size_t) ls.song.activeArrangement < ls.song.arrangements.size())
             rest << "    " << juce::String (ls.song.arrangements[(size_t) ls.song.activeArrangement].name);

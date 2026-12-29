@@ -1169,6 +1169,24 @@ int main (int argc, char** argv)
                     check (mc->currentSongId == id && mc->engine.getSong().currentKey() == "Db", "and it is loaded in that key");
                     check (lib.rootFolder().getChildFile ("Unite").getNumberOfChildFiles (juce::File::findFiles) == 1, "the copy is kept aside");
 
+                    {
+                        // the pad's arrow: one click opens, the next one closes (also when its press is eaten by the panel)
+                        auto up = [&]
+                        {
+                            const auto now = juce::Time::getCurrentTime();
+                            auto& b = mc->padMoreButton;
+                            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { 8.0f, 8.0f }, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &b, &b, now, { 8.0f, 8.0f }, now, 1, false);
+                        };
+                        mc->padMoreButton.mouseDown (up()); mc->padMoreButton.mouseUp (up());
+                        pump (400);
+                        check (mc->padCallout != nullptr, "the pad's arrow opens the panel");
+                        shot (*mc, pics.getChildFile ("pad-aperto.png"));
+                        if (mc->padCallout != nullptr) mc->padCallout->dismiss(); // what the panel does with the press
+                        pump (100);
+                        mc->padMoreButton.mouseUp (up());
+                        pump (300);
+                        check (mc->padCallout == nullptr, "a second click closes it");
+                    }
                     mc->offerRelink (id, 12);
                     pump (200);
                     check (dynamic_cast<ui::Dialog*> (modal()) != nullptr && static_cast<ui::Dialog*> (modal())->getButton (0)->hasKeyboardFocus (true), "Enter does the main thing");

@@ -3976,6 +3976,7 @@ public:
     ~PadPanel() override
     {
         owner.syncCurrentSong(); // whatever was turned last is kept with the song
+        owner.padMoreButton.setIcon (ui::IconButton::Icon::TriDown);
     }
 
     void paint (juce::Graphics& g) override
@@ -4125,6 +4126,7 @@ void MainComponent::showPadPanel()
         return;
     }
     padCallout = &juce::CallOutBox::launchAsynchronously (std::make_unique<PadPanel> (*this), padMoreButton.getScreenBounds(), nullptr);
+    padMoreButton.setIcon (ui::IconButton::Icon::TriUp); // (the panel turns it back when it goes)
 }
 
 // ---------------------------------------------------------------------------------------------

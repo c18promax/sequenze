@@ -98,6 +98,15 @@ void Song::syncArrangements()
         activeArrangement = -1;
 }
 
+double Song::playingSeconds() const
+{
+    if (activeArrangement < 0 || (size_t) activeArrangement >= arrangements.size()) return lengthSeconds;
+    double sum = 0.0;
+    for (int i : playOrder())
+        sum += tempo.barToSeconds (sections[(size_t) i].endBar()) - tempo.barToSeconds (sections[(size_t) i].startBar);
+    return sum;
+}
+
 std::vector<int> Song::playOrder() const
 {
     std::vector<int> order;

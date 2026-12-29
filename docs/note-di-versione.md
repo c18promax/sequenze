@@ -4,6 +4,8 @@ La prima volta il Mac la blocca, perche' non e' registrata presso Apple: Imposta
 **Windows** 10 o 11: il file `.zip`. Se appare "PC protetto da Windows": Ulteriori informazioni, **Esegui comunque**.
 
 ### Novita'
+- In fondo alla scaletta: numero di brani e tempo totale. I tempi seguono l'arrangiamento scelto.
+- La freccia del pad apre e chiude il pannello, e si gira.
 - Canzoni su un disco esterno lento: la finestra non si ferma piu' mentre si aprono, le tracce non restano senza suono, i salti arrivano a tempo.
 - La scaletta viene copiata sul computer: parte subito, e suona anche a disco staccato (Impostazioni, Libreria).
 - Pad incluso nell'app in tutte le tonalita'.

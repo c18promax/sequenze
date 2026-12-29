@@ -94,6 +94,7 @@ public:
     std::vector<KeyVersion> versions;
     int activeVersion = -1;     // -1 = original files
     double lengthSeconds = 0.0; // longest stem
+    double playingSeconds() const; // how long it lasts as it is played: the blocks of the arrangement, or the whole file
     bool analysed = false;      // grid / structure analysis already ran (it never runs twice by itself)
     bool meterChosen = false;         // time signature given at import: the analysis keeps it
     double chartBpm = 0.0;            // BPM given at import (0 = none): says what a click stands for

@@ -76,7 +76,7 @@ void IconButton::paintBoard (juce::Graphics& g)
         case Icon::Stop:      drawShape (g, "M6 6h12v12H6z", box (22.0f * k), 0.0f); return;
         case Icon::Fade:      drawShape (g, "M3 6c7 0 9 12 18 12", box (24.0f * k), 2.0f * k); return;
         case Icon::Menu:      drawShape (g, "M4 7h16M4 12h16M4 17h16", box (22.0f * k), 2.0f * k); return;
-        case Icon::None: case Icon::TriDown: case Icon::TriRight: break;
+        case Icon::None: case Icon::TriDown: case Icon::TriRight: case Icon::TriUp: break;
     }
     const auto f = px (fontSize, bare ? 600 : 700);
     g.setFont (f);
@@ -93,6 +93,7 @@ void IconButton::paintBoard (juce::Graphics& g)
     const float tx = triAfter && text.isNotEmpty() ? left + textW + gapW + t : left + t;
     juce::Path tri;
     if (icon == Icon::TriDown) tri.addTriangle (tx - t, c.y - t * 0.6f, tx + t, c.y - t * 0.6f, tx, c.y + t * 0.8f);
+    else if (icon == Icon::TriUp) tri.addTriangle (tx - t, c.y + t * 0.6f, tx + t, c.y + t * 0.6f, tx, c.y - t * 0.8f);
     else                       tri.addTriangle (tx - t * 0.6f, c.y - t, tx - t * 0.6f, c.y + t, tx + t * 0.8f, c.y);
     g.fillPath (tri);
     if (text.isNotEmpty())

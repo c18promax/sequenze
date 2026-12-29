@@ -275,7 +275,7 @@ juce::Image coverLight (const juce::Image& cover, int w, int h, juce::Colour bas
 class IconButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu, TriDown, TriRight, Metronome }; // Tri*: a small disclosure triangle + text
+    enum class Icon { None, Rewind, Play, Pause, Stop, Fade, Menu, TriDown, TriRight, TriUp, Metronome }; // Tri*: a small disclosure triangle + text
 
     explicit IconButton (Icon i = Icon::None, juce::String t = {}) : icon (i), text (std::move (t)) {}
 
@@ -331,7 +331,7 @@ public:
             return;
         }
 
-        if (icon == Icon::TriDown || icon == Icon::TriRight)
+        if (icon == Icon::TriDown || icon == Icon::TriRight || icon == Icon::TriUp)
         {
             // a filled triangle like the Finder's folders: down = open, right = closed
             // alone: in the middle of the button; with text: triangle and text centred together
@@ -343,6 +343,7 @@ public:
             const float tx = left + t, ty = r.getCentreY() - (text.isEmpty() ? t * 0.1f : 0.0f);
             juce::Path tri;
             if (icon == Icon::TriDown) tri.addTriangle (tx - t, ty - t * 0.6f, tx + t, ty - t * 0.6f, tx, ty + t * 0.8f);
+            else if (icon == Icon::TriUp) tri.addTriangle (tx - t, ty + t * 0.6f, tx + t, ty + t * 0.6f, tx, ty - t * 0.8f);
             else                       tri.addTriangle (tx - t * 0.6f, ty - t, tx - t * 0.6f, ty + t, tx + t * 0.8f, ty);
             g.fillPath (tri);
             if (text.isNotEmpty())
@@ -399,6 +400,7 @@ public:
             case Icon::None:
             case Icon::TriDown:
             case Icon::TriRight:
+            case Icon::TriUp:
                 break;
         }
     }
@@ -411,7 +413,8 @@ public:
     void mouseDown (const juce::MouseEvent&) override { down = true; repaint(); if (onPress && onClick) onClick(); }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        const bool inside = ! onPress && getLocalBounds().contains (e.getPosition());
+        // (not pressed: the press went to close a panel, its release must not open it again)
+        const bool inside = down && ! onPress && getLocalBounds().contains (e.getPosition());
         down = false;
         if (inside)
         {
