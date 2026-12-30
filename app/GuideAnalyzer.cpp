@@ -52,7 +52,12 @@ bool GuideAnalyzer::speechRecognitionAvailable()
 
 juce::File GuideAnalyzer::defaultModelFile()
 {
-    return Library::appDataFolder().getChildFile ("ggml-base-q5_1.bin");
+    const auto own = Library::appDataFolder().getChildFile ("ggml-base-q5_1.bin");
+   #if PBC_FREE_PITCH
+    // downloaded by Sequenze already: the same one
+    if (const auto theirs = Library::appDataFolder().getSiblingFile ("Sequenze").getChildFile (own.getFileName()); ! own.existsAsFile() && theirs.existsAsFile()) return theirs;
+   #endif
+    return own;
 }
 
 juce::String GuideAnalyzer::modelUrl()

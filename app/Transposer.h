@@ -5,7 +5,7 @@
 #include <juce_core/juce_core.h>
 
 // Renders a key version of a song in the background, before the service: only the pitched stems
-// (music, vocals) are shifted, with Rubber Band in offline (best quality) mode, and written as FLAC
+// (music, vocals) are shifted, offline, and written as FLAC
 // into a cache folder that can be deleted at any time. Live playback then reads normal files.
 class Transposer : public juce::Thread
 {

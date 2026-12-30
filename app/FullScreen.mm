@@ -125,7 +125,7 @@ bool cover (juce::Component& c, bool on)
         [NSApp setPresentationOptions: NSApplicationPresentationDefault];
         [w setStyleMask: maskBefore];
         [w setHasShadow: YES];
-        [w setTitle: @"Sequenze"];
+        [w setTitle: @PBC_APP_NAME];
         [w setFrame: frameBefore display: YES];
         hookGreenButton (w); // the style made new buttons
     }

@@ -316,6 +316,7 @@ bool Writer::write (const juce::String& id)
 bool Writer::prepare (const juce::String& id, Job& job)
 {
     waiting.erase (id);
+    if (! writes) return false;
     auto* ls = library.findSong (id);
     if (ls == nullptr || ls->song.isEmpty() || ! ls->song.analysed) return false;
     job.id = id;

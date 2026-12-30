@@ -16,7 +16,7 @@ bool bval (const juce::var& o, const char* k, bool def) { const auto& v = o[k]; 
 
 Library::Library (juce::File rootFolder) : root (std::move (rootFolder)) {}
 
-static juce::File withOldNameMoved (const juce::File& parent)
+[[maybe_unused]] static juce::File withOldNameMoved (const juce::File& parent)
 {
     const auto now = parent.getChildFile ("Sequenze");
     const auto old = parent.getChildFile ("PlaybackCustom");
@@ -25,6 +25,72 @@ static juce::File withOldNameMoved (const juce::File& parent)
     return now;
 }
 
+#if PBC_FREE_PITCH
+// The first time: a copy of the songs, setlists and settings of Sequenze, which is only read. The keys that it had
+// prepared stay there: here they are made again, with this engine.
+bool Library::copyFrom (const juce::File& from, const juce::File& to)
+{
+    if (to.exists() || ! from.getChildFile ("Canzoni").isDirectory()) return false;
+    const auto half = to.getSiblingFile (to.getFileName() + " (copia)"); // whole, or not at all
+    half.deleteRecursively();
+    bool ok = half.getChildFile ("Canzoni").createDirectory().wasOk() && half.getChildFile ("Scalette").createDirectory().wasOk();
+    for (const auto& f : from.getChildFile ("Canzoni").findChildFiles (juce::File::findFiles, false, "*.json"))
+    {
+        auto v = juce::JSON::parse (f);
+        auto* o = v.getDynamicObject();
+        if (o == nullptr) continue;
+        juce::Array<juce::var> kept;
+        int active = -1;
+        if (const auto* a = v["versions"].getArray())
+            for (int i = 0; i < a->size(); ++i)
+                if (! (bool) a->getReference (i)["generata"])
+                {
+                    if (i == (int) v["activeVersion"]) active = kept.size();
+                    kept.add (a->getReference (i));
+                }
+        o->setProperty ("versions", kept);
+        o->setProperty ("activeVersion", active);
+        ok = ok && writeAtomically (half.getChildFile ("Canzoni").getChildFile (f.getFileName()), juce::JSON::toString (v));
+    }
+    for (const auto& f : from.getChildFile ("Scalette").findChildFiles (juce::File::findFiles, false, "*.json"))
+    {
+        ok = ok && f.copyFileTo (half.getChildFile ("Scalette").getChildFile (f.getFileName())); // with the keys chosen
+    }
+    if (const auto covers = from.getChildFile ("Copertine"); covers.isDirectory()) ok = covers.copyDirectoryTo (half.getChildFile ("Copertine")) && ok;
+    if (auto v = juce::JSON::parse (from.getChildFile ("impostazioni.json")); v.getDynamicObject() != nullptr)
+    {
+        v.getDynamicObject()->setProperty ("localCopies", false); // not the same setlist twice on this disk
+        ok = ok && writeAtomically (half.getChildFile ("impostazioni.json"), juce::JSON::toString (v));
+    }
+    if (ok && half.moveFileTo (to)) return true;
+    half.deleteRecursively();
+    return false;
+}
+
+juce::File Library::defaultFolder()
+{
+    static const auto f = []
+    {
+        const auto documents = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        copyFrom (documents.getChildFile ("Sequenze"), documents.getChildFile (PBC_APP_NAME));
+        return documents.getChildFile (PBC_APP_NAME);
+    }();
+    return f;
+}
+
+juce::File Library::appDataFolder()
+{
+    static const auto f = []
+    {
+        const auto data = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+        const auto ours = data.getChildFile (PBC_APP_NAME), theirs = data.getChildFile ("Sequenze");
+        if (! ours.exists() && ours.createDirectory())
+            theirs.getChildFile ("audio.xml").copyFileTo (ours.getChildFile ("audio.xml"));
+        return ours;
+    }();
+    return f;
+}
+#else
 juce::File Library::defaultFolder()
 {
     static const auto f = withOldNameMoved (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory));
@@ -36,6 +102,7 @@ juce::File Library::appDataFolder()
     static const auto f = withOldNameMoved (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory));
     return f;
 }
+#endif
 
 juce::String Library::newId()
 {

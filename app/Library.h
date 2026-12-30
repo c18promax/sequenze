@@ -55,6 +55,9 @@ class Library
 public:
     explicit Library (juce::File rootFolder = defaultFolder());
     static juce::File defaultFolder();
+   #if PBC_FREE_PITCH
+    static bool copyFrom (const juce::File& from, const juce::File& to);
+   #endif
     static juce::File appDataFolder();   // guide kit, speech model, transposed versions
 
     void loadAll();

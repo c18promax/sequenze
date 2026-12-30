@@ -335,6 +335,7 @@ int main (int argc, char** argv)
     const juce::File stems (argc > 1 ? argv[1] : ".");
     const juce::File pics (argc > 2 ? argv[2] : "");
     juce::ScopedJuceInitialiser_GUI init;
+    songinfo::Writer::writes = true; // (Sequenze Libera only reads them: here they are tried all the same)
    #if JUCE_LINUX
     juce::Desktop::getInstance().setGlobalScaleFactor (2.0f); // like a Retina screen
    #endif

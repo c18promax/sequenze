@@ -239,17 +239,20 @@ namespace
 {
 struct AboutCard : juce::Component
 {
-    AboutCard() { setSize (320, 190); }
+    AboutCard() { setSize (320, 212); }
     void paint (juce::Graphics& g) override
     {
         const int size = 104;
         g.drawImage (ui::appIcon (ui::currentSkin, size * 2), juce::Rectangle<float> ((float) (getWidth() - size) * 0.5f, 0.0f, (float) size, (float) size));
         g.setColour (ui::col::text);
         g.setFont (ui::font (22.0f, true));
-        g.drawText ("Sequenze", 0, 116, getWidth(), 28, juce::Justification::centred);
+        g.drawText (PBC_APP_NAME, 0, 116, getWidth(), 28, juce::Justification::centred);
         g.setColour (ui::col::textDim);
         g.setFont (ui::font (14.0f));
         g.drawText ("Versione " JUCE_APPLICATION_VERSION_STRING, 0, 146, getWidth(), 20, juce::Justification::centred);
+       #if PBC_FREE_PITCH
+        g.drawText ("Tonalita': Signalsmith Stretch (MIT)", 0, 170, getWidth(), 20, juce::Justification::centred);
+       #endif
     }
 };
 

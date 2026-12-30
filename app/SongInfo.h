@@ -34,6 +34,11 @@ class Writer
 {
 public:
     explicit Writer (Library& l) : library (l) {}
+   #if PBC_FREE_PITCH
+    inline static bool writes = false; // the files beside the tracks belong to Sequenze: read, never written
+   #else
+    inline static bool writes = true;
+   #endif
     void load();                                                      // which file belongs to which song
     void changed (const juce::String& songId);
     void adopt (const juce::String& songId, const juce::File& sidecar); // the song was opened from this file

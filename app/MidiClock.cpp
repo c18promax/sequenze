@@ -30,7 +30,7 @@ void MidiClock::setOutputs (const juce::StringArray& identifiers, bool virtualPo
                 outputs.add (o.release());
        #if JUCE_MAC || JUCE_LINUX || JUCE_IOS
         if (virtualPort)
-            if (auto o = juce::MidiOutput::createNewDevice ("Sequenze"))
+            if (auto o = juce::MidiOutput::createNewDevice (PBC_APP_NAME))
                 outputs.add (o.release());
        #else
         juce::ignoreUnused (virtualPort);

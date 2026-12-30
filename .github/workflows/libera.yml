@@ -1,0 +1,67 @@
+# "Sequenze Libera": the same app with the free engine for the keys. By hand, or with a push to the branch
+# motore-gratuito. Its release has its own name and never becomes the latest one, which stays Sequenze.
+name: Libera
+
+on:
+  push:
+    branches: [motore-gratuito]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PBC_VERSION: 0.9.60
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, tests, disk image
+        run: tools/mac-dmg.sh "$PBC_VERSION" libera
+
+      - name: No Rubber Band inside
+        run: |
+          if ls -d build-arm64/_deps/rubberband* 2>/dev/null; then exit 1; fi
+          if strings -a "dmg/Sequenze Libera.app/Contents/MacOS/Sequenze Libera" | grep -i rubberband; then exit 1; fi
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: libera-${{ env.PBC_VERSION }}
+          name: Sequenze Libera ${{ env.PBC_VERSION }}
+          body_path: docs/note-libera.md
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          files: Sequenze-Libera-*-mac.dmg
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -DPBC_BUILD_APP=ON -DPBC_FREE_PITCH=ON -DPBC_VERSION="$PBC_VERSION"
+
+      - name: Build
+        run: cmake --build build --config Release -j4
+
+      - name: Tests
+        run: .\build\Release\pbc_tests.exe
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path "build/PlaybackCustom_artefacts/Release/Sequenze Libera.exe" -DestinationPath "Sequenze-Libera-${{ env.PBC_VERSION }}-windows.zip"
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: libera-${{ env.PBC_VERSION }}
+          name: Sequenze Libera ${{ env.PBC_VERSION }}
+          body_path: docs/note-libera.md
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          files: Sequenze-Libera-*-windows.zip

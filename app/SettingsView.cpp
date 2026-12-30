@@ -410,14 +410,14 @@ private:
             title ("MIDI Clock");
             if (MidiClock::virtualPortSupported())
             {
-                row ("Porta \"Sequenze\"", virtualPort);
+                row ("Porta \"" PBC_APP_NAME "\"", virtualPort);
                 note ("Per MainStage e le altre app su questo computer.");
                 virtualPort.setOn (st.midiClockVirtual);
                 virtualPort.onChange = [this] (bool on) { owner.settings.midiClockVirtual = on; applyMidi(); };
             }
             for (const auto& d : juce::MidiOutput::getAvailableDevices())
             {
-                if (d.name == "Sequenze") continue; // our own virtual port
+                if (d.name == PBC_APP_NAME) continue; // our own virtual port
                 auto* s = outs.add (new ui::Switch());
                 s->setOn (st.midiClockOuts.contains (d.identifier));
                 s->onChange = [this, id = d.identifier] (bool on)

@@ -189,6 +189,9 @@ public:
     bool selectKeyVersion (int versionIndex);          // -1 = original; only while stopped
     void addKeyVersionFromFiles();                     // files recorded in another key
     void startTranspose (int semitones) { transpose (currentSongId, semitones, false); } // prepared (offline) transposition
+   #if PBC_FREE_PITCH
+    void prepareMissingKeys();
+   #endif
     void transpose (const juce::String& songId, int semitones, bool use); // one at a time: the others wait. use: the song plays in it when it is ready
     void deleteGeneratedVersions();
     bool isTransposing() const { return transposer != nullptr; }

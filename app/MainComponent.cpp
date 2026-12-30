@@ -250,6 +250,7 @@ MainComponent::MainComponent()
         sidecars.write (id);
         const auto f = sidecars.fileFor (id);
         if (f.existsAsFile()) f.revealToUser();
+        else if (! songinfo::Writer::writes) transientStatus = "I file .sequenza li scrive solo Sequenze";
         else transientStatus = "La cartella del multitraccia non si trova, o non ci si puo' scrivere";
     };
     setlistPanel.onImportMultitrack = [this] { chooseFiles(); };
@@ -263,7 +264,13 @@ MainComponent::MainComponent()
         if (id == queuedSongId) queuedSongId.clear();
         analysisQueue.removeString (id);
     };
-    setlistPanel.onSetlistSwitched = [this] { saveAppSettings(); };
+    setlistPanel.onSetlistSwitched = [this]
+    {
+        saveAppSettings();
+       #if PBC_FREE_PITCH
+        prepareMissingKeys();
+       #endif
+    };
     setlistPanel.onSortChanged = [this] { saveAppSettings(); };
 
     AudioEngine::cacheFolder = Library::appDataFolder().getChildFile ("Onde");
@@ -278,6 +285,9 @@ MainComponent::MainComponent()
         juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->applyVoice(); });
     }
     applyMidiClock(); // MIDI clock to the outputs chosen last time
+   #if PBC_FREE_PITCH
+    prepareMissingKeys();
+   #endif
 
     updateWelcome();
     setSize (1440, 860);
@@ -3433,6 +3443,27 @@ bool MainComponent::cacheUsedElsewhere (const std::string& folder, const juce::S
                 if (v.generated && v.cacheFolder == folder) return true;
     return false;
 }
+
+#if PBC_FREE_PITCH
+// The keys chosen in this setlist when it was in Sequenze: made again here, with this engine
+void MainComponent::prepareMissingKeys()
+{
+    const auto* sl = library.findSetlist (setlistPanel.currentSetlistId());
+    if (sl == nullptr) return;
+    std::vector<std::pair<juce::String, int>> missing;
+    for (const auto& id : sl->songIds)
+    {
+        const auto code = sl->keyOf (id);
+        const auto* s = songOf (id);
+        if (! code.startsWithChar ('t') || s == nullptr || s->isEmpty() || pbc::versionForCode (*s, code.toStdString()) >= 0) continue;
+        bool here = true; // a disk that is not connected: another time
+        for (const auto& t : s->tracks)
+            if (const juce::String path (t.file); t.active && path.isNotEmpty()) here = here && juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile();
+        if (here) missing.push_back ({ id, std::atoi (code.substring (1).toRawUTF8()) });
+    }
+    for (const auto& [id, semitones] : missing) transpose (id, semitones, true);
+}
+#endif
 
 void MainComponent::transpose (const juce::String& songId, int semitones, bool use)
 {

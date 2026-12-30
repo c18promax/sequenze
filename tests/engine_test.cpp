@@ -720,6 +720,39 @@ int main()
         e.audioDeviceStopped();
     }
 
+   #if PBC_FREE_PITCH
+    // ---- 6b. Sequenze Libera: its own copy of the library, the other one is only read ---------------------
+    {
+        const auto from = dir.getChildFile ("LibOrig"), to = dir.getChildFile ("LibNostra");
+        from.deleteRecursively(); to.deleteRecursively();
+        Library a (from);
+        a.loadAll();
+        pbc::Song s; s.title = "Prova"; s.key = "D";
+        pbc::Track t; t.name = "Keys"; t.file = "/x/Keys.wav"; s.tracks.push_back (t);
+        const auto made = from.getChildFile ("fatta"); made.createDirectory();
+        pbc::KeyVersion ready; ready.key = "E"; ready.semitones = 2; ready.generated = true; ready.cacheFolder = made.getFullPathName().toStdString(); ready.files = { "/x/E.flac" };
+        pbc::KeyVersion own; own.key = "C"; own.files = { "/x/C.wav" };
+        s.versions = { ready, own }; s.activeVersion = 1;
+        const auto id = a.addSong (s);
+        const auto list = a.addSetlist ("Domenica");
+        a.findSetlist (list)->songIds.add (id); a.saveSetlist (*a.findSetlist (list));
+        a.setKeyIn (list, id, "t+2");
+        juce::String before, after;
+        auto all = [&] (juce::String& into) { for (const auto& f : from.findChildFiles (juce::File::findFiles, true)) into << f.getFullPathName() << f.loadFileAsString(); };
+        all (before);
+        CHECK (Library::copyFrom (from, to));
+        CHECK (! Library::copyFrom (from, to)); // only once
+        all (after);
+        CHECK (before == after);
+        Library b (to);
+        b.loadAll();
+        const auto* c = b.findSong (id);
+        CHECK (c != nullptr && c->song.versions.size() == 1 && c->song.versions[0].key == "C" && c->song.activeVersion == 0);
+        const auto* sl = b.findSetlist (list);
+        CHECK (sl != nullptr && sl->songIds.contains (id) && sl->keyOf (id) == "t+2");
+    }
+   #endif
+
     // ---- 7. prepared transposition: pitch moves, timing and length don't --------------------------------
     {
         const auto fIn = dir.getChildFile ("Keys.wav"), fOut = dir.getChildFile ("Keys_up2.flac");

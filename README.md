@@ -50,11 +50,16 @@ Servono CMake 3.22 e un compilatore C++17. La prima volta scarica JUCE, Rubber B
     python3 tests/make_song.py /tmp/canzone 150 48000
     ./build/pbc_ui_bench_artefacts/Release/pbc_ui_bench /tmp/canzone
 
+**Sequenze Libera** e' la stessa app con il motore delle tonalita' gratuito: `-DPBC_FREE_PITCH=ON`, oppure `tools/mac-dmg.sh 1.0.0 libera`.
+Ha nome, libreria e impostazioni sue; il ramo `motore-gratuito` ne pubblica la Release (`libera-...`).
+
 Ogni push su `main` pubblica una Release per Mac e Windows.
 
 ## Lavoro di altri
 
 - [JUCE](https://juce.com) 8: AGPLv3 o licenza commerciale. [Rubber Band](https://breakfastquay.com/rubberband/) 4: GPL o licenza commerciale.
   Chi distribuisce l'app deve rispettarle: codice aperto, oppure le licenze commerciali (necessarie per l'App Store).
+- [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) e Linear: MIT, in `third_party/signalsmith`, con correzioni nostre
+  (l'intonazione dei bassi, gli accordi tenuti, il timbro delle voci). Solo in Sequenze Libera, che non contiene Rubber Band.
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp): MIT. Caratteri Inter, Hanken Grotesk, Barlow, IBM Plex Mono: OFL (testi in `app/fonts`).
 - Il pad (`core/BasePad`) e' sintetizzato dall'app: nessuna registrazione.

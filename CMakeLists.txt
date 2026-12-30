@@ -31,6 +31,21 @@ add_library(pbc_core STATIC
     core/VoiceIntent.cpp)
 target_include_directories(pbc_core PUBLIC core)
 
+# "Sequenze Libera": the same app with a free engine for the keys (Signalsmith Stretch, MIT) in place of Rubber Band.
+# It lives beside Sequenze: its own name, library and settings (copied from there the first time).
+option(PBC_FREE_PITCH "Signalsmith Stretch instead of Rubber Band" OFF)
+if(PBC_FREE_PITCH)
+    set(PBC_APP_NAME "Sequenze Libera")
+    set(PBC_BUNDLE_ID "com.c18promax.sequenze.libera")
+    set(PBC_TRANSPOSER app/TransposerFree.cpp)
+    target_compile_definitions(pbc_core PUBLIC PBC_FREE_PITCH=1)
+else()
+    set(PBC_APP_NAME "Sequenze")
+    set(PBC_BUNDLE_ID "${PBC_BUNDLE_ID}")
+    set(PBC_TRANSPOSER app/TransposerRubberBand.cpp)
+endif()
+target_compile_definitions(pbc_core PUBLIC PBC_APP_NAME="${PBC_APP_NAME}")
+
 option(PBC_BUILD_TESTS "Build the unit tests" ON)
 if(PBC_BUILD_TESTS)
     enable_testing()
@@ -49,6 +64,15 @@ if(PBC_BUILD_APP)
         GIT_SHALLOW ON)
     FetchContent_MakeAvailable(JUCE)
 
+    if(PBC_FREE_PITCH)
+    # Signalsmith Stretch and its FFT, in this repository (with a correction for the low notes): MIT, also in a
+    # closed or paid app. Headers only.
+    add_library(pbc_stretch INTERFACE)
+    target_include_directories(pbc_stretch SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/signalsmith)
+    if(MSVC)
+        target_compile_definitions(pbc_stretch INTERFACE _USE_MATH_DEFINES NOMINMAX)
+    endif()
+    else()
     # Rubber Band (pitch shift for the prepared key versions). GPL v2, or a commercial licence
     # from Particular Programs if the app is ever distributed as closed source.
     FetchContent_Declare(rubberband
@@ -59,17 +83,18 @@ if(PBC_BUILD_APP)
     if(NOT rubberband_POPULATED)
         FetchContent_Populate(rubberband)
     endif()
-    add_library(pbc_rubberband STATIC ${rubberband_SOURCE_DIR}/single/RubberBandSingle.cpp)
-    target_include_directories(pbc_rubberband PUBLIC ${rubberband_SOURCE_DIR})
-    set_target_properties(pbc_rubberband PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    add_library(pbc_stretch STATIC ${rubberband_SOURCE_DIR}/single/RubberBandSingle.cpp)
+    target_include_directories(pbc_stretch PUBLIC ${rubberband_SOURCE_DIR})
+    set_target_properties(pbc_stretch PROPERTIES POSITION_INDEPENDENT_CODE ON)
     if(MSVC)
-        target_compile_options(pbc_rubberband PRIVATE /w /O2)
-        target_compile_definitions(pbc_rubberband PRIVATE _USE_MATH_DEFINES NOMINMAX)
+        target_compile_options(pbc_stretch PRIVATE /w /O2)
+        target_compile_definitions(pbc_stretch PRIVATE _USE_MATH_DEFINES NOMINMAX)
     else()
-        target_compile_options(pbc_rubberband PRIVATE -w -O2)
+        target_compile_options(pbc_stretch PRIVATE -w -O2)
     endif()
     if(APPLE)
-        target_link_libraries(pbc_rubberband PUBLIC "-framework Accelerate")
+        target_link_libraries(pbc_stretch PUBLIC "-framework Accelerate")
+    endif()
     endif()
 
     # whisper.cpp: offline speech recognition of the guide track (structure from "Verse", "Chorus"...).
@@ -151,13 +176,17 @@ if(PBC_BUILD_APP)
         app/guidekit/Verse_5.flac
         app/guidekit/Verse_6.flac)
 
+    set(PBC_DOCUMENTS DOCUMENT_EXTENSIONS sequenza)
+    if(PBC_FREE_PITCH)
+        set(PBC_DOCUMENTS) # the files stay with Sequenze
+    endif()
     juce_add_gui_app(PlaybackCustom
-        PRODUCT_NAME "Sequenze"
+        PRODUCT_NAME "${PBC_APP_NAME}"
         COMPANY_NAME "Matteo"
-        BUNDLE_ID "com.c18promax.sequenze"
+        BUNDLE_ID "${PBC_BUNDLE_ID}"
         VERSION "${PBC_VERSION}"
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/app/icon/icon.png"
-        DOCUMENT_EXTENSIONS sequenza # a double click on the file of a song opens it here
+        ${PBC_DOCUMENTS} # a double click on the file of a song opens it here
         MICROPHONE_PERMISSION_ENABLED TRUE # only asked for when the voice commands are switched on
         MICROPHONE_PERMISSION_TEXT "Sequenze ascolta i comandi a voce, solo mentre tieni premuto il pedale o il tasto V."
         # macOS must never "nap" the app behind MainStage: its timers plan the arrangement's jumps
@@ -184,6 +213,7 @@ if(PBC_BUILD_APP)
         app/SectionBar.cpp
         app/MixerComponent.cpp
         app/Transposer.cpp
+        ${PBC_TRANSPOSER}
         app/Ui.cpp
         app/AppIcon.cpp
         app/Library.cpp
@@ -225,7 +255,7 @@ if(PBC_BUILD_APP)
     target_link_libraries(PlaybackCustom
         PRIVATE
             pbc_core
-            pbc_rubberband
+            pbc_stretch
             pbc_fonts
             pbc_guidekit
             juce::juce_audio_utils
@@ -243,7 +273,7 @@ endif()
 option(PBC_BUILD_ENGINE_TEST "Build the audio engine test" OFF)
 option(PBC_BUILD_BENCH "Build the benchmark" OFF)
 set(PBC_APP_SOURCES app/AudioEngine.cpp app/Disk.cpp app/Peaks.cpp app/TimelineComponent.cpp app/SectionBar.cpp app/MixerComponent.cpp
-    app/Transposer.cpp app/Ui.cpp
+    app/Transposer.cpp ${PBC_TRANSPOSER} app/Ui.cpp
         app/AppIcon.cpp app/Library.cpp app/SongInfo.cpp app/SetlistPanel.cpp app/MidiClock.cpp app/GuideAnalyzer.cpp
     app/VoiceRecognizer.cpp app/VoiceInput.cpp)
 function(pbc_dev_target name) # the same flags for both, so the compiler cache builds JUCE once
@@ -253,13 +283,14 @@ function(pbc_dev_target name) # the same flags for both, so the compiler cache b
     target_compile_definitions(${name} PRIVATE PBC_HAS_WHISPER=$<BOOL:${PBC_WITH_WHISPER}> JUCE_MODAL_LOOPS_PERMITTED=1
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_APPLICATION_NAME_STRING="Sequenze" JUCE_APPLICATION_VERSION_STRING="dev"
         $<$<PLATFORM_ID:Darwin>:JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1>)
-    target_link_libraries(${name} PRIVATE pbc_core pbc_rubberband pbc_fonts pbc_guidekit $<$<BOOL:${PBC_WITH_WHISPER}>:whisper>
+    target_link_libraries(${name} PRIVATE pbc_core pbc_stretch pbc_fonts pbc_guidekit $<$<BOOL:${PBC_WITH_WHISPER}>:whisper>
         juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats juce::juce_events juce::juce_gui_basics)
 endfunction()
 if(PBC_BUILD_APP AND PBC_BUILD_ENGINE_TEST)
     pbc_dev_target(pbc_engine_test tests/engine_test.cpp)
 endif()
 if(PBC_BUILD_APP AND PBC_BUILD_BENCH)
+    pbc_dev_target(pbc_pitch_tool tests/pitch_tool.cpp)
     pbc_dev_target(pbc_ui_bench tests/ui_bench.cpp app/SettingsView.cpp app/MenuBar.cpp app/Controls.cpp app/MapMode.cpp) # includes MainComponent.cpp
 endif()
 if(PBC_BUILD_APP AND PBC_BUILD_BENCH AND PBC_WITH_WHISPER)
