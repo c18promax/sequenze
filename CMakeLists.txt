@@ -130,6 +130,15 @@ if(PBC_BUILD_APP)
         app/fonts/HankenGrotesk-SemiBold.ttf
         app/fonts/HankenGrotesk-Bold.ttf)
 
+    if(PBC_FREE_PITCH)
+        # Two generated voices (ElevenLabs), English and Italian, in place of the kit of Sequenze
+        file(GLOB PBC_VOICE_EN CONFIGURE_DEPENDS app/voci/en/*.flac)
+        file(GLOB PBC_VOICE_IT CONFIGURE_DEPENDS app/voci/it/*.flac)
+        juce_add_binary_data(pbc_voice_en NAMESPACE VoiceEn HEADER_NAME VoiceEn.h SOURCES ${PBC_VOICE_EN})
+        juce_add_binary_data(pbc_voice_it NAMESPACE VoiceIt HEADER_NAME VoiceIt.h SOURCES ${PBC_VOICE_IT})
+        add_library(pbc_guidekit INTERFACE)
+        target_link_libraries(pbc_guidekit INTERFACE pbc_voice_en pbc_voice_it)
+    else()
     juce_add_binary_data(pbc_guidekit NAMESPACE GuideKitData HEADER_NAME GuideKitData.h SOURCES
         app/guidekit/1.flac
         app/guidekit/2.flac
@@ -175,6 +184,7 @@ if(PBC_BUILD_APP)
         app/guidekit/Verse_4.flac
         app/guidekit/Verse_5.flac
         app/guidekit/Verse_6.flac)
+    endif()
 
     set(PBC_DOCUMENTS DOCUMENT_EXTENSIONS sequenza)
     if(PBC_FREE_PITCH)
@@ -286,6 +296,13 @@ function(pbc_dev_target name) # the same flags for both, so the compiler cache b
     target_link_libraries(${name} PRIVATE pbc_core pbc_stretch pbc_fonts pbc_guidekit $<$<BOOL:${PBC_WITH_WHISPER}>:whisper>
         juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats juce::juce_events juce::juce_gui_basics)
 endfunction()
+if(PBC_BUILD_APP AND PBC_FREE_PITCH AND PBC_BUILD_ENGINE_TEST)
+    juce_add_console_app(pbc_cloud_test PRODUCT_NAME "pbc_cloud_test")
+    target_sources(pbc_cloud_test PRIVATE tests/cloud_test.cpp app/Access.cpp app/Cloud.cpp third_party/monocypher/monocypher.c)
+    target_include_directories(pbc_cloud_test PRIVATE app third_party/monocypher)
+    target_compile_definitions(pbc_cloud_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(pbc_cloud_test PRIVATE juce::juce_core)
+endif()
 if(PBC_BUILD_APP AND PBC_BUILD_ENGINE_TEST)
     pbc_dev_target(pbc_engine_test tests/engine_test.cpp)
 endif()
