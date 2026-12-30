@@ -868,6 +868,26 @@ int main()
         CHECK_NEAR (lvl (12.5, 15.5), 0.3, 0.002); // then C: the repeat switched itself off
         CHECK (! e.isBlockLooped (1));
         e.stop();
+        // A repeats, then a jump to D before it has: A is over, D and C (chosen for later) stay
+        pump (300);
+        e.locateBlock (0);
+        e.toggleBlockLoop (0);
+        e.toggleBlockLoop (2);
+        CHECK (e.isBlockLooped (0) && e.isBlockLooped (2));
+        playNow (e);
+        bool asked = false;
+        for (int b = 0; b < (int) (4.0 * sr / blockSize) && e.currentBlock() != 3; ++b)
+        {
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+            e.housekeeping();
+            if (b == 40) { e.requestBlockJump (3); e.toggleBlockLoop (3); asked = true; }
+            pump (9);
+        }
+        e.housekeeping();
+        CHECK (asked && e.currentBlock() == 3);
+        CHECK (! e.isBlockLooped (0));
+        CHECK (e.isBlockLooped (2) && e.isBlockLooped (3));
+        e.stop();
         e.audioDeviceStopped();
     }
 

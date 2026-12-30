@@ -1197,16 +1197,17 @@ void AudioEngine::arrangementTick()
     if (blocks.empty())
         return;
 
-    // a repeat that has just happened switches itself off (one more pass only)
+    // a repeat is over once it has happened (one more pass only), or when the music has gone to another part before it
+    auto loopOver = [this] (int b)
+    {
+        if (! isBlockLooped (b)) return;
+        loopFlags[(size_t) b] = 0;
+        rebuildAnnouncements();
+    };
     if (swapCounter.load() != seenSwaps)
     {
         seenSwaps = swapCounter.load();
-        const int to = swapTo.load();
-        if (to >= 0 && to == swapFrom.load() && to < (int) loopFlags.size() && loopFlags[(size_t) to])
-        {
-            loopFlags[(size_t) to] = 0;
-            rebuildAnnouncements();
-        }
+        loopOver (swapFrom.load());
     }
     const int64_t pos = positionSamples.load();
     int k = juce::jlimit (0, (int) blocks.size() - 1, arrCursor.load());
@@ -1226,6 +1227,7 @@ void AudioEngine::arrangementTick()
                     best = j;
             if (best >= 0) k = best;
         }
+        if (const int left = arrCursor.load(); playing.load() && k != left) loopOver (left);
         arrCursor = k;
     }
 
