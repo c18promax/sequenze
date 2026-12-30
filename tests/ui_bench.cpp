@@ -1211,6 +1211,44 @@ int main (int argc, char** argv)
                             pump (200);
                             mc->editButton.click();
                         }
+                        // the timecode of each song: its own, kept on disk, wherever the song is in the setlist
+                        {
+                            const auto dirL = pics.getChildFile ("ltc-libreria");
+                            dirL.deleteRecursively();
+                            Library lib (dirL);
+                            juce::StringArray ids;
+                            for (int i = 0; i < 25; ++i) { pbc::Song one; one.title = "Canzone " + std::to_string (i); one.lengthSeconds = 300.0; ids.add (lib.addSong (one)); }
+                            check (lib.findSong (ids[0])->song.ltcStart == "01:00:00:00" && lib.findSong (ids[1])->song.ltcStart == "02:00:00:00" && lib.findSong (ids[23])->song.ltcStart == "01:30:00:00", "each new song has its timecode");
+                            auto changed = lib.findSong (ids[3])->song;
+                            changed.ltcStart = "09:08:07:06";
+                            lib.updateSong (ids[3], changed);
+                            auto copy = changed; // the same song put in twice
+                            const auto twin = lib.addSong (copy);
+                            check (lib.findSong (twin)->song.ltcStart == "04:00:00:00", "a copy gets another one (the first free)");
+                            changed.ltcStart.clear();
+                            lib.updateSong (ids[3], changed);
+                            check (lib.findSong (ids[3])->song.ltcStart == "09:08:07:06", "it is not lost on the way");
+                            const auto set = lib.addSetlist ("Prova");
+                            auto* sl = lib.findSetlist (set);
+                            sl->songIds = { ids[5], ids[3], ids[0] };
+                            lib.saveSetlist (*sl);
+                            sl->songIds.move (1, 0);
+                            lib.saveSetlist (*sl);
+                            // a library of before: no timecode in the files
+                            const auto old = dirL.getChildFile ("Canzoni").getChildFile (ids[7] + ".json");
+                            auto v = juce::JSON::parse (old);
+                            v.getDynamicObject()->removeProperty ("ltcStart");
+                            old.replaceWithText (juce::JSON::toString (v));
+                            Library again (dirL);
+                            again.loadAll();
+                            check (again.findSong (ids[3])->song.ltcStart == "09:08:07:06" && again.findSong (ids[0])->song.ltcStart == "01:00:00:00", "the same after a restart and a new order");
+                            check (again.findSong (ids[7])->song.ltcStart == "08:00:00:00" && juce::JSON::parse (old)["ltcStart"].toString() == "08:00:00:00", "an old song gets one, and it is saved");
+                            dirL.deleteRecursively();
+                            showSongWindow (*mc);
+                            pump (300);
+                            if (modal() != nullptr) { shot (*modal(), pics.getChildFile ("canzone-ltc.png")); modal()->exitModalState (0); }
+                            pump (200);
+                        }
                         // Key and MIDI, as in Live
                         using MM = MainComponent::MapMode;
                         auto& ctl = mc->controls;

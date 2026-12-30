@@ -90,7 +90,7 @@ public:
     std::vector<Track> tracks;  // empty tracks => "empty song" (click + pad only)
     std::vector<PadSlot> pads;
     std::vector<Section> sections;
-    int ltcOffsetHours = 0;     // timecode hour assigned to this song
+    std::string ltcStart;       // timecode of its first sample, "HH:MM:SS:FF" (the library gives one to every song)
     std::vector<KeyVersion> versions;
     int activeVersion = -1;     // -1 = original files
     double lengthSeconds = 0.0; // longest stem

@@ -1,4 +1,5 @@
 #include "SettingsView.h"
+#include "Ltc.h"
 #include "MainComponent.h"
 #include "Click.h"
 
@@ -757,6 +758,12 @@ public:
         form.row ("BPM", bpm, 90);
         if (! empty)
             form.row ("Battuta 1 a (secondi)", first, 90);
+        styleEditor (ltc, {});
+        ltc.setInputRestrictions (11, "0123456789:;.");
+        ltc.setText (juce::String (song.ltcStart), false);
+        ltc.onReturnKey = [this] { commit(); };
+        ltc.onFocusLost = [this] { commit(); };
+        form.row ("Inizio LTC", ltc, 130);
 
         if (! empty)
         {
@@ -854,6 +861,18 @@ private:
             else if (! owner.getEngine().isPlaying())
                 owner.applyTempo (newBpm, firstTyped ? juce::jmax (0.0, f) : s.tempo.firstBarSeconds());
         }
+        if (pbc::Timecode tc; ltc.getText() != juce::String (s.ltcStart))
+        {
+            if (pbc::parseTimecode (ltc.getText().toStdString(), tc))
+            {
+                const auto text = pbc::timecodeText (tc);
+                if (const auto* other = owner.library.songWithLtcStart (text, songId)) // one for each song
+                    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle (juce::String (text) + " e' gia' di \"" + juce::String (other->song.title) + "\"")
+                                                      .withButton ("OK").withAssociatedComponent (&owner), nullptr);
+                else s.ltcStart = text;
+            }
+            ltc.setText (juce::String (s.ltcStart), false);
+        }
         for (int i = 0; i < 4; ++i) // what is on screen is in the song now (or was not acceptable: shown again as it is)
             shown[i] = i == 0 ? name.getText() : i == 1 ? key.getText() : i == 2 ? bpm.getText() : first.getText();
         show();
@@ -906,7 +925,7 @@ private:
     juce::Component::SafePointer<MainComponent> alive { &owner };
     juce::Viewport viewport;
     Form form;
-    juce::TextEditor name, artist, album, key, bpm, first;
+    juce::TextEditor name, artist, album, key, bpm, first, ltc;
     songinfo::CoverWell cover;
     juce::ComboBox version, semitones;
     ui::IconButton prepare, addFiles, remove, analyse, spread, pad;

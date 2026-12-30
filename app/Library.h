@@ -64,6 +64,9 @@ public:
     LibrarySong* findSong (const juce::String& id);
     juce::String addSong (const pbc::Song& song);          // returns the new id (and saves)
     bool updateSong (const juce::String& id, const pbc::Song& song); // saves only if something changed
+    // the timecode a song starts from: one for each, it stays with the song wherever it is in a setlist
+    const LibrarySong* songWithLtcStart (const std::string& start, const juce::String& except) const;
+    std::string freeLtcStart (const juce::String& id) const;
     void removeSong (const juce::String& id);             // also removes it from every setlist
 
     // ---- setlists ----

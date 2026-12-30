@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace pbc
 {
@@ -24,6 +26,17 @@ int ltcNominalFps (LtcRate rate);         // counting base (29.97 DF -> 30)
 Timecode framesToTimecode (int64_t frameCount, LtcRate rate); // wraps at 24 h
 int64_t timecodeToFrames (const Timecode& tc, LtcRate rate);
 
+// "HH:MM:SS:FF". Typed by hand also with ; . or spaces, or as eight digits; false if it is not a time of the day
+bool parseTimecode (const std::string& text, Timecode& tc);
+std::string timecodeText (const Timecode& tc);
+// The same start at this rate: frames the rate does not have (29 at 25 fps, the dropped 00 and 01) become the nearest it has
+int64_t startFrames (const Timecode& start, LtcRate rate);
+
+// A start for one more song: whole hours from 01:00:00:00, then every half hour, 15, 10, 5 minutes... where no other
+// song is going on. `used`: start (seconds) and length of the others.
+struct LtcSpan { double start = 0.0, length = 0.0; };
+std::string nextLtcStart (const std::vector<LtcSpan>& used);
+
 // 80-bit SMPTE 12M frame (bit 0 is transmitted first).
 std::array<uint8_t, 80> buildLtcFrameBits (const Timecode& tc, LtcRate rate);
 Timecode parseLtcFrameBits (const std::array<uint8_t, 80>& bits);
@@ -37,10 +50,10 @@ public:
     void setAmplitude (float a) { amplitude_ = a; }
     void setEdgeSmoothing (bool on) { smoothing_ = on; }
 
-    // Jump to a timeline position (seconds, including the song's hour offset).
-    // The current frame is abandoned and a new one starts at the next sample.
-    // Rounds to the nearest frame (max error: half a frame).
-    void locateSeconds (double seconds);
+    // Jump to a position: the next sample is exactly there, even in the middle of a frame.
+    void locateSeconds (double seconds) { locate (seconds * fps_); }
+    void locate (double frames);
+    double fps() const { return fps_; }
 
     void render (float* out, int numSamples);
 
@@ -66,6 +79,6 @@ private:
     bool smoothing_ = true;
     bool started_ = false;
     bool pendingLocate_ = false;
-    int64_t pendingFrame_ = 0;
+    double pendingFrame_ = 0.0;
 };
 } // namespace pbc

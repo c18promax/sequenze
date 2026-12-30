@@ -4,6 +4,8 @@ La prima volta il Mac la blocca, perche' non e' registrata presso Apple: Imposta
 **Windows** 10 o 11: il file `.zip`. Se appare "PC protetto da Windows": Ulteriori informazioni, **Esegui comunque**.
 
 ### Novita'
+- LTC: ogni canzone ha il suo orario di partenza (01:00:00:00, 02:00:00:00...), da cambiare in Questa canzone.
+- LTC: preciso al campione dopo ogni salto; i fotogrammi al secondo si cambiano anche mentre suona.
 - I blocchi si modificano solo con Edit acceso: senza, niente menu, trascinamento e +.
 - Timeline chiusa: sempre tutta la canzone, senza zoom.
 - Timeline: niente piu' riquadro sopra il nome della parte che si ripete.

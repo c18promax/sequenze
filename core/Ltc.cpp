@@ -62,6 +62,73 @@ int64_t timecodeToFrames (const Timecode& tc, LtcRate rate)
     return n;
 }
 
+bool parseTimecode (const std::string& text, Timecode& tc)
+{
+    std::vector<std::string> parts;
+    std::string digits;
+    for (char ch : text)
+    {
+        if (ch >= '0' && ch <= '9') digits += ch;
+        else if (ch == ':' || ch == ';' || ch == '.' || ch == ',' || ch == ' ')
+        {
+            if (! digits.empty()) parts.push_back (digits);
+            digits.clear();
+        }
+        else return false;
+    }
+    if (! digits.empty()) parts.push_back (digits);
+    if (parts.size() == 1 && parts[0].size() == 8)
+        parts = { parts[0].substr (0, 2), parts[0].substr (2, 2), parts[0].substr (4, 2), parts[0].substr (6, 2) };
+    if (parts.size() != 4) return false;
+    int v[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        if (parts[(size_t) i].size() > 2) return false;
+        v[i] = std::stoi (parts[(size_t) i]);
+    }
+    if (v[0] > 23 || v[1] > 59 || v[2] > 59 || v[3] > 29) return false;
+    tc = Timecode { v[0], v[1], v[2], v[3], false };
+    return true;
+}
+
+std::string timecodeText (const Timecode& tc)
+{
+    std::string s;
+    for (int v : { tc.hours, tc.minutes, tc.seconds, tc.frames })
+    {
+        if (! s.empty()) s += ':';
+        s += static_cast<char> ('0' + v / 10 % 10);
+        s += static_cast<char> ('0' + v % 10);
+    }
+    return s;
+}
+
+int64_t startFrames (const Timecode& start, LtcRate rate)
+{
+    auto t = start;
+    t.frames = std::min (t.frames, ltcNominalFps (rate) - 1);
+    if (rate == LtcRate::Fps2997Drop && t.seconds == 0 && t.minutes % 10 != 0) t.frames = std::max (t.frames, 2);
+    return timecodeToFrames (t, rate);
+}
+
+std::string nextLtcStart (const std::vector<LtcSpan>& used)
+{
+    constexpr int day = 24 * 3600, hour = 3600;
+    auto text = [] (int s) { return timecodeText ({ s / 3600, s / 60 % 60, s % 60, 0, false }); };
+    for (int step : { hour, hour / 2, hour / 4, 600, 300 })
+        for (int t = hour; t < day; t += step)
+        {
+            // as long as five minutes: how long the new one is may not be known yet
+            const bool taken = std::any_of (used.begin(), used.end(), [&] (const LtcSpan& u) { return t < u.start + std::max (1.0, u.length) && u.start < t + 300.0; });
+            if (! taken) return text (t);
+        }
+    for (int step : { 60, 1 }) // hundreds of songs: at least never the same start
+        for (int t = hour; t < day; t += step)
+            if (std::none_of (used.begin(), used.end(), [&] (const LtcSpan& u) { return std::abs (u.start - t) < 1.0; }))
+                return text (t);
+    return text (hour);
+}
+
 namespace
 {
 void putBits (std::array<uint8_t, 80>& b, int first, int count, int value)
@@ -132,9 +199,9 @@ void LtcGenerator::prepare (double sampleRate, LtcRate rate)
     state_ = 0.0f;
 }
 
-void LtcGenerator::locateSeconds (double seconds)
+void LtcGenerator::locate (double frames)
 {
-    pendingFrame_ = std::max<int64_t> (0, static_cast<int64_t> (std::llround (seconds * fps_)));
+    pendingFrame_ = std::max (0.0, frames);
     pendingLocate_ = true;
 }
 
@@ -151,7 +218,8 @@ void LtcGenerator::render (float* out, int numSamples)
 {
     if (pendingLocate_)
     {
-        startFrame (pendingFrame_);
+        const double whole = std::floor (pendingFrame_ + 1.0e-6);
+        startFrame (static_cast<int64_t> (whole), std::max (0.0, pendingFrame_ - whole) * samplesPerFrame_);
         pendingLocate_ = false;
         started_ = true;
     }

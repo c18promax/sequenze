@@ -1796,6 +1796,7 @@ void MainComponent::openSidecar (const juce::File& f)
     if (id.isNotEmpty())
     {
         if (id == currentSongId) currentSongId.clear(); // what is on screen is not saved over it
+        song->ltcStart.clear(); // the timecode stays the one it has here
         library.updateSong (id, *song);
         setlistPanel.refresh();
     }

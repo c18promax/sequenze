@@ -90,7 +90,7 @@ AudioEngine::LoadResult AudioEngine::loadSong (const pbc::Song& newSong, const j
     prerollOn = false;
     prerollArm = false;
     song = newSong;
-    ltcOffsetSeconds = song.ltcOffsetHours * 3600.0;
+    refreshLtcStart();
 
     if (auto* device = deviceManager.getCurrentAudioDevice())
         sampleRate = device->getCurrentSampleRate();
@@ -250,7 +250,6 @@ void AudioEngine::begin()
     stopWhenFaded = false;
     fadeGain = 1.0f;
     setBankUse (activeBank.load(), disk::DiskStream::sounding);
-    ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
     ltcLocatePending = true;
     ltcMuted = false;
     playing = true;
@@ -1354,6 +1353,7 @@ void AudioEngine::housekeeping()
 {
     pad.collectGarbage();
     installAnnouncements();
+    refreshLtcStart(); // changed by hand
     const auto now = juce::Time::getMillisecondCounter();
     if (swapCounter.load() != parkedSwaps) // a jump: the bank it left gives its memory back, once its last block is out
     {
@@ -1870,19 +1870,28 @@ void AudioEngine::setPadPlaying (bool shouldPlay)
 void AudioEngine::setLtc (int outputChannel, pbc::LtcRate rate, float amplitude)
 {
     ltc.setAmplitude (amplitude);
-    if (! playing.load() && rate != ltcRate)
-    {
-        ltcRate = rate;
-        if (prepared)
-            ltc.prepare (sampleRate, ltcRate);
-    }
+    ltcRate = rate;
     if (outputChannel >= 0 && ltcChannel.load() < 0)
     {
         // LTC switched on while running: start from the current song position
-        ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
         ltcLocatePending = true;
     }
     ltcChannel = outputChannel;
+}
+
+void AudioEngine::refreshLtcStart()
+{
+    pbc::Timecode tc;
+    pbc::parseTimecode (song.ltcStart, tc);
+    const int packed = tc.hours << 24 | tc.minutes << 16 | tc.seconds << 8 | tc.frames;
+    if (ltcStart.exchange (packed) != packed) ltcLocatePending = true;
+}
+
+void AudioEngine::ltcFollow (int64_t samplePosition)
+{
+    if (const auto rate = ltcRate.load(); ltc.rate() != rate) ltc.prepare (sampleRate, rate);
+    const int p = ltcStart.load();
+    ltc.locate ((double) pbc::startFrames ({ p >> 24, p >> 16 & 255, p >> 8 & 255, p & 255, false }, ltc.rate()) + (double) samplePosition / sampleRate * ltc.fps());
 }
 
 void AudioEngine::prepareStreams()
@@ -2061,7 +2070,7 @@ void AudioEngine::performSwap (int offset)
         arrCursor = jumpArrIndex.load();
     swapTo = arrCursor.load();
     ++swapCounter;
-    ltc.locateSeconds (ltcOffsetSeconds + (double) target / sampleRate); // LTC jumps together with the audio
+    ltcFollow (target); // LTC jumps together with the audio
     jumpState = 0;
 }
 
@@ -2295,7 +2304,6 @@ void AudioEngine::startFromAudioThread()
     fadeGain = 1.0f;
     appliedMaster = -1.0f;
     ltcMuted = false;
-    ltcLocateSeconds = ltcOffsetSeconds + (double) positionSamples.load() / sampleRate;
     ltcLocatePending = true;
     setBankUse (activeBank.load(), disk::DiskStream::sounding);
     playing = true;
@@ -2340,7 +2348,7 @@ void AudioEngine::copySettingsFrom (const AudioEngine& o)
     levellerOn = o.levellerOn;
     levellerTarget = o.levellerTarget;
     levellerCeiling = o.levellerCeiling;
-    ltcRate = o.ltcRate;
+    ltcRate = o.ltcRate.load();
     ltcChannel = o.ltcChannel.load();
     if (o.guideKit != nullptr && std::abs (o.guideKit->rate - o.sampleRate) < 0.5)
     {
@@ -2424,13 +2432,12 @@ void AudioEngine::renderTransport (float* const* out, int numOut, int numSamples
         {
             positionSamples = rel;
             xfadeRemaining = 0;
-            ltcLocateSeconds = (double) rel / sampleRate;
             ltcLocatePending = true;
         }
     }
 
-    if (ltcLocatePending.exchange (false))
-        ltc.locateSeconds (ltcLocateSeconds.load());
+    if (ltcLocatePending.exchange (false) || ltc.rate() != ltcRate.load())
+        ltcFollow (positionSamples.load());
 
     const int mixChannels = juce::jmin (numOut, mixA.getNumChannels());
     int done = 0;

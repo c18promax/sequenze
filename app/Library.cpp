@@ -1,4 +1,5 @@
 #include "Library.h"
+#include "Ltc.h"
 #include "Keys.h"
 #include "Parts.h"
 
@@ -66,7 +67,7 @@ juce::var Library::songToVar (const pbc::Song& s)
     set (o, "analysed", s.analysed);
     set (o, "userEditedStructure", s.userEditedStructure);
     if (s.meterChosen) { set (o, "meterChosen", true); set (o, "chartBpm", s.chartBpm); }
-    set (o, "ltcOffsetHours", s.ltcOffsetHours);
+    if (! s.ltcStart.empty()) set (o, "ltcStart", str (s.ltcStart));
     set (o, "activeVersion", s.activeVersion);
 
     auto tempo = obj();
@@ -206,7 +207,7 @@ pbc::Song Library::songFromVar (const juce::var& o)
     s.meterChosen = bval (o, "meterChosen", false);
     s.chartBpm = num (o, "chartBpm", 0.0);
     s.userEditedStructure = bval (o, "userEditedStructure", false);
-    s.ltcOffsetHours = inum (o, "ltcOffsetHours", 0);
+    if (pbc::Timecode tc; pbc::parseTimecode (std8 (o["ltcStart"]), tc)) s.ltcStart = pbc::timecodeText (tc);
 
     const auto& t = o["tempo"];
     s.tempo = pbc::TempoMap (num (t, "bpm", 120.0), { inum (t, "numerator", 4), inum (t, "denominator", 4), bval (t, "slow", false) },
@@ -349,6 +350,19 @@ void Library::loadAll()
     std::sort (songList.begin(), songList.end(), [] (const LibrarySong& a, const LibrarySong& b)
                { return juce::String (a.song.title).compareNatural (juce::String (b.song.title)) < 0; });
 
+    // every song has its own timecode: those that have one first, then the new ones
+    for (size_t i = 0; i < songList.size(); ++i)
+        if (const auto own = songList[i].song.ltcStart; ! own.empty())
+            for (size_t j = 0; j < i; ++j)
+                if (songList[j].song.ltcStart == own) { songList[i].song.ltcStart.clear(); break; }
+    for (auto& ls : songList)
+        if (ls.song.ltcStart.empty())
+        {
+            auto s = ls.song;
+            s.ltcStart = freeLtcStart (ls.id);
+            updateSong (ls.id, s);
+        }
+
     for (const auto& f : root.getChildFile ("Scalette").findChildFiles (juce::File::findFiles, false, "*.json"))
     {
         const auto v = juce::JSON::parse (f);
@@ -397,12 +411,29 @@ LibrarySong* Library::findSong (const juce::String& id)
     return nullptr;
 }
 
+const LibrarySong* Library::songWithLtcStart (const std::string& start, const juce::String& except) const
+{
+    for (const auto& s : songList)
+        if (s.id != except && s.song.ltcStart == start) return &s;
+    return nullptr;
+}
+
+std::string Library::freeLtcStart (const juce::String& id) const
+{
+    std::vector<pbc::LtcSpan> used;
+    for (const auto& s : songList)
+        if (pbc::Timecode tc; s.id != id && pbc::parseTimecode (s.song.ltcStart, tc))
+            used.push_back ({ tc.hours * 3600.0 + tc.minutes * 60.0 + tc.seconds + tc.frames / 30.0, s.song.lengthSeconds });
+    return pbc::nextLtcStart (used);
+}
+
 juce::String Library::addSong (const pbc::Song& song)
 {
     LibrarySong ls { newId(), song };
+    if (ls.song.ltcStart.empty() || songWithLtcStart (ls.song.ltcStart, {}) != nullptr) ls.song.ltcStart = freeLtcStart ({});
     songList.push_back (ls);
     savedJson.erase (ls.id);
-    updateSong (ls.id, song);
+    updateSong (ls.id, ls.song);
     return ls.id;
 }
 
@@ -411,11 +442,13 @@ bool Library::updateSong (const juce::String& id, const pbc::Song& song)
     auto* ls = findSong (id);
     if (ls == nullptr)
         return false;
+    const auto start = ls->song.ltcStart;
     ls->song = song;
-    const auto json = songToJson (song);
+    if (ls->song.ltcStart.empty()) ls->song.ltcStart = start; // (never lost on the way)
+    const auto json = songToJson (ls->song);
     if (savedJson[id] == json)
         return false;
-    if (writeAtomically (songFile (id), juce::JSON::toString (songToVar (song), false)))
+    if (writeAtomically (songFile (id), juce::JSON::toString (songToVar (ls->song), false)))
         savedJson[id] = json;
     if (onSongSaved) onSongSaved (id);
     return true;

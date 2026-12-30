@@ -513,6 +513,85 @@ int main()
         e.audioDeviceStopped();
     }
 
+    // ---- 3b. LTC = start of the song + place in its files: jump, repeat, arrangement, rate and start changed meanwhile ----
+    {
+        auto song = makeSong ({ dir.getChildFile ("Blocks.wav") }, { 0 });
+        writeWav (dir.getChildFile ("Blocks.wav"), 16.0, [] (double t) { return 0.1f * (float) (1 + (int) (t / 4.0)); });
+        song.ltcStart = "05:30:00:10";
+        song.sections.clear();
+        for (int i = 0; i < 4; ++i) { pbc::Section sc; sc.startBar = i * 2; sc.lengthBars = 2; song.sections.push_back (sc); }
+        song.ensureSectionIds();
+        song.newArrangementFromCurrent ("A D B");
+        auto& bl = song.arrangements.back().blocks;
+        bl = { bl[0], bl[3], bl[1], bl[2] };
+        AudioEngine e (dm);
+        e.setLtc (7, pbc::LtcRate::Fps25, 0.5f);
+        CHECK (e.loadSong (song, dir).ok);
+        e.audioDeviceAboutToStart (&device);
+        pump (500);
+        e.toggleBlockLoop (1); // A D D B, then C by hand
+        playNow (e);
+        std::vector<float> code;
+        std::vector<int64_t> where; // position of the song at the start of every buffer
+        std::vector<std::vector<float>> buf (numOut, std::vector<float> ((size_t) blockSize));
+        float* ptrs[numOut];
+        for (int i = 0; i < numOut; ++i) ptrs[i] = buf[(size_t) i].data();
+        auto run = [&] (double seconds)
+        {
+            for (int b = 0; b < (int) (seconds * sr / blockSize); ++b)
+            {
+                where.push_back ((int64_t) std::llround (e.positionSeconds() * sr));
+                e.audioDeviceIOCallbackWithContext (nullptr, 0, ptrs, numOut, blockSize, {});
+                code.insert (code.end(), buf[7].begin(), buf[7].end());
+                e.housekeeping();
+                pump (6);
+            }
+        };
+        auto check = [&] (pbc::LtcRate rate, const char* start, const char* what)
+        {
+            pbc::Timecode tc;
+            pbc::parseTimecode (start, tc);
+            const double fps = pbc::ltcFramesPerSecond (rate);
+            // buffer by buffer, away from the jumps: half a second is decoded and compared with the place in the song
+            int compared = 0, wrong = 0;
+            const int n = (int) (0.5 * sr / blockSize);
+            for (int b = 0; b + n < (int) where.size(); b += n / 2)
+            {
+                if (where[(size_t) (b + n)] - where[(size_t) b] != (int64_t) n * blockSize) continue;
+                const std::vector<float> piece (code.begin() + b * blockSize, code.begin() + (b + n) * blockSize);
+                const auto frames = decodeLtc (piece, rate);
+                if (frames.empty()) { ++wrong; continue; }
+                const double first = (double) pbc::startFrames (tc, rate) + (double) where[(size_t) b] / sr * fps;
+                const double got = (double) pbc::timecodeToFrames (frames.front(), rate);
+                ++compared;
+                if (got < first - 0.05 || got > first + 2.05) { ++wrong; std::printf ("LTC %s: %.2f, want %.2f\n", what, got, first); }
+            }
+            std::printf ("LTC %s: %d places compared, %d wrong\n", what, compared, wrong);
+            CHECK (compared > 5 && wrong == 0);
+            code.clear(); where.clear();
+        };
+        run (14.0);
+        CHECK (e.currentBlock() == 2);
+        e.requestBlockJump (3);
+        run (4.0);
+        CHECK (e.currentBlock() == 3);
+        check (pbc::LtcRate::Fps25, "05:30:00:10", "with a repeat, an arrangement and a jump");
+        e.stop();
+        pump (300);
+        playNow (e);
+        run (0.5);
+        code.clear(); where.clear();
+        e.setLtc (7, pbc::LtcRate::Fps2997Drop, 0.5f);
+        run (4.0);
+        check (pbc::LtcRate::Fps2997Drop, "05:30:00:10", "rate changed while playing");
+        e.songForEditing().ltcStart = "07:00:00:00";
+        e.housekeeping();
+        run (4.0);
+        check (pbc::LtcRate::Fps2997Drop, "07:00:00:00", "start changed while playing");
+        e.stop();
+        e.audioDeviceStopped();
+    }
+
     // ---- 4. fade out --------------------------------------------------------------------------------------
     {
         AudioEngine e (dm);

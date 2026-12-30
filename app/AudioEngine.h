@@ -249,7 +249,7 @@ public:
 
     void housekeeping(); // call regularly from the message thread
 
-    // outputChannel: 0-based index, -1 = LTC off. Rate changes are applied while stopped.
+    // outputChannel: 0-based index, -1 = LTC off. Both can change while it plays.
     void setLtc (int outputChannel, pbc::LtcRate rate, float amplitude);
 
     // juce::AudioIODeviceCallback
@@ -542,9 +542,10 @@ private:
     pbc::LtcGenerator ltc;
     std::atomic<int> ltcChannel { -1 };
     std::atomic<bool> ltcLocatePending { false };
-    std::atomic<double> ltcLocateSeconds { 0.0 };
-    double ltcOffsetSeconds = 0.0;
-    pbc::LtcRate ltcRate = pbc::LtcRate::Fps25;
+    std::atomic<int> ltcStart { 0 };                             // of the song: hours, minutes, seconds, frames, one byte each
+    std::atomic<pbc::LtcRate> ltcRate { pbc::LtcRate::Fps25 };   // the one asked for; the generator follows at the next buffer
+    void ltcFollow (int64_t samplePosition);                     // audio thread: start of the song + position in its files
+    void refreshLtcStart();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)
 };

@@ -207,6 +207,52 @@ static void testLtc()
         CHECK (sawBoundary);
     }
 
+    // The start of each song: typed, written, given by itself
+    {
+        Timecode tc;
+        CHECK (parseTimecode ("01:02:03:04", tc) && timecodeText (tc) == "01:02:03:04");
+        CHECK (parseTimecode ("1:2:3;4", tc) && timecodeText (tc) == "01:02:03:04");
+        CHECK (parseTimecode ("23595929", tc) && timecodeText (tc) == "23:59:59:29");
+        for (const char* bad : { "", "1:2:3", "24:00:00:00", "01:60:00:00", "01:00:60:00", "01:00:00:30", "ciao", "100:00:00:00", "1:2:3:4:5" }) CHECK (! parseTimecode (bad, tc));
+        parseTimecode ("01:01:00:29", tc);
+        CHECK (startFrames (tc, LtcRate::Fps25) == 25 * 3660 + 24);
+        parseTimecode ("01:01:00:00", tc);
+        CHECK (framesToTimecode (startFrames (tc, LtcRate::Fps2997Drop), LtcRate::Fps2997Drop) == (Timecode { 1, 1, 0, 2, true }));
+
+        std::vector<LtcSpan> used;
+        std::vector<std::string> given;
+        for (int i = 0; i < 700; ++i)
+        {
+            given.push_back (nextLtcStart (used));
+            parseTimecode (given.back(), tc);
+            const LtcSpan now { tc.hours * 3600.0 + tc.minutes * 60.0 + tc.seconds, 290.0 };
+            if (i < 270) for (const auto& u : used) CHECK (now.start >= u.start + u.length || now.start + now.length <= u.start);
+            used.push_back (now);
+        }
+        CHECK (given[0] == "01:00:00:00" && given[1] == "02:00:00:00" && given[22] == "23:00:00:00");
+        CHECK (given[23] == "01:30:00:00" && given[45] == "23:30:00:00" && given[46] == "01:15:00:00");
+        std::sort (given.begin(), given.end());
+        CHECK (std::adjacent_find (given.begin(), given.end()) == given.end());
+        CHECK (nextLtcStart ({ { 3000.0, 1200.0 } }) == "02:00:00:00"); // a song still going on at one o'clock
+    }
+
+    // A jump into the middle of a frame: the next whole frame comes exactly when it should
+    {
+        LtcGenerator g;
+        g.prepare (48000.0, LtcRate::Fps25);
+        g.locateSeconds (10.03); // 0.75 of frame 250
+        std::vector<float> b (48000);
+        g.render (b.data(), (int) b.size());
+        LtcGenerator whole;
+        whole.prepare (48000.0, LtcRate::Fps25);
+        whole.locateSeconds (10.04);
+        std::vector<float> c (48000 - 480);
+        whole.render (c.data(), (int) c.size());
+        double same = 0.0, opposite = 0.0; // (the polarity is free)
+        for (size_t i = 100; i < c.size(); ++i) { same += std::abs (b[i + 480] - c[i]); opposite += std::abs (b[i + 480] + c[i]); }
+        CHECK (std::min (same, opposite) / (double) c.size() < 0.1); // (one sample of rounding at most; code out of place gives 0.5)
+    }
+
     // Audio: a jump (section change) restarts the code at the new position
     {
         const double sr = 48000.0;
