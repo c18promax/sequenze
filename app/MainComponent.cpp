@@ -151,6 +151,7 @@ MainComponent::MainComponent()
     editButton.onClick = [this]
     {
         timeline.setEditMode (editButton.isOn());
+        sectionBar.setEditMode (editButton.isOn());
         if (editButton.isOn()) scanRhythm(); // what the grid snaps to
     };
     timeline.onTap = [this] { tapOne(); };
@@ -409,6 +410,7 @@ void MainComponent::resizedBoard()
 
 void MainComponent::resized()
 {
+    timeline.setFolded (settings.timelineHidden);
     auto r = getLocalBounds();
     voiceBadge.setBounds (getLocalBounds().withSizeKeepingCentre (440, 84));
     if (ui::board()) { resizedBoard(); return; }

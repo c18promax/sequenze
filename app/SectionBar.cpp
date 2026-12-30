@@ -45,7 +45,7 @@ void SectionBar::resized()
 
 void SectionBar::clampScroll()
 {
-    const int n = (int) engine.playBlocks().size() + 1; // + the "+" chip
+    const int n = (int) engine.playBlocks().size() + (editMode ? 1 : 0); // + the "+" chip
     const float content = (float) (n * (chipW + gap));
     const float view = (float) (chipsRight() - cardW - 12);
     scrollX = juce::jlimit (0.0f, juce::jmax (0.0f, content - view), scrollX);
@@ -231,7 +231,7 @@ int SectionBar::chipIndexAt (int x) const
     const float within = std::fmod ((float) local + scrollX, (float) (chipW + gap));
     if (within > (float) chipW)
         return -1;
-    return (i >= 0 && i <= (int) engine.playBlocks().size()) ? i : -1;
+    return (i >= 0 && i < (int) engine.playBlocks().size() + (editMode ? 1 : 0)) ? i : -1;
 }
 
 // The board: dark blocks with a line in the part's colour, the one that plays full of the accent colour
@@ -259,6 +259,7 @@ void SectionBar::paintBoard (juce::Graphics& g)
             const auto r = juce::Rectangle<float> (x, 8.0f, (float) chipW, h - 16.0f);
             if (i == (int) blocks.size())
             {
+                if (! editMode) break;
                 if (sections.empty() && ! engine.getSong().isEmpty()) break;
                 const auto plus = r.withWidth (44.0f * juce::jmin (k, 1.3f));
                 g.setColour (i == hoverChip ? ui::col::raised : ui::col::panelHi);
@@ -348,7 +349,7 @@ void SectionBar::paintBoard (juce::Graphics& g)
         static const juce::Image out = ramp (true), in = ramp (false);
         auto row = juce::Rectangle<int> (cardW + 12, 0, chipsRight() - cardW - 12, getHeight());
         constexpr int soft = 56;
-        const float content = (float) (((int) blocks.size() + 1) * (chipW + gap));
+        const float content = (float) (((int) blocks.size() + (editMode ? 1 : 0)) * (chipW + gap));
         if (scrollX > 0.5f) paintChips (row.removeFromLeft (soft), &in);
         if (content - scrollX > (float) row.getRight() - (float) (cardW + 12) + 0.5f) paintChips (row.removeFromRight (soft), &out);
         paintChips (row, nullptr);
@@ -390,6 +391,7 @@ void SectionBar::paint (juce::Graphics& g)
 
         if (i == (int) blocks.size()) // "+" chip
         {
+            if (! editMode) break;
             if (engine.getSong().sections.empty() && ! engine.getSong().isEmpty()) break;
             g.setColour (ui::col::panelHi.withMultipliedAlpha (i == hoverChip ? 1.0f : 0.6f));
             g.fillRoundedRectangle (r.withWidth (44.0f * k), ui::corner (7.0f));
@@ -817,7 +819,7 @@ void SectionBar::mouseDown (const juce::MouseEvent& e)
     }
     if (e.mods.isPopupMenu())
     {
-        showBlockMenu (dragFrom);
+        if (editMode) showBlockMenu (dragFrom);
         dragFrom = -1;
         return;
     }
@@ -834,7 +836,7 @@ void SectionBar::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragFrom < 0)
         return;
-    if (! dragging && e.getDistanceFromDragStart() > 8)
+    if (editMode && ! dragging && e.getDistanceFromDragStart() > 8)
         dragging = true;
     if (dragging)
     {

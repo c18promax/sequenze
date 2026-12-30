@@ -4,6 +4,9 @@ La prima volta il Mac la blocca, perche' non e' registrata presso Apple: Imposta
 **Windows** 10 o 11: il file `.zip`. Se appare "PC protetto da Windows": Ulteriori informazioni, **Esegui comunque**.
 
 ### Novita'
+- I blocchi si modificano solo con Edit acceso: senza, niente menu, trascinamento e +.
+- Timeline chiusa: sempre tutta la canzone, senza zoom.
+- Timeline: niente piu' riquadro sopra il nome della parte che si ripete.
 - Saltando a un'altra parte, la ripetizione di quella lasciata si spegne.
 - Key e MIDI, come in Ableton Live: accendi, clicca un comando, premi un tasto o muovi un controllo. Fader compresi, con minimo e massimo.
 - Impostazioni, Controllo: una sola superficie MIDI comanda l'app.

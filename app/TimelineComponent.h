@@ -30,6 +30,7 @@ public:
     void setFollow (bool on) { follow = on; }
     void zoomBy (double factor, double anchorX = -1.0);
     void zoomToFit();
+    void setFolded (bool f) { folded = f; clampView(); } // one row: the whole song, no zoom
     bool tick(); // called with the screen's refresh; true if something has to be drawn again
 
     std::function<void()> onStructureChanged;
@@ -139,6 +140,7 @@ private:
     juce::Rectangle<int> gridBox() const; // on the ruler: padlock, tempo, bar 1. A click opens or closes the padlock
 
     int lastPlayheadX = -1000;
+    bool folded = false;
     int lastCurrent = -2, lastPending = -2;
     juce::uint32 lastAudible = 0xffffffffu;
 

@@ -32,6 +32,8 @@ public:
     juce::Rectangle<int> blocksArea() const { return juce::Rectangle<int>::leftTopRightBottom (cardW + 12, 0, chipsRight(), getHeight()); }
     juce::Rectangle<int> blockBounds (int i) const { return juce::Rectangle<float> (chipX (i), 0.0f, (float) chipW, (float) getHeight()).toNearestInt().reduced (0, ui::board() ? 8 : 4); }
 
+    void setEditMode (bool on) { editMode = on; clampScroll(); repaint(); } // off: the blocks are only played
+
     static constexpr int preferredHeight = 62;
 
 private:
@@ -79,5 +81,5 @@ private:
     juce::Rectangle<int> chipArea (int i) const;
     juce::uint32 lastTextMs = 0;
     int dragFrom = -1, dropAt = -1;
-    bool dragging = false;
+    bool dragging = false, editMode = false;
 };

@@ -1170,6 +1170,47 @@ int main (int argc, char** argv)
                     check (lib.rootFolder().getChildFile ("Unite").getNumberOfChildFiles (juce::File::findFiles) == 1, "the copy is kept aside");
 
                     {
+                        // the timeline folded is always the whole song; the blocks change only in Edit
+                        {
+                            const bool was = mc->settings.timelineHidden;
+                            mc->setTimelineHidden (true);
+                            const double whole = mc->timeline.pxPerBar;
+                            mc->timeline.zoomBy (3.0, 500.0);
+                            check (std::abs (mc->timeline.pxPerBar - whole) < 1.0e-9, "folded: no zoom");
+                            mc->setTimelineHidden (false);
+                            mc->timeline.zoomBy (3.0, 500.0);
+                            check (mc->timeline.pxPerBar > whole * 1.5, "open: it zooms");
+                            mc->setTimelineHidden (true);
+                            check (std::abs (mc->timeline.pxPerBar - whole) < 1.0e-6, "folded again: the whole song again");
+                            mc->setTimelineHidden (was);
+                            auto& sb = mc->sectionBar;
+                            auto ev = [&] (float x, float fromX, bool right, bool moved)
+                            {
+                                const auto now = juce::Time::getCurrentTime();
+                                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { x, 40.0f }, right ? juce::ModifierKeys::rightButtonModifier : juce::ModifierKeys::leftButtonModifier,
+                                                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &sb, &sb, now, { fromX, 40.0f }, now, 1, moved);
+                            };
+                            const float a = (float) sb.blockBounds (0).getX() + 12.0f, b = (float) sb.blockBounds (2).getRight() + 2.0f;
+                            const int arr = mc->engine.getSong().activeArrangement, len = (int) mc->engine.playBlocks().size();
+                            check (sb.chipIndexAt (sb.blockBounds (len).getX() + 5) < 0, "no + outside Edit");
+                            sb.mouseDown (ev (a, a, true, false));
+                            pump (200);
+                            check (modal() == nullptr, "no menu on a block outside Edit");
+                            sb.mouseDown (ev (a, a, false, false)); sb.mouseDrag (ev (b, a, false, true));
+                            check (! sb.dragging, "a block is not dragged outside Edit");
+                            sb.dragFrom = -1;
+                            check (mc->engine.getSong().activeArrangement == arr && (int) mc->engine.playBlocks().size() == len, "nothing changed");
+                            mc->editButton.click();
+                            sb.mouseDown (ev (a, a, false, false)); sb.mouseDrag (ev (b, a, false, true));
+                            check (sb.dragging, "in Edit it is");
+                            sb.dragging = false; sb.dragFrom = sb.dropAt = -1;
+                            sb.mouseDown (ev (a, a, true, false));
+                            pump (200);
+                            check (modal() != nullptr, "and the menu opens");
+                            juce::PopupMenu::dismissAllActiveMenus();
+                            pump (200);
+                            mc->editButton.click();
+                        }
                         // Key and MIDI, as in Live
                         using MM = MainComponent::MapMode;
                         auto& ctl = mc->controls;

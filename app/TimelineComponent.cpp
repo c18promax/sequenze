@@ -180,6 +180,12 @@ double TimelineComponent::maxBar() const
 
 void TimelineComponent::clampView()
 {
+    if (folded && getWidth() > headerW + 40)
+    {
+        pxPerBar = juce::jlimit (0.2, 400.0, (double) (getWidth() - headerW - 24) / (maxBar() - minBar()));
+        viewStartBar = minBar() - 0.3;
+        return;
+    }
     const double lo = minBar() - 0.5;
     const double hi = std::max (lo, maxBar() - visibleBars() + 1.0);
     viewStartBar = juce::jlimit (lo, hi, viewStartBar);
@@ -189,7 +195,7 @@ void TimelineComponent::zoomToFit()
 {
     if (getWidth() <= headerW + 40)
         return;
-    pxPerBar = juce::jlimit (2.0, 400.0, (double) (getWidth() - headerW - 24) / (maxBar() - minBar()));
+    pxPerBar = juce::jlimit (folded ? 0.2 : 2.0, 400.0, (double) (getWidth() - headerW - 24) / (maxBar() - minBar()));
     viewStartBar = minBar() - 0.3;
     clampView();
     repaint();
@@ -197,6 +203,7 @@ void TimelineComponent::zoomToFit()
 
 void TimelineComponent::zoomBy (double factor, double anchorX)
 {
+    if (folded) return; // always the whole song
     if (anchorX < (double) headerW)
         anchorX = headerW + (getWidth() - headerW) * 0.5;
     const double anchorBar = xToBar (anchorX);
@@ -943,13 +950,8 @@ void TimelineComponent::paintBoard (juce::Graphics& g, juce::Rectangle<int> clip
                 }
                 continue;
             }
-            g.setColour (now ? c.brighter (0.25f) : c);
+            g.setColour ((int) i == pending && ! now ? ui::col::text : now ? c.brighter (0.25f) : c); // white: the one it is about to jump to
             g.fillRoundedRectangle (a, ly, w, 4.0f, 2.0f);
-            if ((int) i == pending)
-            {
-                g.setColour (ui::col::text);
-                g.drawRoundedRectangle (a, ly - 2.0f, w, 24.0f, 5.0f, 1.5f);
-            }
             const auto f = ui::px (11.0f, now ? 700 : 600);
             const juce::String full (s.name), brief (s.shortName);
             const auto& name = juce::GlyphArrangement::getStringWidth (f, full) + 4.0f < w ? full : brief;
@@ -957,7 +959,7 @@ void TimelineComponent::paintBoard (juce::Graphics& g, juce::Rectangle<int> clip
             {
                 g.setFont (f);
                 g.setColour (now ? ui::col::accent : ui::col::text);
-                g.drawText (name, juce::Rectangle<float> (a + ((int) i == pending ? 4.0f : 0.0f), ly + 7.0f, w + 4.0f, 15.0f), juce::Justification::centredLeft, false);
+                g.drawText (name, juce::Rectangle<float> (a, ly + 7.0f, w + 4.0f, 15.0f), juce::Justification::centredLeft, false);
             }
         }
         paintGridBox (g);
@@ -1086,7 +1088,7 @@ void TimelineComponent::mouseDown (const juce::MouseEvent& e)
 
     if (e.mods.isPopupMenu())
     {
-        if (pos.y < rulerH && ! engine.isPlaying() && ! song().isEmpty())
+        if (editMode && pos.y < rulerH && ! engine.isPlaying() && ! song().isEmpty())
             showRulerMenu (pos.x, e.mods.isAltDown());
         else if (editMode)
             showEditMenu (pos.x);
