@@ -2,3 +2,5 @@ build/
 build-*/
 .DS_Store
 *.dmg
+codici-mac/
+Sequenze-Codici-mac.zip

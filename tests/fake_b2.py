@@ -13,10 +13,11 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         p = urllib.parse.unquote(self.path)
         if p.startswith('/_/'):
+            if p == '/_/keys': return self.out(200, S.get('keys', {}))
             what, _, v = p[3:].partition('='); S[what] = json.loads(v); return self.out(200, {})
         if p.startswith('/b2api/v3/b2_authorize_account'):
             if not S['key'] or self.headers.get('Authorization') != 'Basic ' + base64.b64encode(b'K:S').decode(): return self.out(401, dict(status=401, code='unauthorized'))
-            return self.out(200, dict(accountId='A', authorizationToken=f'T{S["token"]}', apiInfo=dict(storageApi=dict(apiUrl=base, downloadUrl=base, bucketId='B', bucketName='secchio', namePrefix='amico1/', capabilities=[]))))
+            return self.out(200, dict(accountId='A', authorizationToken=f'T{S["token"]}', apiInfo=dict(storageApi=dict(apiUrl=base, downloadUrl=base, bucketId='B', bucketName='secchio', namePrefix='amico1/', capabilities=['writeKeys', 'deleteKeys', 'writeBuckets', 'listBuckets'] if S.get('admin') else []))))
         if not self.ok(): return self.out(401, dict(status=401, code='expired_auth_token'))
         n = p[len('/file/secchio/'):]
         if n not in S['files'] or not n.startswith('amico1/'): return self.out(404, dict(status=404, code='not_found'))
@@ -36,6 +37,15 @@ class H(BaseHTTPRequestHandler):
             S['n'] += 1; S['files'][n] = (d, str(S['n'])); return self.out(200, dict(fileId=str(S['n'])))
         if not self.ok(): return self.out(401, dict(status=401, code='expired_auth_token'))
         q = json.loads(d or b'{}'); what = self.path.rsplit('/', 1)[1]
+        if S.get('admin'):
+            if what == 'b2_list_buckets': return self.out(200, dict(buckets=S.setdefault('buckets', [])))
+            if what == 'b2_create_bucket':
+                b = dict(bucketId='B%d' % len(S.setdefault('buckets', [])), bucketName=q['bucketName'], bucketType=q['bucketType']); S['buckets'].append(b); return self.out(200, b)
+            if what == 'b2_create_key':
+                S['n'] += 1; k = dict(applicationKeyId='id%d' % S['n'], applicationKey='chiave%d' % S['n'], namePrefix=q['namePrefix'], bucketId=q['bucketId'], capabilities=q['capabilities'], valid=q['validDurationInSeconds'])
+                S.setdefault('keys', {})[k['applicationKeyId']] = k; return self.out(200, k)
+            if what == 'b2_delete_key':
+                return self.out(200, S['keys'].pop(q['applicationKeyId'])) if q['applicationKeyId'] in S.get('keys', {}) else self.out(400, dict(status=400, code='bad_request', message='no such key'))
         if what == 'b2_get_upload_url': return self.out(200, dict(uploadUrl=base + '/up', authorizationToken='UP'))
         if what == 'b2_list_file_names':
             if not q['prefix'].startswith('amico1/'): return self.out(401, dict(status=401, code='unauthorized'))

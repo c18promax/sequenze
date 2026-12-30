@@ -1,6 +1,10 @@
 #pragma once
 #include <array>
 #include <map>
+#if PBC_FREE_PITCH
+ #include "Access.h"
+ #include "Shelf.h"
+#endif
 #include "AudioEngine.h"
 #include "MidiClock.h"
 #include "Controls.h"
@@ -379,6 +383,21 @@ private:
     void loadAppSettings();
     void queueRelative (int direction);
     void chooseGuideKit();
+   #if PBC_FREE_PITCH
+    // the personal code and the personal space
+    static juce::MemoryBlock codeKey();
+    permit::Pass pass { Library::appDataFolder().getChildFile ("accesso.json"), codeKey() };
+    std::unique_ptr<Shelf> shelf;             // null: no space
+    bool codeNeeded() const { return codeKey().getSize() == 32; }
+    bool mayPlay();                           // or it says why not
+    void askCode (const juce::String& wrong = {}); // wrong: what was not good about the one just put in
+    void openShelf();
+    void addFromCloud (const juce::File& sidecar);
+    void setlistFromCloud (const juce::String& name, const juce::var&);
+    void setlistToCloud();
+    int guideVoice() const;       // 0: English, 1: Italian, 2: a folder
+    void setGuideVoice (int which);
+   #endif
     bool lastGuideStrip = false;
     void showClickOptions (juce::Component& target);
     // The files of a song being opened in the background (see loadSongById)

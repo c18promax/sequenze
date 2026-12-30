@@ -1,5 +1,11 @@
 #include "MainComponent.h"
-#include "GuideKitData.h"
+#if PBC_FREE_PITCH
+ #include "PublicKey.h"
+ #include "VoiceEn.h"
+ #include "VoiceIt.h"
+#else
+ #include "GuideKitData.h"
+#endif
 #include "SettingsView.h"
 #include "Parts.h"
 
@@ -287,6 +293,18 @@ MainComponent::MainComponent()
     applyMidiClock(); // MIDI clock to the outputs chosen last time
    #if PBC_FREE_PITCH
     prepareMissingKeys();
+    pass.load (permit::today());
+    openShelf();
+    if (codeNeeded() && (! pass.canPlay() || pass.daysLeft() <= 7))
+    {
+        juce::Component::SafePointer<MainComponent> safe (this);
+        juce::Timer::callAfterDelay (600, [safe]
+        {
+            if (safe == nullptr) return;
+            if (! safe->pass.canPlay()) safe->askCode();
+            else safe->transientStatus = safe->pass.daysLeft() == 1 ? juce::String ("Ultimo giorno di prova") : "Prova: ancora " + juce::String (safe->pass.daysLeft()) + " giorni";
+        });
+    }
    #endif
 
     updateWelcome();
@@ -1284,7 +1302,12 @@ void MainComponent::togglePlay()
             engine.armClickFirstStart(); // on the next downbeat
     }
     else
+    {
+       #if PBC_FREE_PITCH
+        if (! mayPlay()) return;
+       #endif
         engine.play();
+    }
     wake();
     // the followers of the MIDI clock hear about it as soon as the first block is out, not at the next tick
     if (auto* dev = deviceManager.getCurrentAudioDevice())
@@ -2840,6 +2863,46 @@ void MainComponent::saveAppSettings()
     }
 }
 
+#if PBC_FREE_PITCH
+// The two built-in voices of the guide: extracted to the app data folder the first time, or when they change
+static const char* const builtInVoices[] = { "Guida - Inglese", "Guida - Italiano" };
+
+static juce::File builtInVoice (int which)
+{
+    const auto dir = Library::appDataFolder().getChildFile (builtInVoices[which]);
+    dir.createDirectory();
+    const int count = which == 0 ? VoiceEn::namedResourceListSize : VoiceIt::namedResourceListSize;
+    for (int i = 0; i < count; ++i)
+    {
+        const auto* name = which == 0 ? VoiceEn::namedResourceList[i] : VoiceIt::namedResourceList[i];
+        const auto file = dir.getChildFile (which == 0 ? VoiceEn::getNamedResourceOriginalFilename (name) : VoiceIt::getNamedResourceOriginalFilename (name));
+        int size = 0;
+        const char* data = which == 0 ? VoiceEn::getNamedResource (name, size) : VoiceIt::getNamedResource (name, size);
+        if (data != nullptr && (! file.existsAsFile() || file.getSize() != size))
+            file.replaceWithData (data, (size_t) size);
+    }
+    return dir;
+}
+
+static juce::File builtInGuideKit() { return builtInVoice (0); }
+
+// 0: English, 1: Italian, 2: a folder of the user
+int MainComponent::guideVoice() const
+{
+    const juce::File now (settings.guideKitFolder);
+    for (int i = 0; i < 2; ++i) if (now == Library::appDataFolder().getChildFile (builtInVoices[i])) return i;
+    return 2;
+}
+
+void MainComponent::setGuideVoice (int which)
+{
+    const auto folder = builtInVoice (juce::jlimit (0, 1, which));
+    if (! engine.loadGuideKit (folder).ok) return;
+    settings.guideKitFolder = folder.getFullPathName();
+    saveAppSettings();
+    mixer.rebuild();
+}
+#else
 // The built-in English guide (female voice): extracted once to the app data folder.
 static juce::File builtInGuideKit()
 {
@@ -2858,6 +2921,7 @@ static juce::File builtInGuideKit()
     }
     return dir;
 }
+#endif
 
 void MainComponent::loadAppSettings()
 {
@@ -2916,6 +2980,10 @@ void MainComponent::loadAppSettings()
         engine.setClickChannel (settings.clickChannel);
         engine.setPadOutputPair (settings.padPair);
         mixer.setMasterDb (settings.masterDb);
+       #if PBC_FREE_PITCH
+        if (juce::File (settings.guideKitFolder).getFileName() == "Guide - English Female") settings.guideKitFolder.clear(); // the voice of Sequenze
+        if (const int v = guideVoice(); v < 2) builtInVoice (v); // the files of this version
+       #endif
         if (settings.guideKitFolder.isNotEmpty())
             engine.loadGuideKit (juce::File (settings.guideKitFolder));
         settings.lastBpm = (double) get ("lastBpm", settings.lastBpm);
@@ -3445,6 +3513,133 @@ bool MainComponent::cacheUsedElsewhere (const std::string& folder, const juce::S
 }
 
 #if PBC_FREE_PITCH
+juce::MemoryBlock MainComponent::codeKey()
+{
+    juce::MemoryBlock k;
+    const juce::String text = juce::SystemStats::getEnvironmentVariable ("SEQUENZE_CHIAVE_PROVA", {});
+    k.fromBase64Encoding (sequenzePublicKey[0] != 0 ? juce::String (sequenzePublicKey) : text); // (the second only while there is no real one: tests)
+    return k;
+}
+
+bool MainComponent::mayPlay()
+{
+    if (! codeNeeded() || pass.canPlay()) return true;
+    askCode();
+    return false;
+}
+
+void MainComponent::askCode (const juce::String& wrong)
+{
+    const auto why = wrong.isNotEmpty() ? wrong : pass.state() == permit::Pass::Expired ? "La prova di " + pass.code().name + " e' finita. Canzoni e scalette restano."
+                   : pass.state() == permit::Pass::Blocked ? juce::String ("Questo codice non e' piu' attivo.")
+                   : pass.state() == permit::Pass::Valid ? "Attivo fino al " + juce::Time ((juce::int64) pass.lastDay() * 86400000 + 43200000).formatted ("%d/%m/%Y")
+                                                         : juce::String ("Incolla il codice che hai ricevuto.");
+    auto* w = new ui::Dialog ("Codice", why, this);
+    w->addTextEditor ("codice", {}, "Codice");
+    w->addButton ("Attiva", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Dopo", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int r)
+    {
+        const auto text = w->getTextEditorContents ("codice");
+        if (safe == nullptr || r != 1) return;
+        if (const auto no = safe->pass.enter (text, permit::today()); no.isNotEmpty())
+        {
+            juce::MessageManager::callAsync ([safe, no] { if (safe != nullptr) safe->askCode (no); });
+            return;
+        }
+        safe->transientStatus = safe->pass.canPlay() ? "Ciao " + safe->pass.code().name + ", ancora " + juce::String (safe->pass.daysLeft()) + " giorni" : juce::String ("Codice scaduto");
+        safe->openShelf();
+    }), true);
+}
+
+void MainComponent::openShelf()
+{
+    shelf.reset();
+    if (! pass.code().cloud()) return;
+    shelf = std::make_unique<Shelf> (pass.code().keyId, pass.code().key, pass.code().gigabytes, library.rootFolder().getChildFile ("Copertine"), library.rootFolder().getChildFile ("Cloud"));
+    shelf->onSong = [this] (juce::File f) { addFromCloud (f); };
+    shelf->onSetlist = [this] (juce::String n, juce::var v) { setlistFromCloud (n, v); };
+    shelf->onAccess = [this] (bool ok) { pass.setBlocked (! ok); };
+    shelf->look();
+}
+
+// In the library, not on the stage: something else may be playing
+void MainComponent::addFromCloud (const juce::File& f)
+{
+    auto song = songinfo::fromSidecar (library, f);
+    if (! song.has_value()) return;
+    for (const auto& s : library.songs())
+        if (! s.song.tracks.empty() && ! song->tracks.empty() && s.song.tracks[0].file == song->tracks[0].file)
+        {
+            if (s.id == currentSongId) { transientStatus = "Riapri il brano per vedere la versione del cloud"; return; }
+            song->ltcStart = s.song.ltcStart;
+            library.updateSong (s.id, *song);
+            setlistPanel.refresh();
+            return;
+        }
+    library.addSong (*song);
+    setlistPanel.refresh();
+}
+
+void MainComponent::setlistToCloud()
+{
+    const auto* sl = library.findSetlist (setlistPanel.currentSetlistId());
+    if (sl == nullptr || shelf == nullptr) return;
+    const auto there = shelf->state();
+    juce::Array<juce::var> songs;
+    for (const auto& id : sl->songIds)
+    {
+        const auto* s = songOf (id);
+        if (s == nullptr) continue;
+        auto* o = new juce::DynamicObject();
+        const auto title = Shelf::nameFor (*s);
+        o->setProperty ("title", title);
+        o->setProperty ("key", sl->keyOf (id).startsWithChar ('t') ? sl->keyOf (id) : juce::String());
+        o->setProperty ("mode", (int) sl->transitionAfter (id).mode);
+        o->setProperty ("pad", sl->transitionAfter (id).continuePad);
+        if (s->isEmpty()) o->setProperty ("song", Library::songToVar (*s)); // no files: all of it is here
+        songs.add (juce::var (o));
+        const bool known = std::any_of (there.songs.begin(), there.songs.end(), [&] (const Shelf::Entry& e) { return e.title == title; });
+        if (! s->isEmpty() && ! known) shelf->send (*s);
+    }
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("songs", songs);
+    shelf->sendSetlist (sl->name, juce::JSON::toString (juce::var (o)));
+}
+
+void MainComponent::setlistFromCloud (const juce::String& name, const juce::var& v)
+{
+    const auto* songs = v["songs"].getArray();
+    if (songs == nullptr) return;
+    juce::String id;
+    for (const auto& s : library.setlists()) if (s.name == name) id = s.id;
+    if (id.isEmpty()) id = library.addSetlist (name);
+    auto* sl = library.findSetlist (id);
+    if (sl == nullptr) return;
+    sl->songIds.clear(); sl->keys.clear(); sl->transitions.clear();
+    int missing = 0;
+    for (const auto& x : *songs)
+    {
+        const auto title = x["title"].toString();
+        juce::String found;
+        const auto folder = shelf != nullptr ? shelf->fileOf (title).getParentDirectory() : juce::File();
+        for (const auto& s : library.songs())
+            if (! s.song.tracks.empty() && juce::File (juce::String (s.song.tracks[0].file)).isAChildOf (folder)) { found = s.id; break; }
+        if (found.isEmpty())
+            for (const auto& s : library.songs()) if (Shelf::nameFor (s.song) == title) { found = s.id; break; }
+        if (found.isEmpty() && x["song"].isObject()) { found = library.addSong (Library::songFromVar (x["song"])); sl = library.findSetlist (id); }
+        if (found.isEmpty() || sl == nullptr) { ++missing; continue; }
+        sl->songIds.add (found);
+        if (x["key"].toString().isNotEmpty()) sl->keys[found] = x["key"].toString();
+        sl->transitions[found] = { (TransitionMode) juce::jlimit (0, 5, (int) x["mode"]), (bool) x["pad"] };
+    }
+    library.saveSetlist (*sl);
+    setlistPanel.selectSetlist (id);
+    prepareMissingKeys();
+    transientStatus = missing == 0 ? name + ": pronta" : juce::String (missing) + " brani non sono nel cloud";
+}
+
 // The keys chosen in this setlist when it was in Sequenze: made again here, with this engine
 void MainComponent::prepareMissingKeys()
 {

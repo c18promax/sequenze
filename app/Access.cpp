@@ -104,7 +104,7 @@ void Pass::setBlocked (bool b)
 {
     if (blocked == b || now == None) return;
     blocked = b;
-    work();
+    if (! b) work(); // taken away while it is in use: nobody is stopped in the middle of a service
     save();
 }
 

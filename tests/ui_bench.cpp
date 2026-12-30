@@ -330,11 +330,133 @@ void diskTrial (MainComponent& mc, const juce::File& root, StallWatch& w)
 
 } // namespace
 
+#if PBC_FREE_PITCH
+// The code, then a setlist up to the cloud and down again on a computer that has nothing
+static int cloudTrial (MainComponent& mc, const juce::File& stems, const juce::File& pics, const juce::MemoryBlock& secret)
+{
+    int bad = 0;
+    auto check = [&bad] (bool ok, const char* what) { std::printf ("%s  %s\n", ok ? "ok  " : "FAIL", what); bad += ok ? 0 : 1; };
+    auto waitFor = [] (std::function<bool()> f, int ms) { for (int t = 0; t < ms && ! f(); t += 20) pump (20); return f(); };
+    auto modal = [] { return dynamic_cast<juce::AlertWindow*> (juce::Component::getCurrentlyModalComponent()); };
+    auto shot = [&] (juce::Component& c, const char* name)
+    {
+        const auto out = pics.getChildFile (juce::String (name) + ".png"); out.deleteFile();
+        juce::FileOutputStream o (out); juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f), o);
+    };
+    pics.createDirectory();
+    check (waitFor ([&] { return modal() != nullptr; }, 3000), "the first time it asks for the code");
+    if (auto* w = modal()) { shot (*w, "codice"); w->exitModalState (0); }
+    pump (300);
+    check (mc.codeNeeded() && ! mc.pass.canPlay() && mc.shelf == nullptr, "no code yet");
+
+    auto files = stems.findChildFiles (juce::File::findFiles, false, "0[1-4]*.wav"); files.sort();
+    const auto folder = pics.getChildFile ("Mio brano"); folder.createDirectory();
+    for (auto& x : files) { x.copyFileTo (folder.getChildFile (x.getFileName())); x = folder.getChildFile (x.getFileName()); }
+    { auto s = mc.songFromFiles (files, "Gloria a Te", 74.0, 0.5, "D", pbc::TimeSignature { 4, 4 }, {}, {}, {}); const auto i = mc.addToLibrary (s); mc.loadSongById (i); mc.startAnalysis (i); }
+    check (waitFor ([&] { return mc.engine.numStems() == 4; }, 8000), "a song can be opened without a code");
+    waitFor ([&] { return ! mc.isAnalysing(); }, 60000);
+    mc.togglePlay(); pump (400);
+    check (! mc.engine.isPlaying() && ! mc.engine.isStarting() && modal() != nullptr, "but not played: it asks for the code");
+    if (auto* w = modal()) { w->getTextEditor ("codice")->setText ("SEQ1.sbagliato"); w->exitModalState (1); }
+    check (waitFor ([&] { return modal() != nullptr; }, 2000) && ! mc.pass.canPlay(), "a wrong one: again");
+    permit::Code c; c.id = "p1"; c.name = "Anna"; c.days = 92; c.startBy = permit::today() + 30; c.lastDay = c.startBy + 92; c.keyId = "K"; c.key = "S"; c.gigabytes = 2.0;
+    if (auto* w = modal()) { w->getTextEditor ("codice")->setText (permit::write (c, secret)); w->exitModalState (1); }
+    check (waitFor ([&] { return mc.pass.canPlay() && modal() == nullptr; }, 2000) && mc.pass.daysLeft() == 92, "the good one: 92 days");
+    check (waitFor ([&] { return mc.shelf != nullptr && mc.shelf->state().known; }, 5000), "the space answers");
+    mc.togglePlay();
+    check (waitFor ([&] { return mc.engine.isPlaying(); }, 3000), "it plays");
+    pump (500); mc.engine.pause(); pump (200);
+
+    const auto id = mc.currentSongId;
+    mc.engine.setStemGainDb (2, -6.0f);
+    mc.syncCurrentSong();
+    const auto was = *mc.songOf (id);
+    const auto list = mc.library.addSetlist ("Domenica");
+    mc.library.findSetlist (list)->songIds.add (id);
+    mc.library.saveSetlist (*mc.library.findSetlist (list));
+    mc.setlistPanel.selectSetlist (list);
+    mc.setlistToCloud();
+    auto quiet = [&] { const auto s = mc.shelf->state(); return s.doing.isEmpty() && s.waiting == 0; };
+    pump (50);
+    check (waitFor (quiet, 240000), "the setlist goes up");
+    pump (200);
+    auto st = mc.shelf->state();
+    juce::int64 wavs = 0; for (const auto& x : files) wavs += x.getSize();
+    std::printf ("      %d songs, %d setlists, %.1f MB (the WAVs: %.1f) %s\n", (int) st.songs.size(), (int) st.setlists.size(), (double) st.used / 1e6, (double) wavs / 1e6, st.error.toRawUTF8());
+    check (st.songs.size() == 1 && st.songs[0].title == "Gloria a Te" && st.setlists.size() == 1 && st.setlists[0].title == "Domenica", "one song, one setlist");
+    check (st.used < wavs / 4, "much smaller than the WAVs");
+    mc.shelf->send (was); pump (50); waitFor (quiet, 240000); pump (100);
+    check (mc.shelf->state().songs.size() == 1 && std::abs ((double) (mc.shelf->state().used - st.used)) < 2000.0, "sent again: in place of the one before");
+
+    // another computer: nothing here
+    mc.library.removeSetlist (list); mc.library.removeSong (id);
+    mc.engine.loadSong ({}, {}); mc.currentSongId.clear();
+    folder.deleteRecursively();
+    mc.setlistPanel.refresh();
+    check (mc.library.songs().empty(), "an empty library");
+    mc.shelf->fetchSetlist ("Domenica"); pump (50);
+    check (waitFor (quiet, 60000), "the setlist comes down");
+    check (waitFor ([&] { return mc.library.songs().size() == 1; }, 3000), "with its song");
+    pump (300);
+    std::printf ("      [%s] [%s]\n", mc.transientStatus.toRawUTF8(), mc.shelf->state().error.toRawUTF8());
+    const auto* sl = mc.library.findSetlist (mc.setlistPanel.currentSetlistId());
+    check (sl != nullptr && sl->name == "Domenica" && sl->songIds.size() == 1, "the setlist is chosen");
+    if (sl != nullptr && sl->songIds.size() == 1)
+    {
+        mc.loadSongById (sl->songIds[0]);
+        check (waitFor ([&] { return mc.engine.numStems() == 4; }, 8000), "the song opens");
+        const auto& now = mc.engine.getSong();
+        check (now.title == was.title && now.tracks.size() == was.tracks.size() && std::abs (now.tracks[2].gainDb + 6.0f) < 0.01f, "levels and tracks are the same");
+        check (juce::String (now.tracks[2].file).endsWith (".ogg") && juce::File (juce::String (now.tracks[2].file)).existsAsFile(), "its files are here");
+        // the same sound at the same moment
+        double worst = 0.0;
+        for (int k = 2; k < 4; ++k)
+        {
+            auto a = disk::openReader (stems.getChildFile (files[k].getFileName()), 65536), b = disk::openReader (juce::File (juce::String (now.tracks[(size_t) k].file)), 65536);
+            if (a == nullptr || b == nullptr) { check (false, "readable"); continue; }
+            check (std::abs (a->lengthInSamples - b->lengthInSamples) <= 1, "same length");
+            const int n = 48000 * 4; const juce::int64 at = a->lengthInSamples / 2;
+            juce::AudioBuffer<float> x (2, n), y (2, n); a->read (&x, 0, n, at, true, true); b->read (&y, 0, n, at, true, true);
+            double e = 0, d = 0; for (int i = 0; i < n; ++i) { const double p = x.getSample (0, i), q = p - y.getSample (0, i); e += p * p; d += q * q; }
+            if (e > 1e-6) worst = juce::jmax (worst, d / e);
+        }
+        std::printf ("      difference %.1f dB\n", 10.0 * std::log10 (worst + 1e-12));
+        check (worst < 0.05, "the sound is the same, in the same place");
+        mc.togglePlay();
+        check (waitFor ([&] { return mc.engine.isPlaying(); }, 3000), "and it plays");
+        pump (1500);
+        mc.engine.pause();
+    }
+    showSettingsWindow (mc, SettingsPage::Cloud);
+    pump (1500);
+    for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
+        if (auto* w = juce::TopLevelWindow::getTopLevelWindow (i); w->getName() == "Impostazioni") { shot (*w, "cloud"); w->exitModalState (0); }
+    pump (300);
+
+    // over: everything is still here, only Play stops
+    mc.pass.load (permit::today() + 93);
+    mc.togglePlay(); pump (300);
+    check (mc.pass.state() == permit::Pass::Expired && ! mc.engine.isPlaying() && modal() != nullptr, "93 days later it does not play");
+    if (auto* w = modal()) { shot (*w, "scaduto"); w->exitModalState (0); }
+    pump (200);
+    std::printf (bad == 0 ? "Cloud: all good.\n" : "Cloud: %d wrong.\n", bad);
+    return bad;
+}
+#endif
+
 int main (int argc, char** argv)
 {
     const juce::File stems (argc > 1 ? argv[1] : ".");
     const juce::File pics (argc > 2 ? argv[2] : "");
     juce::ScopedJuceInitialiser_GUI init;
+   #if PBC_FREE_PITCH
+    juce::MemoryBlock codeSecret, codePublic;
+    if (argc > 3 && juce::String (argv[3]) == "cloud") // with fake_b2.py: SEQUENZE_B2=http://127.0.0.1:<port>
+    {
+        permit::newKeys (codeSecret, codePublic);
+        ::setenv ("SEQUENZE_CHIAVE_PROVA", codePublic.toBase64Encoding().toRawUTF8(), 1);
+    }
+   #endif
     songinfo::Writer::writes = true; // (Sequenze Libera only reads them: here they are tried all the same)
    #if JUCE_LINUX
     juce::Desktop::getInstance().setGlobalScaleFactor (2.0f); // like a Retina screen
@@ -366,6 +488,9 @@ int main (int argc, char** argv)
         };
         memory ("app vuota");
 
+       #if PBC_FREE_PITCH
+        if (argc > 3 && juce::String (argv[3]) == "cloud") { const int r = cloudTrial (*mc, stems, pics, codeSecret); return r; }
+       #endif
         if (argc > 3 && juce::String (argv[3]) == "disco") // a slow disk: LD_PRELOAD=libhdd.so ui_bench <folder of folders> <pics> disco
         {
             diskTrial (*mc, stems, w);

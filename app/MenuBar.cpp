@@ -239,7 +239,7 @@ namespace
 {
 struct AboutCard : juce::Component
 {
-    AboutCard() { setSize (320, 212); }
+    AboutCard() { setSize (320, 234); }
     void paint (juce::Graphics& g) override
     {
         const int size = 104;
@@ -252,6 +252,7 @@ struct AboutCard : juce::Component
         g.drawText ("Versione " JUCE_APPLICATION_VERSION_STRING, 0, 146, getWidth(), 20, juce::Justification::centred);
        #if PBC_FREE_PITCH
         g.drawText ("Tonalita': Signalsmith Stretch (MIT)", 0, 170, getWidth(), 20, juce::Justification::centred);
+        g.drawText ("Voci guida: elevenlabs.io", 0, 192, getWidth(), 20, juce::Justification::centred);
        #endif
     }
 };

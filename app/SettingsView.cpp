@@ -22,7 +22,7 @@ public:
     void note (const juce::String& text, int lines = 1) { items.push_back ({ Kind::Note, text, nullptr, 0, 6 + lines * 17 }); }
     void clearItems() { items.clear(); }
 
-    int layout (int width)
+    virtual int layout (int width)
     {
         int y = margin - 10;
         for (auto& it : items)
@@ -108,7 +108,11 @@ class SettingsView : public juce::Component, private juce::Timer, private juce::
 public:
     SettingsView (MainComponent& o, SettingsPage first) : owner (o)
     {
-        static const char* const names[] = { "Audio", "Click e guida", "Pad", "MIDI e timecode", "Controllo", "Aspetto", "Libreria", "Voce" };
+        static const char* const names[] = { "Audio", "Click e guida", "Pad", "MIDI e timecode", "Controllo", "Aspetto", "Libreria", "Voce",
+           #if PBC_FREE_PITCH
+            "Cloud",
+           #endif
+        };
         for (int i = 0; i < (int) std::size (names); ++i)
         {
             auto* b = tabs.add (new ui::IconButton (ui::IconButton::Icon::None, names[i]));
@@ -188,6 +192,10 @@ private:
             case SettingsPage::Look:    return std::make_unique<LookPage> (owner);
             case SettingsPage::Library: return std::make_unique<LibraryPage> (owner);
             case SettingsPage::Voice:   return std::make_unique<VoicePage> (owner);
+            case SettingsPage::Cloud:
+               #if PBC_FREE_PITCH
+                return std::make_unique<CloudPage> (owner);
+               #endif
             case SettingsPage::Audio:   break;
         }
         return std::make_unique<AudioPage> (owner);
@@ -300,7 +308,11 @@ private:
             row ("Livello", target);
             title ("Guida");
             row ("Lingua", language, 200);
+           #if PBC_FREE_PITCH
+            row ("Voce", voice, 200);
+           #else
             row ("Voce", kit);
+           #endif
             row ("Riconoscimento", model);
             note ("Legge la guida delle basi e trova le parti della canzone.");
 
@@ -336,6 +348,17 @@ private:
                 owner.saveAppSettings();
             };
             kit.onClick = [this] { owner.chooseGuideKit(); };
+           #if PBC_FREE_PITCH
+            voice.addItem ("Inglese", 1);
+            voice.addItem ("Italiano", 2);
+            voice.addItem ("Cartella...", 3);
+            voice.onChange = [this]
+            {
+                const int v = voice.getSelectedId() - 1;
+                if (v == 2) owner.chooseGuideKit(); else owner.setGuideVoice (v);
+                refresh();
+            };
+           #endif
             model.onClick = [this] { owner.downloadModel(); refresh(); };
             refreshEnabled();
             refresh();
@@ -354,6 +377,9 @@ private:
         {
             const auto& e = owner.getEngine();
             kit.setText (e.hasGuideKit() ? e.guideKitFolder().getFileName() + "  (" + juce::String (e.guideKitCues().size()) + ")" : juce::String ("Scegli la cartella..."));
+           #if PBC_FREE_PITCH
+            voice.setSelectedId (owner.guideVoice() + 1, juce::dontSendNotification);
+           #endif
             const bool there = GuideAnalyzer::defaultModelFile().existsAsFile();
             model.setText (! GuideAnalyzer::speechRecognitionAvailable() ? juce::String ("Non incluso")
                            : there ? juce::String ("Installato")
@@ -362,7 +388,7 @@ private:
             model.setEnabled (GuideAnalyzer::speechRecognitionAvailable() && ! there && owner.modelDownload == nullptr);
         }
 
-        juce::ComboBox sound, language;
+        juce::ComboBox sound, language, voice;
         ui::Segmented sub { { "1/4", "1/8", "1/16" } };
         ui::Switch accentOn, autoOn, leveller;
         juce::Slider accent, quarter, eighth, sixteenth, target;
@@ -612,6 +638,93 @@ private:
         ui::Switch copies;
         ui::IconButton folder, relink, state;
     };
+
+   #if PBC_FREE_PITCH
+    struct CloudPage : public Page
+    {
+        struct Line : public juce::Component // one song, or one setlist
+        {
+            Line (CloudPage& p, const Shelf::Entry& e, bool setlist) : title (e.title), bytes (e.bytes), list (setlist)
+            {
+                for (auto* b : { &get, &away }) addAndMakeVisible (b);
+                get.setText ("Scarica");
+                away.setText ("Elimina");
+                get.onClick = [this, &p] { if (auto* s = p.owner.shelf.get()) { if (list) s->fetchSetlist (title); else s->fetch (title); } p.refresh(); };
+                away.onClick = [this, &p]
+                {
+                    auto* w = new ui::Dialog ("Elimino " + title + " dal cloud?", "Quello che e' su questo computer resta.", &p.owner);
+                    w->addButton ("Elimina", 1);
+                    w->addButton ("Annulla", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                    juce::Component::SafePointer<MainComponent> o (&p.owner);
+                    w->enterModalState (true, juce::ModalCallbackFunction::create ([o, t = title, l = list] (int r) { if (r == 1 && o != nullptr && o->shelf != nullptr) o->shelf->remove (t, l); }), true);
+                };
+            }
+            void paint (juce::Graphics& g) override
+            {
+                g.setColour (ui::col::text); g.setFont (ui::font (14.0f));
+                const int right = getWidth() - 190;
+                g.drawText (title, 0, 0, right - 90, getHeight(), juce::Justification::centredLeft);
+                g.setColour (ui::col::textDim); g.setFont (ui::font (13.0f));
+                g.drawText (list ? juce::String ("scaletta") : juce::String (juce::roundToInt ((double) bytes / 1.0e6)) + " MB" + (here ? "  qui" : ""), right - 90, 0, 84, getHeight(), juce::Justification::centredRight);
+            }
+            void resized() override { auto r = getLocalBounds().reduced (0, 3); away.setBounds (r.removeFromRight (86)); r.removeFromRight (8); get.setBounds (r.removeFromRight (90)); }
+            juce::String title; juce::int64 bytes; bool list, here = false;
+            ui::IconButton get, away;
+        };
+
+        explicit CloudPage (MainComponent& o) : Page (o)
+        {
+            row ("Codice", code, 280);
+            code.onClick = [this] { owner.askCode(); };
+            title ("Libreria cloud");
+            row ("Spazio", space, 280); space.setBare (true); space.setAlignLeft (true);
+            row ("Questo brano", song, 280);
+            row ("Questa scaletta", setlist, 280);
+            row ("", doing); doing.setBare (true); doing.setAlignLeft (true);
+            doing.onClick = [this] { if (owner.shelf != nullptr && owner.shelf->state().doing.isNotEmpty()) owner.shelf->cancel(); };
+            song.setText ("Carica"); setlist.setText ("Carica");
+            song.onClick = [this] { owner.syncCurrentSong(); if (owner.shelf != nullptr && ! owner.engine.getSong().isEmpty()) owner.shelf->send (owner.engine.getSong()); refresh(); };
+            setlist.onClick = [this] { owner.syncCurrentSong(); owner.setlistToCloud(); refresh(); };
+            if (owner.shelf != nullptr) owner.shelf->look();
+            refresh();
+        }
+        int layout (int w) override
+        {
+            int y = Page::layout (w);
+            for (auto* l : lines) { l->setBounds (28, y, w - 56, 38); y += 40; }
+            return y + 20;
+        }
+        void refresh() override
+        {
+            const auto& p = owner.pass;
+            code.setText (p.state() == permit::Pass::None ? juce::String ("Inserisci") : p.canPlay() ? p.code().name + ", ancora " + juce::String (p.daysLeft()) + " giorni"
+                          : p.state() == permit::Pass::Expired ? juce::String ("Scaduto") : juce::String ("Non attivo"));
+            const auto s = owner.shelf != nullptr ? owner.shelf->state() : Shelf::State();
+            const bool on = owner.shelf != nullptr && s.known;
+            auto gb = [] (juce::int64 b) { return juce::String ((double) b / 1.0e9, 1).replaceCharacter ('.', ','); };
+            space.setText (owner.shelf == nullptr ? juce::String ("Serve un codice") : ! s.known ? (s.error.isNotEmpty() ? s.error : juce::String ("...")) : gb (s.used) + " di " + gb (s.room) + " GB");
+            song.setEnabled (on && ! owner.engine.getSong().isEmpty()); setlist.setEnabled (on);
+            doing.setText (s.doing.isNotEmpty() ? s.doing + "  " + juce::String (juce::roundToInt (s.progress * 100.0f)) + "%" + (s.waiting > 0 ? "  (+" + juce::String (s.waiting) + ")" : "") + "   Ferma"
+                           : s.known ? s.error : juce::String());
+            juce::String now;
+            for (const auto* all : { &s.setlists, &s.songs }) for (const auto& e : *all) now << e.title << e.bytes << "|";
+            if (now != shown)
+            {
+                shown = now;
+                lines.clear();
+                for (const auto& e : s.setlists) addAndMakeVisible (lines.add (new Line (*this, e, true)));
+                for (const auto& e : s.songs) addAndMakeVisible (lines.add (new Line (*this, e, false)));
+                if (getWidth() > 0) setSize (getWidth(), layout (getWidth()));
+            }
+            for (auto* l : lines)
+                if (! l->list)
+                    if (const bool h = owner.shelf != nullptr && owner.shelf->here (l->title); h != l->here) { l->here = h; l->repaint(); }
+        }
+        ui::IconButton code, space, song, setlist, doing;
+        juce::OwnedArray<Line> lines;
+        juce::String shown;
+    };
+   #endif
 
     struct VoicePage : public Page
     {

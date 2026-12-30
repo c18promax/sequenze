@@ -27,7 +27,7 @@ public:
     Pass (juce::File store, juce::MemoryBlock publicKey);
     void load (int day);                              // when the app opens
     juce::String enter (const juce::String& text, int day); // "" if it is good, or what is wrong with it
-    void setBlocked (bool);                           // the cloud said so
+    void setBlocked (bool);                           // the cloud said so: from the next opening (given back: at once)
     State state() const { return now; }
     bool canPlay() const { return now == Valid; }
     int daysLeft() const { return juce::jmax (0, end - day + 1); } // today included

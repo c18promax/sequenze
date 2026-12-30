@@ -20,3 +20,11 @@ lipo -info "dmg/$name.app/$exe"
 codesign --force --deep --sign - "dmg/$name.app"   # ad-hoc signature (no Apple Developer account)
 ln -s /Applications dmg/Applications
 hdiutil create -volname "$name" -srcfolder dmg -ov -format UDZO "$file-$version-mac.dmg"
+if [ $free = ON ]; then # and the app that makes the codes, only for the one who gives them: not in the release
+    c="Sequenze Codici"; in="SequenzeCodici_artefacts/Release/$c.app"; exe="Contents/MacOS/$c"
+    rm -rf codici-mac && mkdir codici-mac
+    cp -R "build-arm64/$in" codici-mac/
+    lipo -create "build-arm64/$in/$exe" "build-x86_64/$in/$exe" -output "codici-mac/$c.app/$exe"
+    codesign --force --deep --sign - "codici-mac/$c.app"
+    ditto -c -k --keepParent "codici-mac/$c.app" Sequenze-Codici-mac.zip
+fi

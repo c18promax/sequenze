@@ -27,6 +27,12 @@ jobs:
           if ls -d build-arm64/_deps/rubberband* 2>/dev/null; then exit 1; fi
           if strings -a "dmg/Sequenze Libera.app/Contents/MacOS/Sequenze Libera" | grep -i rubberband; then exit 1; fi
 
+      - name: Sequenze Codici
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sequenze-Codici-mac
+          path: Sequenze-Codici-mac.zip
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with:

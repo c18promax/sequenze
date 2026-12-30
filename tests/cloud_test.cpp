@@ -1,6 +1,7 @@
 // The personal code and the personal space: cloud_test http://127.0.0.1:<port of fake_b2.py>
 #include "Access.h"
 #include "Cloud.h"
+#include "Office.h"
 #include <cstdio>
 static int bad = 0;
 #define CHECK(x) do { if (! (x)) { ++bad; std::printf ("FAIL line %d: %s\n", __LINE__, #x); } } while (false)
@@ -34,7 +35,7 @@ int main (int argc, char** argv)
     { permit::Pass p (store, pub); p.load (1050); CHECK (p.daysLeft() == 1); }            // the clock put back
     { permit::Pass p (store, pub); p.load (1102); CHECK (p.state() == permit::Pass::Expired && ! p.canPlay()); CHECK (p.enter (text, 1102).isEmpty()); CHECK (! p.canPlay()); } // the same code again gives nothing
     { auto d = c; d.id = "8"; d.startBy = 1140; d.lastDay = 1231; permit::Pass p (store, pub); p.load (1110); CHECK (p.enter (permit::write (d, secret), 1110).isEmpty()); CHECK (p.canPlay() && p.daysLeft() == 92);
-      p.setBlocked (true); CHECK (! p.canPlay()); permit::Pass q (store, pub); q.load (1111); CHECK (q.state() == permit::Pass::Blocked); q.setBlocked (false); CHECK (q.canPlay()); }
+      p.setBlocked (true); CHECK (p.canPlay()); permit::Pass q (store, pub); q.load (1111); CHECK (q.state() == permit::Pass::Blocked); q.setBlocked (false); CHECK (q.canPlay()); }
     { permit::Pass p (dir.getChildFile ("altro.json"), pub); p.load (1031); CHECK (p.enter (text, 1031).isNotEmpty()); } // put in too late
 
     // ---- the space
@@ -76,6 +77,37 @@ int main (int argc, char** argv)
         CHECK (space.remove (all[0]) == S::Ok && space.list (all) == S::Ok && all.size() == 4);
         tell ("key=false"); tell ("token=3"); // taken away by who gave it
         CHECK (space.list (all) == S::Refused);
+        // ---- the codes, given and taken
+        tell ("key=true"); tell ("admin=true");
+        const auto book = dir.getChildFile ("codici.json");
+        juce::String text1, pk;
+        {
+            Office o (book, at);
+            pk = o.publicKey();
+            CHECK (! o.linked() && o.link ("K", "sbagliata").isNotEmpty() && ! o.linked());
+            CHECK (o.link ("K", "S").isEmpty() && o.linked());
+            CHECK (o.add ("  ", 92, 2).isNotEmpty() && o.people().empty());
+            CHECK (o.add ("Anna", 92, 2).isEmpty() && o.add ("Luca", 92, 5).isEmpty() && o.people().size() == 2);
+            text1 = o.people()[0].text;
+        }
+        auto keys = [&] { return juce::JSON::parse (juce::URL (at + "/_/keys").readEntireTextStream()); };
+        {
+            Office o (book, at); // opened again: the same key signs
+            CHECK (o.linked() && o.publicKey() == pk && o.people().size() == 2);
+            juce::MemoryBlock pub; pub.fromBase64Encoding (pk);
+            const auto a = permit::read (text1, pub);
+            CHECK (a && a->name == "Anna" && a->days == 92 && a->cloud() && a->gigabytes == 2.0);
+            const auto k = keys()[juce::Identifier (a->keyId)];
+            CHECK (k["namePrefix"].toString() == o.people()[0].folder + "/" && k["capabilities"].size() == 4 && (int) k["valid"] == 152 * 86400);
+            CHECK (o.people()[0].folder != o.people()[1].folder);
+            const auto id = o.people()[0].id;
+            CHECK (o.renew (id, 92).isEmpty() && o.people()[0].text != text1);
+            CHECK (! keys().hasProperty (juce::Identifier (a->keyId)) && keys().getDynamicObject()->getProperties().size() == 2);
+            CHECK (o.block (id).isEmpty() && o.people()[0].blocked && keys().getDynamicObject()->getProperties().size() == 1);
+            CHECK (o.renew (id, 92).isEmpty() && ! o.people()[0].blocked);
+            CHECK (o.link ("K", "S").isEmpty()); // linked again: the same bucket, not another
+            CHECK (keys()[juce::Identifier (permit::read (o.people()[0].text, pub)->keyId)]["bucketId"].toString() == "B0");
+        }
         S nobody ("K", "S", 1000, "http://127.0.0.1:9"); CHECK (nobody.connect() == S::NoInternet);
     }
     dir.deleteRecursively();

@@ -61,5 +61,6 @@ Ogni push su `main` pubblica una Release per Mac e Windows.
   Chi distribuisce l'app deve rispettarle: codice aperto, oppure le licenze commerciali (necessarie per l'App Store).
 - [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) e Linear: MIT, in `third_party/signalsmith`, con correzioni nostre
   (l'intonazione dei bassi, gli accordi tenuti, il timbro delle voci). Solo in Sequenze Libera, che non contiene Rubber Band.
+- Le voci guida di Sequenze Libera (`app/voci`) sono generate con [ElevenLabs](https://elevenlabs.io), piano gratuito: uso non commerciale, con citazione.
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp): MIT. Caratteri Inter, Hanken Grotesk, Barlow, IBM Plex Mono: OFL (testi in `app/fonts`).
 - Il pad (`core/BasePad`) e' sintetizzato dall'app: nessuna registrazione.
